@@ -8,4 +8,5 @@ pub mod component;
 pub mod cost;
 pub mod money;
 pub mod profit;
+pub mod quote;
 pub mod sale;
