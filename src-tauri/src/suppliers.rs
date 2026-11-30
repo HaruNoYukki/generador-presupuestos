@@ -509,6 +509,10 @@ fn sniff_department(desc: &str) -> String {
         "PERIFERICOS".into()
     } else if d.contains("MOUSE") {
         "PERIFERICOS".into()
+    } else if d.contains("SOFTWARE") {
+        // Licencias y add-ons (Windows, Office…). Va al final: el hardware
+        // cuya descripción solo MENCIONA la palabra sigue siendo hardware.
+        "SOFTWARE".into()
     } else {
         "GENERAL".into()
     }
@@ -658,6 +662,9 @@ pub fn classify_full(department: &str, desc: &str, sku: &str) -> (ComponentKind,
                 (ComponentKind::Other, specs)
             }
         }
+        // Licencias y add-ons: el departamento se llama «SOFTWARE» (o lo
+        // contiene). Va después de los departamentos exactos de hardware.
+        dept if dept.to_uppercase().contains("SOFTWARE") => (ComponentKind::Software, specs),
         _ => (ComponentKind::Other, specs),
     }
 }
@@ -1014,5 +1021,22 @@ mod tests {
         assert!(matches!(kind, ComponentKind::Ram));
         assert_eq!(specs.ram_form.as_deref(), Some("SODIMM"));
         assert_eq!(specs.capacity_gb, Some(8));
+    }
+
+    /// Los artículos de un departamento de software (licencias, add-ons)
+    /// clasifican como tipo «software» y sin specs; el hardware cuya
+    /// descripción solo MENCIONA la palabra sigue clasificando como hardware.
+    #[test]
+    fn software_department_classifies_as_software() {
+        let (kind, specs) = classify_full("SOFTWARE", "MICROSOFT WINDOWS 11 PRO LICENCIA", "X");
+        assert!(matches!(kind, ComponentKind::Software), "vino {kind:?}");
+        assert_eq!(specs, Specs::default());
+
+        let (kind, _) = classify_full("MONITORES", "MONITOR LED 24 CON SOFTWARE DE CALIBRACION", "X");
+        assert!(matches!(kind, ComponentKind::Monitor), "vino {kind:?}");
+
+        // Sin columna de departamento: la descripción se husmea igual.
+        assert_eq!(sniff_department("MICROSOFT WINDOWS 11 PRO LICENCIA SOFTWARE"), "SOFTWARE");
+        assert_eq!(sniff_department("MONITOR LED 24 CON SOFTWARE DE CALIBRACION"), "MONITORES");
     }
 }

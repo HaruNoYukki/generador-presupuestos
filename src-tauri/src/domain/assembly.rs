@@ -8,7 +8,8 @@
 //!   incluida o simplemente se descarta).
 //! - Enfriamiento (aire o líquido): obligatorio salvo que el procesador ya
 //!   incluya disipador.
-//! - Monitores, teclados, mouse, GPUs y tarjetas de expansión: opcionales.
+//! - Monitores, teclados, mouse, GPUs, tarjetas de expansión y software:
+//!   opcionales.
 
 use chrono::{Datelike, DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -34,6 +35,7 @@ pub enum Slot {
     Keyboard,
     Mouse,
     ExpansionCard,
+    Software,
 }
 
 impl Slot {
@@ -51,6 +53,7 @@ impl Slot {
             Slot::Keyboard => "Teclado",
             Slot::Mouse => "Mouse",
             Slot::ExpansionCard => "Tarjeta de expansión",
+            Slot::Software => "Software",
         }
     }
 
@@ -64,6 +67,7 @@ impl Slot {
                 | Slot::Gpu
                 | Slot::Monitor
                 | Slot::ExpansionCard
+                | Slot::Software
         )
     }
 
@@ -86,6 +90,7 @@ impl Slot {
             ),
             Slot::Mouse => matches!(kind, ComponentKind::Mouse | ComponentKind::KeyboardMouseKit),
             Slot::ExpansionCard => kind == ComponentKind::ExpansionCard,
+            Slot::Software => kind == ComponentKind::Software,
         }
     }
 
@@ -93,7 +98,7 @@ impl Slot {
         serde_json::from_value(serde_json::Value::String(s.to_string())).ok()
     }
 
-    pub const ALL: [Slot; 12] = [
+    pub const ALL: [Slot; 13] = [
         Slot::Cpu,
         Slot::Motherboard,
         Slot::Ram,
@@ -106,6 +111,7 @@ impl Slot {
         Slot::Keyboard,
         Slot::Mouse,
         Slot::ExpansionCard,
+        Slot::Software,
     ];
 }
 
@@ -691,6 +697,7 @@ fn slot_key(slot: Slot) -> &'static str {
         Slot::Keyboard => "keyboard",
         Slot::Mouse => "mouse",
         Slot::ExpansionCard => "expansion_card",
+        Slot::Software => "software",
     }
 }
 

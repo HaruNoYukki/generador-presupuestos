@@ -15,6 +15,7 @@ export type Kind =
   | 'mouse'
   | 'keyboard_mouse_kit'
   | 'expansion_card'
+  | 'software'
   | 'other';
 
 export type SlotId =
@@ -29,7 +30,8 @@ export type SlotId =
   | 'monitor'
   | 'keyboard'
   | 'mouse'
-  | 'expansion_card';
+  | 'expansion_card'
+  | 'software';
 
 export interface Money {
   amount: string;

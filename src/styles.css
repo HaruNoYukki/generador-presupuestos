@@ -542,6 +542,7 @@ select.input option, select.input optgroup { background: var(--background); colo
 .chip-psu { --chip: var(--c-orange-400); }
 .chip-case { --chip: var(--c-blue-300); }
 .chip-cooler_air, .chip-cooler_liquid { --chip: var(--c-emerald-300); }
+.chip-software { --chip: var(--c-pink-400); }
 .chip-promo { --chip: var(--c-pink-400); }
 .chip-manual, .chip-req, .chip-bad, .chip-danger, .chip-cd-only { --chip: var(--c-red-400); }
 .chip-ok { --chip: var(--c-emerald-400); }

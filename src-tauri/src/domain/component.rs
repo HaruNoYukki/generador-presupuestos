@@ -26,6 +26,7 @@ pub enum ComponentKind {
     Mouse,
     KeyboardMouseKit,
     ExpansionCard,
+    Software,
     Other,
 }
 
@@ -47,6 +48,7 @@ impl ComponentKind {
             ComponentKind::Mouse => "Mouse",
             ComponentKind::KeyboardMouseKit => "Kit teclado + mouse",
             ComponentKind::ExpansionCard => "Tarjeta de expansión",
+            ComponentKind::Software => "Software",
             ComponentKind::Other => "Otro",
         }
     }

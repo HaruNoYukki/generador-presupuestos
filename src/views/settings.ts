@@ -178,6 +178,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
     const ASSEMBLY_GROUPS = [
       'gabinetes', 'monitores', 'teclado y mouse', 'mouse', 'procesadores',
       'tarjeta madre', 'teclados', 'video', 'memorias', 'discos duros', 'energia',
+      'software',
     ];
     const feedCliente = el('input', {
       class: 'input',

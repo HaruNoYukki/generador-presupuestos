@@ -45,6 +45,7 @@ pub const ASSEMBLY_GROUPS: &[(&str, ComponentKind)] = &[
     ("memorias", ComponentKind::Ram),
     ("discos duros", ComponentKind::Storage),
     ("energia", ComponentKind::Psu),
+    ("software", ComponentKind::Software),
 ];
 
 /// Subgrupo/descripción dentro de memorias y energía que NO es de ensamble
@@ -399,7 +400,7 @@ fn normalize(text: &str) -> String {
     crate::suppliers::normalize(text)
 }
 
-/// Tipo de componente según el grupo de CVA; `None` si no es de los 11 de
+/// Tipo de componente según el grupo de CVA; `None` si no es de los 12 de
 /// ensamble. Coincidencia por prefijos ≥5 letras tolera plurales.
 pub fn kind_for_group(grupo: &str) -> Option<ComponentKind> {
     let g_tokens: Vec<String> = normalize(grupo).split_whitespace().map(String::from).collect();
@@ -457,6 +458,8 @@ pub fn department_for_group(grupo: &str) -> &'static str {
         Some(ComponentKind::Monitor) => "MONITORES",
         Some(ComponentKind::Gpu) => "TARJETA DE VIDEO",
         Some(ComponentKind::Mouse) | Some(ComponentKind::Keyboard) => "PERIFERICOS",
+        // Licencias y add-ons: departamento que classify_full ya reconoce.
+        Some(ComponentKind::Software) => "SOFTWARE",
         // Gabinetes y fuentes viven en COMPONENTES en la lista de arroba;
         // el tipo explícito manda vía kind_override.
         _ => "COMPONENTES",
@@ -743,6 +746,7 @@ mod tests {
         assert_eq!(kind_for_group("MEMORIAS"), Some(ComponentKind::Ram));
         assert_eq!(kind_for_group("DISCOS DUROS"), Some(ComponentKind::Storage));
         assert_eq!(kind_for_group("ENERGIA"), Some(ComponentKind::Psu));
+        assert_eq!(kind_for_group("SOFTWARE"), Some(ComponentKind::Software));
         // «impresoras» no es grupo de ensamble.
         assert_eq!(kind_for_group("IMPRESORAS"), None);
     }

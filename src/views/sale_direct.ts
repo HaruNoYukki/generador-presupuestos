@@ -20,6 +20,7 @@ const TYPE_LABELS: Record<string, string> = {
   psu: 'PSU', case: 'Gabinete', cooling: 'Enfriamiento', gpu: 'GPU',
   monitor: 'Monitor', keyboard: 'Teclado', mouse: 'Mouse',
   keyboard_mouse_kit: 'Kit teclado + mouse', expansion_card: 'Tarjeta de expansión',
+  software: 'Software',
   other: 'Producto',
 };
 

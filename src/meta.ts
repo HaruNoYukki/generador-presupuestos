@@ -16,6 +16,7 @@ export const KIND_LABELS: Record<Kind, string> = {
   mouse: 'Mouse',
   keyboard_mouse_kit: 'Kit teclado + mouse',
   expansion_card: 'Tarjeta de expansión',
+  software: 'Software',
   other: 'Otro',
 };
 
@@ -34,6 +35,7 @@ export const PICKABLE_KINDS: Kind[] = [
   'mouse',
   'keyboard_mouse_kit',
   'expansion_card',
+  'software',
 ];
 
 export interface SlotMeta {
@@ -68,6 +70,7 @@ export const SLOTS: SlotMeta[] = [
   { id: 'keyboard', label: 'Teclado', required: false, multiple: true, kinds: ['keyboard', 'keyboard_mouse_kit'] },
   { id: 'mouse', label: 'Mouse', required: false, multiple: true, kinds: ['mouse', 'keyboard_mouse_kit'] },
   { id: 'expansion_card', label: 'Tarjeta de expansión', required: false, multiple: true, kinds: ['expansion_card'] },
+  { id: 'software', label: 'Software', required: false, multiple: true, kinds: ['software'], note: 'Licencias y add-ons: Windows, Office…' },
 ];
 
 export function slotMeta(id: SlotId): SlotMeta {

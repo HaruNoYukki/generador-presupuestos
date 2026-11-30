@@ -82,7 +82,7 @@ function seedFile(): SeedFile {
 const KIND_ORDER = [
   'cpu', 'motherboard', 'ram', 'storage', 'psu', 'case',
   'cooler_air', 'cooler_liquid', 'gpu', 'monitor',
-  'keyboard', 'mouse', 'keyboard_mouse_kit', 'expansion_card', 'other',
+  'keyboard', 'mouse', 'keyboard_mouse_kit', 'expansion_card', 'software', 'other',
 ];
 
 function ceilRate(rate: string): number {
@@ -237,6 +237,7 @@ const SLOT_KINDS: Record<string, string[]> = {
   keyboard: ['keyboard', 'keyboard_mouse_kit'],
   mouse: ['mouse', 'keyboard_mouse_kit'],
   expansion_card: ['expansion_card'],
+  software: ['software'],
 };
 
 const MINIMUMS: [string, string][] = [

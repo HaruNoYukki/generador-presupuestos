@@ -31,6 +31,7 @@ const TYPE_LABELS: Record<string, string> = {
   mouse: 'Mouse',
   keyboard_mouse_kit: 'Kit teclado + mouse',
   expansion_card: 'Tarjeta de expansión',
+  software: 'Software',
   other: 'Otro',
 };
 
@@ -44,7 +45,7 @@ const LEYENDAS = [
 // El orden de renglones de la cotización sigue el flujo del ensamble.
 const LINE_ORDER = [
   'cpu', 'motherboard', 'ram', 'storage', 'psu', 'case', 'cooling',
-  'gpu', 'monitor', 'keyboard', 'mouse', 'expansion_card', 'other',
+  'gpu', 'monitor', 'keyboard', 'mouse', 'expansion_card', 'software', 'other',
 ];
 
 export function createQuoteView(deps: QuoteViewDeps): HTMLElement {

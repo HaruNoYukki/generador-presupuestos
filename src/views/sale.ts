@@ -26,6 +26,7 @@ const TYPE_LABELS: Record<string, string> = {
   mouse: 'Mouse',
   keyboard_mouse_kit: 'Kit teclado + mouse',
   expansion_card: 'Tarjeta de expansión',
+  software: 'Software',
   other: 'Otro',
 };
 
