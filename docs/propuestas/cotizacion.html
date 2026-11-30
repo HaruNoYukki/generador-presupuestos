@@ -1,0 +1,537 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=900">
+<title>Maqueta — Cotización Nykniu (propuesta 2)</title>
+<!--
+  Maqueta de la cotización nueva (propuesta 2: precio cargado + descuento
+  de contado). Autocontenida: calcula los importes con las reglas aprobadas
+  y pagina la hoja con el mismo algoritmo de cortes por bloque que irá al
+  export. Variantes: ?caso=principal | usado | monitor | largo   ?trato=tu|usted
+-->
+<style>
+  /* ---------- Lienzo de la maqueta ---------- */
+  /* Cada caja .page es el área útil de una página carta (540 × 720 pt),
+     medida en px de la hoja: 850 px de ancho → 1,133 px de alto. */
+  html, body { margin: 0; background: #3a3f47; }
+  body { font: 13px/1.45 'Courier New', Courier, monospace; }
+  .caption {
+    box-sizing: border-box; width: 850px; margin: 0 auto; padding: 20px 0 4px;
+    color: #d7dbe0; font-size: 13px; line-height: 1.5;
+  }
+  .caption strong { color: #fff; }
+  .page {
+    box-sizing: border-box; width: 850px; height: 1133px;
+    margin: 12px auto 0; padding: 24px 28px 0;
+    background: #fff; position: relative; overflow: hidden;
+  }
+  #measurer { position: absolute; left: -3000px; top: 0; width: 850px; background: #fff; }
+
+  /* ---------- Hoja (reglas que se portarán a styles.css) ---------- */
+  .quote-sheet {
+    box-sizing: border-box; width: 850px; padding: 24px 28px 40px;
+    background: #fff; color: #000;
+    /* Fuente única para TODO el documento, la misma del export PDF/PNG. */
+    font-family: 'Courier New', Courier, monospace;
+    font-size: 13px; line-height: 1.45;
+    font-weight: 400; font-style: normal; font-variant: normal;
+    letter-spacing: normal; text-transform: none; text-align: left;
+  }
+  /* Cuerpo de una página ya paginada: el aire de arriba lo pone .page. */
+  .q-page-body { width: auto; padding: 0; }
+  .q-page-body > :first-child { margin-top: 0; }
+
+  .q-topline { border-top: 3px solid #000; margin-bottom: 14px; }
+  .q-header {
+    display: flex; justify-content: space-between; align-items: flex-start;
+    gap: 24px; margin-bottom: 22px;
+  }
+  .q-head-left { flex: 1 1 auto; min-width: 0; }
+  .q-brand { font-weight: 700; letter-spacing: 1px; margin-bottom: 12px; }
+  .q-title { font-size: 26px; color: #9a9a9a; font-family: Georgia, serif; margin-bottom: 14px; }
+  .q-meta { display: flex; flex-direction: column; gap: 3px; }
+  .q-meta b { font-weight: 700; }
+  .q-logo { width: 240px; height: auto; flex: 0 0 auto; align-self: flex-start; }
+
+  .q-table { width: 100%; border-collapse: collapse; margin-bottom: 14px; }
+  .q-table th, .q-table td { border: 1.5px solid #000; padding: 6px 8px; vertical-align: middle; }
+  .q-table thead th { background: #4d4d4d; color: #fff; text-align: center; font-weight: 600; }
+  .q-table .q-type { width: 19%; text-align: center; }
+  .q-table .q-desc { width: 60%; text-align: center; }
+  .q-table .q-ud { width: 5%; text-align: center; }
+  .q-table .q-cost { width: 16%; text-align: right; }
+  .q-included { font-weight: 700; }
+  /* La marca no se parte: si no cabe al final del título, pasa completa. */
+  .q-used-mark { font-weight: 700; white-space: nowrap; }
+  .q-used-note { display: block; }
+
+  .q-totals { margin-top: 0; }
+  .q-totlabel { border: none !important; text-align: left !important; width: 78%; }
+  .q-totvalue { border: none !important; border-bottom: 1px solid #000 !important; text-align: right !important; width: 22%; }
+  .q-total-label, .q-total-value { font-weight: 700; }
+  .q-total-value { font-size: 15px; }
+  .q-note { margin: 2px 0 0; }
+
+  .q-block { margin-top: 22px; }
+  .q-block-title { font-size: 14px; font-weight: 700; margin: 0 0 8px; }
+  .q-block p { margin: 0 0 8px; }
+  .q-list { list-style: none; margin: 0; padding: 0; }
+  .q-list li { margin: 0 0 2px; }
+  .q-list li::before { content: "\2022  "; }
+
+  .q-pay-table { margin-bottom: 8px; }
+  .q-pay-table .q-opt { width: 50%; }
+  .q-pay-table .q-pay { width: 26%; text-align: center; }
+  .q-pay-table .q-amt { width: 24%; text-align: right; }
+  .q-pay-table tr + tr.q-group-start td { border-top: 3px double #000; }
+  .q-pay-table .q-indent { padding-left: 24px; }
+  .q-strong { font-weight: 700; }
+  .q-pay-note { margin: 4px 0 0; }
+
+  .q-signoff { margin-top: 28px; }
+  .q-signoff p { margin: 0 0 10px; }
+  .q-signline { border-bottom: 4px solid #000; width: 70%; padding-bottom: 2px; }
+
+  /* Hojas cortas (p. ej. solo un monitor): menos aire entre bloques para
+     que quepan en una sola página. Se decide midiendo la hoja ya armada. */
+  .q-compact .q-header { margin-bottom: 16px; }
+  .q-compact .q-topline { margin-bottom: 10px; }
+  .q-compact .q-brand { margin-bottom: 8px; }
+  .q-compact .q-title { margin-bottom: 10px; }
+  .q-compact .q-meta { gap: 2px; }
+  .q-compact .q-table { margin-bottom: 10px; }
+  .q-compact .q-table th, .q-compact .q-table td { padding: 4px 8px; }
+  .q-compact .q-block { margin-top: 14px; }
+  .q-compact .q-block-title { margin-bottom: 6px; }
+  .q-compact .q-block p { margin-bottom: 6px; }
+  .q-compact .q-signoff { margin-top: 16px; }
+  .q-compact .q-signoff p { margin-bottom: 6px; }
+
+  /* Pie: solo en el PDF, una vez por página. */
+  .q-footer {
+    position: absolute; left: 28px; right: 28px; bottom: 22px;
+    border-top: 1px solid #000; padding-top: 6px;
+    font-size: 11px; line-height: 1.3; white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+<div id="measurer"></div>
+<div id="out"></div>
+
+<script>
+// ---------------------------------------------------------------------
+// Helpers de DOM y formato (espejo de src/ui.ts)
+// ---------------------------------------------------------------------
+function h(tag, cls, ...children) {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  for (const c of children) {
+    if (c === null || c === undefined) continue;
+    n.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return n;
+}
+const money = (cents) => (cents / 100).toLocaleString('es-MX', { style: 'currency', currency: 'MXN' });
+const pct = (x) => `${x.toLocaleString('es-MX', { maximumFractionDigits: 2 })}%`;
+const sum = (xs) => xs.reduce((a, b) => a + b, 0);
+const fechaLarga = (d) =>
+  d.toLocaleDateString('es-MX', { day: 'numeric', month: 'long', year: 'numeric' });
+
+// ---------------------------------------------------------------------
+// Reglas de precio (propuesta 2). Los importes van en centavos enteros.
+// ---------------------------------------------------------------------
+const TASA_MENSUAL = 1.0;            // % por mes que cobra el proveedor
+const MESES = [3, 6];                // plazos activos (9, 12 y 18 apagados)
+const EMPRESA = {
+  razon_social: 'Distribuidora, Comercializadora y Fabricante de Hardware y Software Nykniu',
+  rfc: 'DCF260701TR0',
+  mail: 'ventas@nykniu.com',
+  contacto: 'Messenger e Instagram: Nykniu',
+  ciudad: 'Iztapalapa, Ciudad de México',
+};
+
+/** Precio cargado: cada renglón se divide entre (1 − c); el descuento de
+ *  contado es la diferencia con el precio base, así siempre regresa a él. */
+function precioLista(baseCents, tasa, meses) {
+  const nMax = Math.max(...meses);
+  const cBp = Math.round(tasa * nMax * 100);              // 6% → 600 puntos base
+  const lineas = baseCents.map((c) => Math.round((c * 10000) / (10000 - cBp)));
+  const totalBase = sum(baseCents);
+  const totalLista = sum(lineas);
+  const pagos = meses.map((n) => {
+    const pago = Math.round(totalLista / n);
+    return { n, pago, ultimo: totalLista - pago * (n - 1) };
+  });
+  return {
+    cBp,
+    recargoPct: (cBp / (10000 - cBp)) * 100,
+    lineas, totalBase, totalLista, descuento: totalLista - totalBase, pagos,
+  };
+}
+
+// ---------------------------------------------------------------------
+// Datos de ejemplo. `base` = precio con IVA que sale de Ganancias (centavos).
+// ---------------------------------------------------------------------
+const EQUIPO = [
+  ['cpu', 'AMD RYZEN 5 5700G 3.7GHZ AM4 WOF', 1, 285000],
+  ['motherboard', 'GIGABYTE B450M DS3H SOCKET AM4', 1, 219000],
+  ['ram', 'KINGSTON FURY BEAST 16GB DDR4 3200MHZ', 1, 115000],
+  ['storage', 'WD BLUE SN570 1TB NVME M.2', 1, 129900],
+  ['psu', 'COOLER MASTER MWE 550W 80 PLUS BRONZE', 1, 118010],
+  ['case', 'COOLER MASTER MASTERBOX Q300L', 1, 97990],
+  ['cooling', 'COOLER MASTER HYPER 212', 1, 52000],
+  ['gpu', 'MSI GEFORCE RTX 4060 VENTUS 2X 8GB', 1, 630310],
+];
+// Los mismos importes con títulos de lista largos (ocupan dos renglones)
+// y un software añadido: prueba de ajuste a 2 páginas.
+const EQUIPO_LARGO = [
+  ['cpu', 'PROCESADOR AMD RYZEN 5 5700G 3.7GHZ 4.6GHZ TURBO 6 NUCLEOS 12 HILOS 65W SOCKET AM4 SIN DISIPADOR (100-100000263BOX)', 1, 285000],
+  ['motherboard', 'TARJETA MADRE GIGABYTE B450M DS3H SOCKET AM4 AMD B450 MICRO ATX DDR4 4 DIMM M.2 HDMI DVI USB 3.1', 1, 219000],
+  ['ram', 'MEMORIA RAM KINGSTON FURY BEAST 16GB 3200MHZ DDR4 CL16 DESKTOP KF432C16BBK2/16', 1, 115000],
+  ['storage', 'SSD WD BLUE SN570 1TB NVME PCIE GEN3 X4 LECTURA 3500MB/S M.2 2280 WDS100T3B0C', 1, 129900],
+  ['psu', 'FUENTE DE PODER COOLER MASTER MWE 550W 80 PLUS BRONZE CERTIFICADA V2 ATX 24 PINES MPE-5501-ACAAB-US', 1, 118010],
+  ['case', 'GABINETE COOLER MASTER MASTERBOX Q300L MICRO ATX CON VENTANA LATERAL ACRILICA Y PANEL FRONTAL MAGNETICO MCBL300LKNN', 1, 97990],
+  ['cooling', 'ENFRIAMIENTO COOLER MASTER HYPER 212 BLACK EDITION 42 CFM 120MM RR-212S-20PK-R1', 1, 52000],
+  ['gpu', 'TARJETA DE VIDEO MSI GEFORCE RTX 4060 VENTUS 2X BLACK 8GB GDDR6 PCIE 4.0 X16', 1, 630310],
+  ['software', 'MICROSOFT OFFICE HOGAR Y EMPRESAS 2021 LICENCIA DIGITAL 1 PC WINDOWS/MAC ESPAOL', 1, 199900],
+];
+const CASOS = {
+  principal: { folio: '171126-1', cliente: 'María López Hernández', lineas: EQUIPO, usado: [] },
+  // Marca de usado: la GPU sale reacondicionada.
+  usado: { folio: '171126-1', cliente: 'María López Hernández', lineas: EQUIPO, usado: ['gpu'] },
+  // Solo periférico: sin fila de Windows ni bloques de equipo completo; una página.
+  monitor: {
+    folio: '171126-2', cliente: 'Juan Carlos Pérez',
+    lineas: [['monitor', 'MONITOR LG 24MP60G 23.8" IPS FULL HD 75HZ 1MS HDMI', 1, 320000]],
+    usado: [],
+  },
+  largo: { folio: '171126-3', cliente: 'Ana Sofía Ramírez Castillo', lineas: EQUIPO_LARGO, usado: [] },
+};
+
+const TYPE_LABELS = {
+  cpu: 'Procesador', motherboard: 'Motherboard', ram: 'RAM', storage: 'Almacenamiento',
+  psu: 'PSU', case: 'Gabinete', cooling: 'Enfriamiento', gpu: 'GPU', monitor: 'Monitor',
+  keyboard: 'Teclado', mouse: 'Mouse', keyboard_mouse_kit: 'Kit teclado + mouse',
+  expansion_card: 'Tarjeta de expansión', software: 'Software',
+};
+const LINE_ORDER = ['cpu', 'motherboard', 'ram', 'storage', 'psu', 'case', 'cooling', 'gpu',
+  'monitor', 'keyboard', 'mouse', 'expansion_card', 'software', 'other'];
+/** Descripción de una licencia de Windows (una edición concreta). */
+const ES_WINDOWS = /\bWINDOWS\s*(?:1[0-9]|7|8|XP|VISTA)?\s*(?:PRO|HOME|EDUCACI|ENTERPRISE|PROFESSIONAL|LTSB|LTSC)/;
+
+// ---------------------------------------------------------------------
+// Textos de la hoja (tú / usted)
+// ---------------------------------------------------------------------
+function textos(trato) {
+  const t = trato === 'usted';
+  return {
+    factura: t ? 'Facturamos a su nombre: ' : 'Facturamos a tu nombre: ',
+    nota: (p) => `Los precios de la lista ya incluyen IVA. Pagando de contado aplicas un descuento del ${p}.`,
+    incluye: [
+      'Ensamble y acomodo de cables',
+      'Instalación y actualización de Windows 11 Pro',
+      'Pruebas de estrés y temperatura antes de enviar',
+      'Empaque con protección para envío',
+      'Envío gratis a todo México con número de guía para rastrearlo',
+      t ? 'Factura a su nombre' : 'Factura a tu nombre',
+      'Garantía de 2 años por escrito',
+    ],
+    pagar1: t
+      ? 'El pago es completo al ordenar: con él compramos sus piezas y reservamos el precio.'
+      : 'El pago es completo al ordenar: con él compramos tus piezas y reservamos el precio.',
+    pagar2: 'Transferencia, efectivo en OXXO o tarjeta por enlace de pago.',
+    pagar3: t ? 'Con tarjeta también puede pagar a meses:' : 'Con tarjeta también puedes pagar a meses:',
+    sinIntereses: 'A meses el total es el mismo: no pagas intereses.',
+    entrega: t
+      ? [
+          'Armado: 2 días hábiles a partir de su pago.',
+          'Envío: 5 días hábiles más, con número de guía para rastrearlo.',
+          'Le enviamos fotos de la compra de sus piezas y del armado.',
+        ]
+      : [
+          'Armado: 2 días hábiles a partir de tu pago.',
+          'Envío: 5 días hábiles más, con número de guía para rastrearlo.',
+          'Te enviamos fotos de la compra de tus piezas y del armado.',
+        ],
+    vigencia: [
+      'Los precios se mantienen fijos durante los 15 días naturales de vigencia.',
+      'Las piezas están sujetas a la existencia de nuestros proveedores.',
+    ],
+    garantia: t
+      ? 'Su equipo está cubierto por 2 años (730 días naturales) de garantía por Nykniu sobre el ensamble, además de la garantía del fabricante de cada componente. No cubre daños físicos, software no original, malware ni ransomware. Para un reclamo se necesita la nota o factura y se hace una revisión previa.'
+      : 'Tu equipo está cubierto por 2 años (730 días naturales) de garantía por Nykniu sobre el ensamble, además de la garantía del fabricante de cada componente. No cubre daños físicos, software no original, malware ni ransomware. Para un reclamo se necesita la nota o factura y se hace una revisión previa.',
+    garantiaUsado: 'Las piezas marcadas como usadas o reacondicionadas tienen 6 meses de garantía sobre esa pieza; el resto del equipo conserva sus 2 años.',
+    despedida: t
+      ? 'Gracias por su preferencia. Si tiene alguna duda sobre esta cotización, escríbanos por Messenger o Instagram.'
+      : 'Gracias por tu preferencia. Si tienes alguna duda sobre esta cotización, escríbenos por Messenger o Instagram.',
+    usadoMark: '[USADO / REACONDICIONADO]',
+    usadoNote: '6 meses de garantía en esta pieza',
+    windows: {
+      tipo: 'Sistema operativo',
+      desc: 'Windows 11 Pro (licencia original, instalado y activado)',
+      costo: 'Incluido',
+    },
+  };
+}
+
+// ---------------------------------------------------------------------
+// Construcción de la hoja. Los elementos con clase .q-cut son los únicos
+// donde una página puede empezar (límites de bloque).
+// ---------------------------------------------------------------------
+function buildSheet(caso, trato) {
+  const tx = textos(trato);
+  const hoy = new Date();
+  const vence = new Date(hoy);
+  vence.setDate(vence.getDate() + 15);
+  const p = precioLista(caso.lineas.map((l) => l[3]), TASA_MENSUAL, MESES);
+  const cPct = p.cBp / 100;
+  const total = p.totalLista;
+  const subtotalCents = Math.round((total * 100) / 116);
+  const ivaCents = total - subtotalCents;
+  const equipoCompleto = caso.lineas.some((l) => l[0] === 'cpu');
+  const hayUsado = caso.usado.length > 0;
+  // La fila fija de Windows se omite si ya hay un software que SEA Windows
+  // (una edición: «Windows 11 Pro», «Windows 10 Home»…). Un «Office …
+  // Windows/Mac» no cuenta: no es el sistema operativo.
+  const windowsEnSoftware = caso.lineas.some(
+    (l) => l[0] === 'software' && ES_WINDOWS.test(l[1].toUpperCase()));
+
+  // Encabezado
+  const logo = document.createElement('img');
+  logo.className = 'q-logo';
+  logo.src = '../../src/assets/nykniu-logo.png';
+  logo.alt = 'NYKNIU — Just Incredible';
+  const header = h('div', 'q-header',
+    h('div', 'q-head-left',
+      h('div', 'q-brand', 'NYKNIU'),
+      h('div', 'q-title', `Cotización #${caso.folio}`),
+      h('div', 'q-meta',
+        h('div', null, h('b', null, 'Para: '), caso.cliente),
+        h('div', null, h('b', null, 'Fecha: '), fechaLarga(hoy), ' · ', h('b', null, 'Vence: '), fechaLarga(vence)),
+        h('div', null, h('b', null, 'Atiende: '), 'Ana Torres', ` · ${EMPRESA.mail}`),
+        h('div', null, EMPRESA.contacto),
+        h('div', null, h('b', null, tx.factura), `${EMPRESA.razon_social} · RFC ${EMPRESA.rfc}`),
+      ),
+    ),
+    logo,
+  );
+
+  // Tabla de componentes (precios cargados)
+  const tbody = h('tbody');
+  const byKind = new Map();
+  caso.lineas.forEach((l, i) => {
+    if (!byKind.has(l[0])) byKind.set(l[0], []);
+    byKind.get(l[0]).push({ l, loaded: p.lineas[i] });
+  });
+  let rowIndex = 0;
+  const row = (cells) => {
+    const tr = h('tr', rowIndex > 0 ? 'q-cut' : null, ...cells);
+    rowIndex++;
+    return tr;
+  };
+  for (const k of LINE_ORDER) {
+    for (const { l, loaded } of byKind.get(k) ?? []) {
+      const usado = caso.usado.includes(l[0]);
+      tbody.append(row([
+        h('td', 'q-type', TYPE_LABELS[k] ?? k),
+        h('td', 'q-desc',
+          h('span', null, l[1], ...(usado ? [' ', h('span', 'q-used-mark', tx.usadoMark)] : [])),
+          usado ? h('span', 'q-used-note', tx.usadoNote) : null),
+        h('td', 'q-ud', String(l[2])),
+        h('td', 'q-cost', loaded === 0 ? tx.windows.costo : money(loaded)),
+      ]));
+    }
+  }
+  // Fila fija del sistema operativo: solo en equipo completo.
+  if (equipoCompleto && !windowsEnSoftware) {
+    tbody.append(row([
+      h('td', 'q-type', tx.windows.tipo),
+      h('td', 'q-desc', tx.windows.desc),
+      h('td', 'q-ud', '1'),
+      h('td', 'q-cost q-included', tx.windows.costo),
+    ]));
+  }
+  const components = h('table', 'q-table q-components',
+    h('thead', null, h('tr', null,
+      h('th', 'q-type', 'Tipo'),
+      h('th', 'q-desc', 'Componente'),
+      h('th', 'q-ud', 'Ud.'),
+      h('th', 'q-cost', 'Costo con IVA'))),
+    tbody);
+
+  // Totales
+  const totals = h('div', 'q-cut',
+    h('table', 'q-table q-totals',
+      h('tbody', null,
+        h('tr', null, h('td', 'q-totlabel', 'Subtotal sin IVA'), h('td', 'q-totvalue', money(subtotalCents))),
+        h('tr', null, h('td', 'q-totlabel', 'IVA (16%)'), h('td', 'q-totvalue', money(ivaCents))),
+        h('tr', null, h('td', 'q-totlabel q-total-label', 'Total con IVA'), h('td', 'q-totvalue q-total-value', money(total)))),
+    ),
+    h('p', 'q-note', tx.nota(pct(cPct))));
+
+  // Cómo pagar: contado con su descuento y los plazos sin intereses.
+  const payBody = h('tbody', null,
+    h('tr', 'q-group-start',
+      h('td', 'q-opt q-strong', 'De contado'),
+      h('td', 'q-pay'),
+      h('td', 'q-amt', money(total))),
+    h('tr', null,
+      h('td', 'q-opt q-indent', `Descuento por pago de contado (${pct(cPct)})`),
+      h('td', 'q-pay'),
+      h('td', 'q-amt', `-${money(p.descuento)}`)),
+    h('tr', null,
+      h('td', 'q-opt q-indent q-strong', 'Total a pagar de contado'),
+      h('td', 'q-pay', '1 pago'),
+      h('td', 'q-amt q-strong', money(p.totalBase))));
+  for (const x of p.pagos) {
+    payBody.append(h('tr', 'q-group-start',
+      h('td', 'q-opt', `${x.n} meses sin intereses con tarjeta`),
+      h('td', 'q-pay', `${x.n} × ${money(x.pago)}${x.ultimo !== x.pago ? ' *' : ''}`),
+      h('td', 'q-amt', money(total))));
+  }
+  const ajustes = p.pagos.filter((x) => x.ultimo !== x.pago);
+  const pagar = h('section', 'q-block q-cut',
+    h('h3', 'q-block-title', 'Cómo pagar'),
+    h('p', null, tx.pagar1),
+    h('p', null, tx.pagar2),
+    h('p', null, tx.pagar3),
+    h('table', 'q-table q-pay-table',
+      h('thead', null, h('tr', null,
+        h('th', 'q-opt', 'Opción'), h('th', 'q-pay', 'Pagos de'), h('th', 'q-amt', 'Total a pagar'))),
+      payBody),
+    h('p', 'q-pay-note', tx.sinIntereses,
+      ajustes.map((x) => ` * El último pago de ${x.n} meses es de ${money(x.ultimo)}.`).join('')));
+
+  const block = (title, ...body) =>
+    h('section', 'q-block q-cut', h('h3', 'q-block-title', title), ...body);
+  const list = (items) => h('ul', 'q-list', ...items.map((i) => h('li', null, i)));
+
+  const sheet = h('div', 'quote-sheet',
+    h('div', 'q-topline'),
+    header,
+    components,
+    totals,
+    equipoCompleto ? block('Qué incluye', list(tx.incluye)) : null,
+    pagar,
+    equipoCompleto ? block('Tiempo de entrega', list(tx.entrega)) : null,
+    block('Vigencia', ...tx.vigencia.map((v) => h('p', null, v))),
+    block('Garantía',
+      h('p', null, tx.garantia),
+      hayUsado ? h('p', null, tx.garantiaUsado) : null),
+    h('div', 'q-signoff q-cut',
+      h('p', null, tx.despedida),
+      h('p', null, 'Atentamente'),
+      h('div', 'q-signline', 'Nykniu')));
+  return { sheet, p, cPct };
+}
+
+// ---------------------------------------------------------------------
+// Paginación: una página solo puede EMPEZAR en un elemento .q-cut. El
+// mismo greedy irá al export de PDF (cortes por límite de bloque).
+// ---------------------------------------------------------------------
+const PAGE_H = 1133;        // alto de página en px de hoja (540 × 720 pt)
+const TOP_INSET = 24;       // aire arriba de cada página
+const FOOTER_BAND = 46;     // banda del pie (línea + texto)
+const CAPACITY = PAGE_H - TOP_INSET - FOOTER_BAND;
+const COMPACT_GAIN = 124;   // px que ahorra el modo compacto (ver .q-compact): 130 de margenes menos 6 de holgura
+
+function paginate(sheet) {
+  const sheetTop = sheet.getBoundingClientRect().top;
+  const box = (el) => {
+    const r = el.getBoundingClientRect();
+    return { top: r.top - sheetTop, bottom: r.bottom - sheetTop };
+  };
+  const units = [];
+  for (const child of Array.from(sheet.children)) {
+    if (child.classList.contains('q-components')) {
+      units.push({ el: child, ...box(child), rows: [] });
+      for (const tr of Array.from(child.tBodies[0].rows)) {
+        if (tr.classList.contains('q-cut')) units.push({ el: tr, ...box(tr), row: true, table: child });
+        else units[units.length - 1].rows.push(tr);
+      }
+    } else {
+      units.push({ el: child, ...box(child) });
+    }
+  }
+  const pages = [];
+  let i = 0;
+  while (i < units.length) {
+    const start = units[i].top;
+    let j = i;
+    // Un bloque entra en la página solo si cabe COMPLETO por encima del pie.
+    while (j + 1 < units.length && units[j + 1].bottom - start <= CAPACITY) j++;
+    pages.push(units.slice(i, j + 1));
+    i = j + 1;
+  }
+  return pages;
+}
+
+function tableWithRows(table, rows) {
+  const clone = table.cloneNode(false);
+  clone.append(table.tHead.cloneNode(true), h('tbody'));
+  for (const tr of rows) clone.tBodies[0].append(tr.cloneNode(true));
+  return clone;
+}
+
+function renderPage(pageUnits, pageNo, total, footerText, compact) {
+  const body = h('div', compact ? 'quote-sheet q-page-body q-compact' : 'quote-sheet q-page-body');
+  let i = 0;
+  while (i < pageUnits.length) {
+    const u = pageUnits[i];
+    const rowsHere = [];
+    if (u.row) {
+      // La página empieza a mitad de la tabla: se repite el encabezado.
+      rowsHere.push(u.el);
+    } else if (u.rows) {
+      rowsHere.push(...u.rows);
+    } else {
+      body.append(u.el.cloneNode(true));
+    }
+    i++;
+    if (rowsHere.length > 0 || (u.rows && i < pageUnits.length && pageUnits[i].row)) {
+      while (i < pageUnits.length && pageUnits[i].row) {
+        rowsHere.push(pageUnits[i].el);
+        i++;
+      }
+      body.append(tableWithRows(u.el, rowsHere));
+    }
+  }
+  return h('div', 'page', body,
+    h('div', 'q-footer', `${footerText} · Página ${pageNo} de ${total}`));
+}
+
+// ---------------------------------------------------------------------
+// Arranque
+// ---------------------------------------------------------------------
+const params = new URLSearchParams(location.search);
+const casoName = params.get('caso') ?? 'principal';
+const caso = CASOS[casoName] ?? CASOS.principal;
+const { sheet, p, cPct } = buildSheet(caso, params.get('trato') ?? 'tu');
+document.getElementById('measurer').append(sheet);
+// Hoja corta que no cabe en una página con el espaciado normal pero sí con
+// el compacto (unos 120 px más ajustados): se compacta para no mandar la
+// firma sola a una segunda página.
+let compact = false;
+const normalHeight = sheet.getBoundingClientRect().height;
+if (normalHeight > PAGE_H && normalHeight <= PAGE_H + COMPACT_GAIN) {
+  compact = true;
+  sheet.classList.add('q-compact');
+}
+const pages = paginate(sheet);
+
+const out = document.getElementById('out');
+out.append(h('div', 'caption',
+  h('strong', null, `Propuesta 2 · cotización #${caso.folio} · caso «${casoName}»`),
+  h('br'),
+  `Precio base de contado ${money(p.totalBase)} · comisión ${TASA_MENSUAL}% mensual · meses activos ${MESES.join(' y ')} → carga ${pct(cPct)} (recargo +${pct(p.recargoPct)}) · precio en la cotización ${money(p.totalLista)} · ${pages.length} página${pages.length === 1 ? '' : 's'}${compact ? ' (hoja compacta)' : ''}`,
+  h('br'),
+  'Barra del paso 3 (fuera de la hoja): ',
+  `Precio base de contado ${money(p.totalBase)} · en la cotización va cargado +${pct(p.recargoPct)} por la comisión de ${Math.max(...MESES)} meses.`));
+const footerText = `Nykniu · ${EMPRESA.ciudad} · ${EMPRESA.mail} · RFC ${EMPRESA.rfc}`;
+pages.forEach((pageUnits, idx) =>
+  out.append(renderPage(pageUnits, idx + 1, pages.length, footerText, compact)));
+</script>
+</body>
+</html>
