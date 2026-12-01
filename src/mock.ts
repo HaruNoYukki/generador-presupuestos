@@ -11,6 +11,7 @@ import type {
   CostBreakdown,
   DesgloseIva,
   DirectQuote,
+  ListLoadStatus,
   PrecioLista,
   ProfitLine,
   ProfitReport,
@@ -1237,6 +1238,9 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
         total: (totalC / 100).toFixed(2),
       } satisfies DesgloseIva;
     }
+    case 'list_load_status':
+      // El mock no carga listas reales: nunca hay registro de arroba.
+      return { arroba_loaded_today: false, arroba_loaded_at: null, arroba_list_date: null } satisfies ListLoadStatus;
     default:
       throw new Error(`Mock: comando desconocido ${cmd}`);
   }

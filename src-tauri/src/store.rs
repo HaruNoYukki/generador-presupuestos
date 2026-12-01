@@ -58,6 +58,16 @@ pub struct AffectedAssembly {
     pub quantity: u32,
 }
 
+/// Estado de la última carga de la lista de arroba (decisión A): «hoy» es
+/// la fecha local del momento de la carga. La GUI la usa para no volver a
+/// pedir el XLSX de arroba en «Actualizar» cuando la lista ya está al día.
+#[derive(Debug, Clone, Serialize)]
+pub struct ListLoadStatus {
+    pub arroba_loaded_today: bool,
+    pub arroba_loaded_at: Option<String>,
+    pub arroba_list_date: Option<String>,
+}
+
 /// Resultado de importar del feed XML de CVA.
 #[derive(Debug, Clone, Serialize)]
 pub struct CvaImportResult {
@@ -630,6 +640,16 @@ impl AppState {
         }
         let _ = db::set_setting(&tx, "list_date", &list_date);
         let _ = db::set_setting(&tx, "source_file", &source_file);
+        // Registro de la última carga COMPLETA de arroba (decisión A): es lo
+        // que alimenta «la lista del día ya está cargada» en «Actualizar».
+        // Se guarda también la fecha propia de la lista por si la regla
+        // cambia. Un import parcial y el refresh por SKU pasan None: no
+        // registran nada.
+        if sweep_supplier == Some("arroba") {
+            db::set_setting(&tx, "list_loaded_arroba", &chrono::Local::now().to_rfc3339())
+                .map_err(|e| e.to_string())?;
+            db::set_setting(&tx, "list_arroba_fecha", &list_date).map_err(|e| e.to_string())?;
+        }
         tx.commit().map_err(|e| e.to_string())?;
         let current_rate = self.catalog.exchange_rate;
         self.catalog = Catalog::from_parts(
@@ -1584,6 +1604,25 @@ impl AppState {
         Ok(())
     }
 
+    /// ¿Ya se cargó hoy (hora local) la última lista completa de arroba?
+    /// Toma el momento de `list_loaded_arroba` y lo compara con la fecha de
+    /// hoy; también expone la fecha propia de la lista por si la regla cambia.
+    pub fn list_load_status(&self) -> ListLoadStatus {
+        let loaded_at = db::get_setting(&self.db, "list_loaded_arroba");
+        let arroba_list_date = db::get_setting(&self.db, "list_arroba_fecha");
+        let hoy = chrono::Local::now().date_naive();
+        let arroba_loaded_today = loaded_at
+            .as_deref()
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.with_timezone(&chrono::Local).date_naive() == hoy)
+            .unwrap_or(false);
+        ListLoadStatus {
+            arroba_loaded_today,
+            arroba_loaded_at: loaded_at,
+            arroba_list_date,
+        }
+    }
+
     pub fn remove_manual_component(&mut self, id: Uuid) -> Result<bool, String> {
         // Resguardo (decisión C): las claves foráneas de partidas hacia
         // `products` quedaron diferidas, así que la baja se rechaza aquí
@@ -2074,6 +2113,56 @@ mod tests {
 
         // El T.C de la lista nueva se aplicó (18.75 → efectivo 19)
         assert_eq!(state.list_rate().effective(), rust_decimal::Decimal::from(19));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// El registro de la última carga COMPLETA de arroba alimenta la regla
+    /// «la lista del día ya está cargada»: importar la lista de arroba lo
+    /// marca con la fecha de hoy; el import de CVA no lo registra ni lo borra.
+    #[test]
+    fn list_load_status_tracks_arroba_imports() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+
+        // Antes de importar: sin registro.
+        let status = state.list_load_status();
+        assert!(!status.arroba_loaded_today);
+        assert_eq!(status.arroba_loaded_at, None);
+        assert_eq!(status.arroba_list_date, None);
+
+        // El import de CVA no registra arroba.
+        let bytes = include_bytes!("../tests/fixtures/lista_cva.xlsx");
+        let mut path = dir.clone();
+        path.push("cva.xlsx");
+        std::fs::write(&path, bytes).unwrap();
+        state.import_xlsx_catalog(path.to_str().unwrap()).unwrap();
+        assert!(
+            !state.list_load_status().arroba_loaded_today,
+            "CVA no registra carga de arroba"
+        );
+
+        // La lista completa de arroba queda registrada con la fecha de hoy.
+        let bytes = include_bytes!("../tests/fixtures/lista_nykniu.xlsx");
+        let mut path = dir.clone();
+        path.push("lista.xlsx");
+        std::fs::write(&path, bytes).unwrap();
+        state.import_xlsx_catalog(path.to_str().unwrap()).unwrap();
+
+        let status = state.list_load_status();
+        assert!(status.arroba_loaded_today, "la carga de hoy queda registrada");
+        assert!(status.arroba_loaded_at.is_some(), "momento de la carga presente");
+        assert!(status.arroba_list_date.is_some(), "fecha propia de la lista presente");
+
+        // Otro import de CVA después no borra el registro de arroba.
+        let bytes = include_bytes!("../tests/fixtures/lista_cva.xlsx");
+        let mut path = dir.clone();
+        path.push("cva2.xlsx");
+        std::fs::write(&path, bytes).unwrap();
+        state.import_xlsx_catalog(path.to_str().unwrap()).unwrap();
+        assert!(
+            state.list_load_status().arroba_loaded_today,
+            "el import de CVA no borra el registro de arroba"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

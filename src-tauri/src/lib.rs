@@ -120,6 +120,7 @@ pub fn run() {
             commands::save_export,
             commands::convert_money,
             commands::iva_breakdown,
+            commands::list_load_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

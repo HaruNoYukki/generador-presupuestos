@@ -433,6 +433,14 @@ export interface DesgloseIva {
   total: string;
 }
 
+/** Estado de la última carga de la lista de arroba: si ya está la lista del
+ *  día, «Actualizar» no vuelve a pedir el XLSX. */
+export interface ListLoadStatus {
+  arroba_loaded_today: boolean;
+  arroba_loaded_at: string | null;
+  arroba_list_date: string | null;
+}
+
 /** Ajustes tal como los entrega el backend, con la vista previa que muestra
  *  Ajustes sobre un precio base de ejemplo. */
 export interface QuoteSettingsDto extends QuoteSettings {

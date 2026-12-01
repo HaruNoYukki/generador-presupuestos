@@ -11,6 +11,7 @@ import type {
   CostBreakdown,
   CvaFeedConfig,
   DesgloseIva,
+  ListLoadStatus,
   CvaImportSummary,
   DirectQuote,
   DirectQuoteSummary,
@@ -239,6 +240,9 @@ export const api = {
   /** Desglose exacto de un total CON IVA (subtotal + IVA = total), calculado
    *  en el dominio: el navegador nunca divide entre 1.16. */
   ivaBreakdown: (total: string) => call<DesgloseIva>('iva_breakdown', { total }),
+
+  /** ¿Ya se cargó hoy la lista completa de arroba? */
+  listLoadStatus: () => call<ListLoadStatus>('list_load_status'),
 
   /** Importa un catálogo JSON con UPSERT por SKU (solo app de escritorio). */
   importCatalog: (path: string) =>

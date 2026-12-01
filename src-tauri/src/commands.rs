@@ -18,7 +18,7 @@ use crate::domain::component::{Component, ComponentKind};
 use crate::domain::direct_quote::DirectQuote;
 use crate::domain::money::{Currency, ExchangeRate, Money};
 use crate::domain::quote::{MESES_DISPONIBLES, PrecioLista, QuoteSettings, precio_lista};
-use crate::store::{parse_uuid, AppState, CmdResult, DirectQuoteSummary, OutOfStockHit, SharedState};
+use crate::store::{parse_uuid, AppState, CmdResult, DirectQuoteSummary, ListLoadStatus, OutOfStockHit, SharedState};
 
 /// Componente + precio convertido a pesos (regla: T.C redondeado hacia arriba).
 #[derive(Serialize)]
@@ -1055,6 +1055,14 @@ pub fn iva_breakdown(total: String) -> CmdResult<crate::domain::profit::Desglose
     let total = rust_decimal::Decimal::from_str_exact(&total)
         .map_err(|_| format!("Total inválido: {total}"))?;
     Ok(crate::domain::profit::desglose_iva(total))
+}
+
+/// ¿Ya se cargó hoy la lista completa de arroba? Alimenta el flujo de
+/// «Actualizar»: si está al día, el asistente no vuelve a pedir el XLSX.
+#[tauri::command(async)]
+pub fn list_load_status(state: State<'_, SharedState>) -> CmdResult<ListLoadStatus> {
+    let s = state.0.lock().unwrap();
+    Ok(s.list_load_status())
 }
 
 #[cfg(test)]
