@@ -25,7 +25,7 @@ use crate::domain::component::{
     Component, ComponentKind, ComponentSource, Condition, Offer, Overrides, Specs,
 };
 use crate::domain::direct_quote::{DirectQuote, DirectQuoteItem};
-use crate::domain::money::{Currency, Money};
+use crate::domain::money::{Currency, ExchangeRate, Money};
 use crate::domain::sale::SaleNoteRecord;
 
 pub const DB_FILE: &str = "presupuestos.db";
@@ -858,8 +858,9 @@ pub fn delete_product(conn: &Connection, id: &str) -> rusqlite::Result<usize> {
 
 /// Carga el catálogo completo: maestro + ofertas (con existencias por
 /// almacén) agrupados por SKU. Cada `Component` representa la MEJOR oferta
-/// (menor precio con disponibilidad individual) y trae el desglose.
-pub fn load_products(conn: &Connection) -> rusqlite::Result<Vec<Component>> {
+/// (menor precio CONVERTIDO A PESOS con el tipo de cambio dado, con
+/// disponibilidad individual) y trae el desglose.
+pub fn load_products(conn: &Connection, rate: &ExchangeRate) -> rusqlite::Result<Vec<Component>> {
     struct MasterRow {
         id: uuid::Uuid,
         barcode: Option<String>,
@@ -975,7 +976,7 @@ pub fn load_products(conn: &Connection) -> rusqlite::Result<Vec<Component>> {
          FROM product_offers o
          LEFT JOIN offer_stock os ON os.sku = o.sku AND os.supplier = o.supplier
          LEFT JOIN warehouses w ON w.id = os.warehouse_id
-         ORDER BY o.sku, o.price_amount",
+         ORDER BY o.sku, o.supplier",
     )?;
     let rows = stmt.query_map([], |row| {
         let sku: String = row.get("sku")?;
@@ -1093,11 +1094,18 @@ pub fn load_products(conn: &Connection) -> rusqlite::Result<Vec<Component>> {
             }
         }
 
+        // La mejor oferta es la más barata EN PESOS (una oferta en USD
+        // crudo menor no gana si convertida queda más cara); desempate por
+        // proveedor mantiene `arroba` antes que `cva`.
         let best = offers
             .iter()
             .filter(|o| o.stock_individual > 0)
-            .min_by_key(|o| (o.price.amount, o.supplier.clone()))
-            .or_else(|| offers.iter().min_by_key(|o| (o.price.amount, o.supplier.clone())));
+            .min_by_key(|o| (o.price.to_mxp(rate).amount, o.supplier.clone()))
+            .or_else(|| {
+                offers
+                    .iter()
+                    .min_by_key(|o| (o.price.to_mxp(rate).amount, o.supplier.clone()))
+            });
 
         let (price, on_promotion, supplier, cd_only_best, offer_stocks) = match best {
             Some(o) => (
@@ -1460,8 +1468,12 @@ pub fn zero_absent_offer_stock(
 }
 
 /// Consulta principal por SKU (único).
-pub fn find_by_sku(conn: &Connection, sku: &str) -> rusqlite::Result<Option<Component>> {
-    Ok(load_products(conn)?.into_iter().find(|c| c.sku == sku))
+pub fn find_by_sku(
+    conn: &Connection,
+    sku: &str,
+    rate: &ExchangeRate,
+) -> rusqlite::Result<Option<Component>> {
+    Ok(load_products(conn, rate)?.into_iter().find(|c| c.sku == sku))
 }
 
 pub fn count_products(conn: &Connection) -> i64 {
@@ -1919,6 +1931,10 @@ mod tests {
         c
     }
 
+    fn rate(n: rust_decimal::Decimal) -> ExchangeRate {
+        ExchangeRate::new(n)
+    }
+
     fn product(sku: &str, price: &str, desc: &str) -> Component {
         Component {
             id: Uuid::new_v4(),
@@ -1966,7 +1982,9 @@ mod tests {
         upsert_offer(&c, &updated).unwrap();
 
         assert_eq!(count_products(&c), 1, "mismo SKU = una sola fila");
-        let found = find_by_sku(&c, "SKU-1").unwrap().expect("debe existir");
+        let found = find_by_sku(&c, "SKU-1", &rate(dec!(19)))
+            .unwrap()
+            .expect("debe existir");
         assert_eq!(found.description, "Fuente 2027");
         assert_eq!(found.price.amount, dec!(49.99));
         // El id se conserva para no romper referencias de ensambles
@@ -1987,9 +2005,9 @@ mod tests {
             upsert_offer(&c, &p).unwrap();
         }
         assert_eq!(count_products(&c), 2);
-        let found = find_by_sku(&c, "BBB-2").unwrap().unwrap();
+        let found = find_by_sku(&c, "BBB-2", &rate(dec!(19))).unwrap().unwrap();
         assert_eq!(found.description, "Dos");
-        assert!(find_by_sku(&c, "ZZZ-9").unwrap().is_none());
+        assert!(find_by_sku(&c, "ZZZ-9", &rate(dec!(19))).unwrap().is_none());
     }
 
     #[test]
@@ -2012,7 +2030,7 @@ mod tests {
         upsert_master(&c, &cva, false).unwrap();
         upsert_offer(&c, &cva).unwrap();
 
-        let best = find_by_sku(&c, "SKU-DUP").unwrap().expect("existe");
+        let best = find_by_sku(&c, "SKU-DUP", &rate(dec!(19))).unwrap().expect("existe");
         assert_eq!(best.price.amount, dec!(80.00), "gana el menor precio");
         assert_eq!(best.supplier, "cva", "indicando su procedencia");
         assert_eq!(best.offers.len(), 2, "desglose de ambas ofertas");
@@ -2022,6 +2040,42 @@ mod tests {
         // Etiquetas de inventario por proveedor
         let cva_offer = best.offers.iter().find(|o| o.supplier == "cva").unwrap();
         assert!(cva_offer.stock_label.contains("Disp 3"));
+    }
+
+    /// La mejor oferta se elige comparando EN PESOS con el tipo de cambio:
+    /// USD 150 × 19 = 2850 pierde contra MXP 2400 aunque 150 < 2400 crudo.
+    #[test]
+    fn best_offer_compares_prices_in_mxp() {
+        let c = conn();
+        let mut arroba = product("SKU-MIX", "150.00", "Fuente en dólares");
+        arroba.supplier = "arroba".into();
+        arroba.offer_stocks.insert("a_cen".into(), 5);
+        arroba.stock_ensamble_total = 5;
+        arroba.stock_individual_total = 5;
+        upsert_master(&c, &arroba, true).unwrap();
+        upsert_offer(&c, &arroba).unwrap();
+        let mut cva = product("SKU-MIX", "2400.00", "Fuente en dólares");
+        cva.supplier = "cva".into();
+        cva.price = Money::new(dec!(2400), Currency::Mxp);
+        cva.offer_stocks.insert("disp".into(), 3);
+        cva.stock_ensamble_total = 3;
+        cva.stock_individual_total = 3;
+        upsert_master(&c, &cva, false).unwrap();
+        upsert_offer(&c, &cva).unwrap();
+
+        // T.C. 19: 150 × 19 = 2850 > 2400 → gana cva.
+        let best = find_by_sku(&c, "SKU-MIX", &rate(dec!(19))).unwrap().expect("existe");
+        assert_eq!(best.supplier, "cva", "2400 pesos vencen a 150×19=2850");
+        assert_eq!(best.price.amount, dec!(2400));
+
+        // T.C. 15: 150 × 15 = 2250 < 2400 → gana arroba.
+        let best = find_by_sku(&c, "SKU-MIX", &rate(dec!(15))).unwrap().expect("existe");
+        assert_eq!(best.supplier, "arroba", "150×15=2250 vence a 2400");
+        assert_eq!(best.price.amount, dec!(150));
+
+        // Empate exacto en pesos (150 × 16 = 2400) → desempate: gana arroba.
+        let best = find_by_sku(&c, "SKU-MIX", &rate(dec!(16))).unwrap().expect("existe");
+        assert_eq!(best.supplier, "arroba", "empate en pesos lo rompe el proveedor");
     }
 
     #[test]

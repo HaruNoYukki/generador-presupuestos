@@ -215,12 +215,18 @@ impl AppState {
             let _ = fs::rename(&legacy_path, dir.join("state.json.migrated"));
         }
 
-        let products = db::load_products(&conn).expect("leer productos");
+        // La mejor oferta se elige comparando en pesos: la tasa efectiva
+        // (override incluido) se lee ANTES de cargar los productos.
         let seed_rate = db::get_setting(&conn, "list_rate")
             .and_then(|r| rust_decimal::Decimal::from_str_exact(&r).ok())
             .map(ExchangeRate::new)
             .unwrap_or_else(|| ExchangeRate::new(rust_decimal::Decimal::from(19)));
         let list_rate = seed_rate;
+        let rate_override = db::get_setting(&conn, "rate_override")
+            .and_then(|r| rust_decimal::Decimal::from_str_exact(&r).ok())
+            .map(ExchangeRate::new);
+        let products = db::load_products(&conn, &rate_override.unwrap_or(seed_rate))
+            .expect("leer productos");
         let mut catalog = Catalog::from_parts(
             products,
             seed_rate,
@@ -229,9 +235,6 @@ impl AppState {
             db::get_setting(&conn, "list_date").unwrap_or_default(),
         );
 
-        let rate_override = db::get_setting(&conn, "rate_override")
-            .and_then(|r| rust_decimal::Decimal::from_str_exact(&r).ok())
-            .map(ExchangeRate::new);
         if let Some(rate) = rate_override {
             catalog.set_exchange_rate(rate);
         }
@@ -324,7 +327,7 @@ impl AppState {
     }
 
     pub fn find_by_sku(&self, sku: &str) -> Option<Component> {
-        db::find_by_sku(&self.db, sku).ok().flatten()
+        db::find_by_sku(&self.db, sku, &self.catalog.exchange_rate).ok().flatten()
     }
 
     pub fn find_component(&self, id: &Uuid) -> Option<Component> {
@@ -574,7 +577,10 @@ impl AppState {
         let mut inserted = 0usize;
         let mut present: std::collections::HashSet<String> = std::collections::HashSet::new();
         for c in &components {
-            let existed = db::find_by_sku(&tx, &c.sku).ok().flatten().is_some();
+            let existed = db::find_by_sku(&tx, &c.sku, &self.catalog.exchange_rate)
+                .ok()
+                .flatten()
+                .is_some();
             let supplier = if c.supplier.is_empty() { "arroba" } else { c.supplier.as_str() };
             let update_details = supplier == "arroba";
             let mut comp = c.clone();
@@ -624,7 +630,7 @@ impl AppState {
         tx.commit().map_err(|e| e.to_string())?;
         let current_rate = self.catalog.exchange_rate;
         self.catalog = Catalog::from_parts(
-            db::load_products(&self.db).map_err(|e| e.to_string())?,
+            db::load_products(&self.db, &current_rate).map_err(|e| e.to_string())?,
             current_rate,
             "USD→MXP: tipo de cambio redondeado hacia arriba al entero superior",
             source_file,
@@ -682,7 +688,7 @@ impl AppState {
         let restantes = db::count_raw_title_candidates(&self.db) as usize;
         let current_rate = self.catalog.exchange_rate;
         self.catalog = Catalog::from_parts(
-            db::load_products(&self.db).map_err(|e| e.to_string())?,
+            db::load_products(&self.db, &current_rate).map_err(|e| e.to_string())?,
             current_rate,
             "USD→MXP: tipo de cambio redondeado hacia arriba al entero superior",
             self.catalog.source_file.clone(),
@@ -1557,7 +1563,7 @@ impl AppState {
         let source_file = self.catalog.source_file.clone();
         let list_date = self.catalog.list_date.clone();
         self.catalog = Catalog::from_parts(
-            db::load_products(&self.db).map_err(|e| e.to_string())?,
+            db::load_products(&self.db, &current_rate).map_err(|e| e.to_string())?,
             current_rate,
             "USD→MXP: tipo de cambio redondeado hacia arriba al entero superior",
             source_file,
