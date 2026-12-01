@@ -1742,6 +1742,8 @@ pub fn load_direct_quotes(conn: &Connection) -> rusqlite::Result<Vec<DirectQuote
     })?;
     for row in rows {
         let (quote_id, item) = row?;
+        // La consulta trae el id como texto y la mapa está indexada por Uuid.
+        let quote_id = uuid::Uuid::parse_str(&quote_id).unwrap_or_default();
         if let Some(quote) = quotes.get_mut(&quote_id) {
             quote.items.push(item);
         }

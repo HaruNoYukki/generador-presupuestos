@@ -79,17 +79,31 @@ impl DirectQuote {
         self.items.iter().map(|i| i.quantity).sum()
     }
 
-    /// Fija la cantidad de un producto (0 lo quita). La partida se
-    /// reconstruye, así que la marca de usado se conserva a propósito.
+    /// Fija la cantidad de un producto (0 lo quita). La partida se actualiza
+    /// EN SU LUGAR —la hoja lista el carrito en el orden de alta y cambiar
+    /// una cantidad no debe recorrer el producto al final— y la marca de
+    /// usado se conserva.
     pub fn set_quantity(&mut self, component_id: Uuid, quantity: u32) {
-        let used = self.item(component_id).map(|i| i.used).unwrap_or(false);
-        self.items.retain(|i| i.component_id != component_id);
-        if quantity > 0 {
-            self.items.push(DirectQuoteItem {
+        match self
+            .items
+            .iter()
+            .position(|i| i.component_id == component_id)
+        {
+            Some(pos) => {
+                if quantity > 0 {
+                    self.items[pos].quantity = quantity;
+                } else {
+                    self.items.remove(pos);
+                }
+            }
+            // Partida nueva: sin marca; el estado marca antes de llamar si
+            // el producto fue dado de alta como USADO.
+            None if quantity > 0 => self.items.push(DirectQuoteItem {
                 component_id,
                 quantity,
-                used,
-            });
+                used: false,
+            }),
+            None => {}
         }
         self.touch();
     }
