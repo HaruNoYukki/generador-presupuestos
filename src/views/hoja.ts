@@ -171,10 +171,11 @@ export function construirHoja(op: OpcionesHoja): HTMLElement {
     tbody);
 
   // Totales sobre el precio de la hoja. La columna ya incluye el IVA de
-  // cada renglón, así Subtotal + IVA = Total coincide siempre.
+  // cada renglón, así Subtotal + IVA = Total coincide siempre. El desglose
+  // lo calcula el dominio (decimal exacto): aquí solo se muestra.
   const total = precio.total_lista;
-  const subtotal = Math.round((parseFloat(total) / 1.16) * 100) / 100;
-  const iva = Math.round((parseFloat(total) - subtotal) * 100) / 100;
+  const subtotal = precio.subtotal_lista;
+  const iva = precio.iva_lista;
   const totals = el('div', { class: CORTE },
     el('table', { class: 'q-table q-totals' },
       el('tbody', {},

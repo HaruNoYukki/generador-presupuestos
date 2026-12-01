@@ -1047,6 +1047,16 @@ pub fn convert_money(
     Ok(Money::new(amount, currency).to_mxp(&s.rate()))
 }
 
+/// Desglose exacto de un total CON IVA (subtotal + IVA = total), calculado
+/// en el dominio con decimal exacto. El navegador nunca divide entre 1.16:
+/// solo muestra este resultado en hojas y notas de venta.
+#[tauri::command(async)]
+pub fn iva_breakdown(total: String) -> CmdResult<crate::domain::profit::DesgloseIva> {
+    let total = rust_decimal::Decimal::from_str_exact(&total)
+        .map_err(|_| format!("Total inválido: {total}"))?;
+    Ok(crate::domain::profit::desglose_iva(total))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

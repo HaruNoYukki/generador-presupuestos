@@ -2,7 +2,7 @@
 // serie opcionales, el importe de la nota (de contado o a meses) y la nota
 // exportable, ligada al folio de la cotización individual.
 import { api } from '../api';
-import { ComponentDto, DirectQuote, QuoteData } from '../types';
+import { ComponentDto, DesgloseIva, DirectQuote, QuoteData } from '../types';
 import { el, mxn } from '../ui';
 import { Check, Download, icon } from '../icons';
 import logoUrl from '../assets/nykniu-logo.png';
@@ -45,6 +45,9 @@ export function createDirectNoteView(deps: DirectNoteDeps): HTMLElement {
   const view = el('section', { class: 'view direct-note-view' });
   let data: QuoteData | null = null;
   let units: UnitRow[] = [];
+  /** Desglose exacto del total con IVA: lo calcula el dominio vía
+   *  `iva_breakdown`; la nota solo lo muestra. */
+  let desgloseIva: DesgloseIva = { subtotal: '0.00', iva: '0.00', total: '0.00' };
   let saleNumber: string | null = null;
   /** Importe de la nota: el precio de contado o el cargado a meses. */
   let importe: 'contado' | 'meses' = 'contado';
@@ -108,9 +111,14 @@ export function createDirectNoteView(deps: DirectNoteDeps): HTMLElement {
         target.trim() === '' ? null : target.trim(),
       );
       buildUnits();
+      // El desglose del total lo calcula el dominio; la nota solo lo muestra.
+      const totalR = round2(units.reduce((n, u) => n + parseFloat(u.price), 0));
+      desgloseIva = await api.ivaBreakdown(totalR.toFixed(2));
     } catch (e) {
       flashMsg = String(e);
       data = null;
+      units = [];
+      desgloseIva = { subtotal: '0.00', iva: '0.00', total: '0.00' };
     }
     render();
   }
@@ -125,8 +133,8 @@ export function createDirectNoteView(deps: DirectNoteDeps): HTMLElement {
   function noteSheet(): HTMLElement {
     const total = units.reduce((n, u) => n + parseFloat(u.price), 0);
     const totalR = round2(total);
-    const subtotal = round2(totalR / 1.16);
-    const iva = round2(totalR - subtotal);
+    // Subtotal e IVA los calculó el dominio (decimal exacto): solo se muestran.
+    const { subtotal, iva } = desgloseIva;
     const body = units.map((u) =>
       el('tr', {},
         el('td', { class: 'q-type' }, tipo(u.kind)),

@@ -416,9 +416,21 @@ export interface PrecioLista {
   total_base: string;
   /** Precio que va en la hoja. */
   total_lista: string;
+  /** Subtotal del total de la hoja (sin IVA), calculado en el dominio. */
+  subtotal_lista: string;
+  /** IVA del total de la hoja, calculado en el dominio. */
+  iva_lista: string;
   descuento: string;
   /** Un plan por plazo activo, de menor a mayor. */
   pagos: PagoMsi[];
+}
+
+/** Desglose exacto de un total CON IVA (subtotal + IVA = total), siempre
+ * calculado en el dominio; el navegador solo lo muestra. */
+export interface DesgloseIva {
+  subtotal: string;
+  iva: string;
+  total: string;
 }
 
 /** Ajustes tal como los entrega el backend, con la vista previa que muestra

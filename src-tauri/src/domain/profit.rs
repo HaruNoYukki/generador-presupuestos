@@ -27,6 +27,24 @@ fn round2(d: Decimal) -> Decimal {
     d.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
 }
 
+/// Desglose de un total CON IVA: cuánto es subtotal y cuánto IVA.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DesgloseIva {
+    pub subtotal: Decimal,
+    pub iva: Decimal,
+    pub total: Decimal,
+}
+
+/// Desglose exacto (decimal, sin flotantes) de un total que ya lleva IVA:
+/// `subtotal = round2(total ÷ (1 + 16%))` e `iva = total − subtotal`.
+/// Invariante: `subtotal + iva == total` siempre. El frontend solo muestra
+/// este resultado: nunca divide entre 1.16 en punto flotante.
+pub fn desglose_iva(total: Decimal) -> DesgloseIva {
+    let subtotal = round2(total / (Decimal::ONE + IVA_RATE));
+    let iva = round2(total - subtotal);
+    DesgloseIva { subtotal, iva, total }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ProfitLine {
     pub component_id: Uuid,
@@ -409,5 +427,31 @@ mod tests {
         let r = compute_profit(&asm, &cat, &rate(), dec!(20));
         assert!(r.lines.is_empty());
         assert_eq!(r.totals.price, Decimal::ZERO);
+    }
+
+    #[test]
+    fn desglose_iva_exact_cases() {
+        let d = desglose_iva(dec!(1160.00));
+        assert_eq!(d.subtotal, dec!(1000.00));
+        assert_eq!(d.iva, dec!(160.00));
+        assert_eq!(d.total, dec!(1160.00));
+
+        let d = desglose_iva(dec!(2499.90));
+        assert_eq!(d.subtotal, dec!(2155.09));
+        assert_eq!(d.iva, dec!(344.81));
+    }
+
+    /// Invariante subtotal + IVA = total para todos los centavos de 0.01 a
+    /// 500.00: el navegador solo muestra lo que calcula el dominio.
+    #[test]
+    fn desglose_iva_invariant_holds_for_every_cent() {
+        let mut total = dec!(0.01);
+        let paso = dec!(0.01);
+        let tope = dec!(500.00);
+        while total <= tope {
+            let d = desglose_iva(total);
+            assert_eq!(d.subtotal + d.iva, total, "fallo en total = {total}");
+            total += paso;
+        }
     }
 }

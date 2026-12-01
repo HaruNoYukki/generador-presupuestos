@@ -10,6 +10,7 @@ import type {
   ComponentDto,
   CostBreakdown,
   CvaFeedConfig,
+  DesgloseIva,
   CvaImportSummary,
   DirectQuote,
   DirectQuoteSummary,
@@ -234,6 +235,10 @@ export const api = {
    *  sola ida y vuelta. */
   quoteData: (assemblyId: string, percent: string, target?: string | null) =>
     call<QuoteData>('quote_data', { assemblyId, percent, target: target ?? null }),
+
+  /** Desglose exacto de un total CON IVA (subtotal + IVA = total), calculado
+   *  en el dominio: el navegador nunca divide entre 1.16. */
+  ivaBreakdown: (total: string) => call<DesgloseIva>('iva_breakdown', { total }),
 
   /** Importa un catálogo JSON con UPSERT por SKU (solo app de escritorio). */
   importCatalog: (path: string) =>

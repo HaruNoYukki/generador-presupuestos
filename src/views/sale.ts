@@ -3,7 +3,7 @@
 // por unidad y su número de serie capturable. El importe se elige al emitir:
 // de contado (el precio de Ganancias) o a meses (el cargado en la hoja).
 import { api } from '../api';
-import { Assembly, ProfitLine, QuoteData } from '../types';
+import { Assembly, DesgloseIva, ProfitLine, QuoteData } from '../types';
 import { el, mxn, typeChip } from '../ui';
 import { Check, Download, icon } from '../icons';
 import logoUrl from '../assets/nykniu-logo.png';
@@ -59,6 +59,9 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
   /** Importe de la nota: el precio de contado o el cargado a meses. */
   let importe: 'contado' | 'meses' = 'contado';
   let unitRows: UnitRow[] = [];
+  /** Desglose exacto del total con IVA: lo calcula el dominio vía
+   *  `iva_breakdown`; la nota solo lo muestra. */
+  let desgloseIva: DesgloseIva = { subtotal: '0.00', iva: '0.00', total: '0.00' };
   let saleNumber: string | null = null;
   let error = '';
   let flashMsg = '';
@@ -134,10 +137,14 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
       );
       // Conserva los N/S ya capturados si la vista se re-renderiza.
       unitRows = rearmarUnidades(asm);
+      // El desglose del total lo calcula el dominio; la hoja solo lo muestra.
+      const totalR = round2(unitRows.reduce((n, r) => n + parseFloat(r.price), 0));
+      desgloseIva = await api.ivaBreakdown(totalR.toFixed(2));
     } catch (e) {
       error = String(e);
       data = null;
       unitRows = [];
+      desgloseIva = { subtotal: '0.00', iva: '0.00', total: '0.00' };
     }
     render();
   }
@@ -163,8 +170,8 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
 
     const total = rows.reduce((n, r) => n + parseFloat(r.price), 0);
     const totalR = round2(total);
-    const subtotal = round2(totalR / 1.16);
-    const iva = round2(totalR - subtotal);
+    // Subtotal e IVA los calculó el dominio (decimal exacto): solo se muestran.
+    const { subtotal, iva } = desgloseIva;
 
     return el('div', { class: 'quote-sheet sale-sheet', id: 'sale-sheet' },
       el('div', { class: 'q-topline' }),

@@ -238,6 +238,10 @@ pub struct PrecioLista {
     pub total_base: Decimal,
     /// Suma de los renglones cargados: el precio que va en la hoja.
     pub total_lista: Decimal,
+    /// Subtotal del total de la hoja (sin IVA), calculado en el dominio.
+    pub subtotal_lista: Decimal,
+    /// IVA del total de la hoja, calculado en el dominio.
+    pub iva_lista: Decimal,
     /// Descuento por pago de contado: total de la hoja − precio de contado.
     pub descuento: Decimal,
     /// Un plan por plazo activo, de menor a mayor.
@@ -291,6 +295,8 @@ pub fn precio_lista(
         })
         .collect();
 
+    // El desglose del total lo calcula el dominio; la hoja solo lo muestra.
+    let desglose = super::profit::desglose_iva(total_lista);
     Ok(PrecioLista {
         comision_pct: comision,
         recargo_pct: comision / sin_comision * cien,
@@ -298,6 +304,8 @@ pub fn precio_lista(
         lineas,
         total_base,
         total_lista,
+        subtotal_lista: desglose.subtotal,
+        iva_lista: desglose.iva,
         descuento: total_lista - total_base,
         pagos,
     })

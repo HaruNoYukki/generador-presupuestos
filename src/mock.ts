@@ -9,6 +9,7 @@ import type {
   CatalogOverview,
   ComponentDto,
   CostBreakdown,
+  DesgloseIva,
   DirectQuote,
   PrecioLista,
   ProfitLine,
@@ -195,6 +196,9 @@ function precioLista(base: number[], ajustes: QuoteSettings): PrecioLista {
       total: (totalLista / 100).toFixed(2),
     };
   });
+  // Desglose del total en centavos enteros (sin dividir entre 1.16 en
+  // flotante), igual que hace el dominio en Rust.
+  const subC = Math.round((totalLista * 100) / 116);
   return {
     comision_pct: String(cBp / 100),
     recargo_pct: String((cBp / (10000 - cBp)) * 100),
@@ -202,6 +206,8 @@ function precioLista(base: number[], ajustes: QuoteSettings): PrecioLista {
     lineas: lineas.map((c) => (c / 100).toFixed(2)),
     total_base: (totalBase / 100).toFixed(2),
     total_lista: (totalLista / 100).toFixed(2),
+    subtotal_lista: (subC / 100).toFixed(2),
+    iva_lista: ((totalLista - subC) / 100).toFixed(2),
     descuento: ((totalLista - totalBase) / 100).toFixed(2),
     pagos,
   };
@@ -1219,6 +1225,17 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
         ? (parseFloat(String(args.amount)) * eff).toFixed(2)
         : String(args.amount);
       return { amount, currency: 'MXP' };
+    }
+    case 'iva_breakdown': {
+      // En centavos enteros, sin dividir entre 1.16 en flotante:
+      // subtotal = total × 100 ÷ 116 redondeado al centavo.
+      const totalC = Math.round(parseFloat(String(args.total)) * 100);
+      const subC = Math.round((totalC * 100) / 116);
+      return {
+        subtotal: (subC / 100).toFixed(2),
+        iva: ((totalC - subC) / 100).toFixed(2),
+        total: (totalC / 100).toFixed(2),
+      } satisfies DesgloseIva;
     }
     default:
       throw new Error(`Mock: comando desconocido ${cmd}`);
