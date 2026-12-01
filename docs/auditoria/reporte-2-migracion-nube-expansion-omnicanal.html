@@ -1,0 +1,1027 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Reporte 2 — Migración a la Nube, Clientes Multi-dispositivo y Expansión Omnicanal | Nykniu</title>
+<style>
+  @font-face {
+    font-family: 'Geist';
+    src: url('../../src/assets/fonts/Geist-Variable.woff2') format('woff2');
+    font-weight: 100 900;
+    font-display: swap;
+  }
+  @font-face {
+    font-family: 'Geist Mono';
+    src: url('../../src/assets/fonts/GeistMono-Variable.woff2') format('woff2');
+    font-weight: 100 900;
+    font-display: swap;
+  }
+
+  :root {
+    --bg: #020617;
+    --card: #0f172a;
+    --card-alt: #0b1224;
+    --surface: #1e293b;
+    --border: #1e293b;
+    --border-strong: #334155;
+    --fg: #ffffff;
+    --text: #cbd5e1;
+    --muted: #94a3b8;
+    --purple-400: #c084fc;
+    --purple-500: #a855f7;
+    --fuchsia-400: #e879f9;
+    --pink-500: #ec4899;
+    --blue-400: #60a5fa;
+    --emerald-400: #34d399;
+    --orange-400: #fb923c;
+    --red-400: #f87171;
+    --grad-title: linear-gradient(90deg, #60a5fa 0%, #a855f7 52%, #ec4899 100%);
+    --font-sans: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  @page {
+    size: 210mm 297mm;
+    margin: 18mm 15mm 18mm 15mm;
+    background: #020617;
+    @top-left {
+      content: "NYKNIU  ·  REPORTE 02  ·  MIGRACIÓN CLOUD, EMPLEADOS Y EXPANSIÓN OMNICANAL";
+      font-family: 'Geist Mono', monospace;
+      font-size: 7.5pt;
+      color: #64748b;
+      letter-spacing: 0.08em;
+      border-bottom: 1px solid #1e293b;
+      padding-bottom: 4mm;
+      margin-bottom: 4mm;
+    }
+    @top-right {
+      content: "GENERADOR DE PRESUPUESTOS";
+      font-family: 'Geist Mono', monospace;
+      font-size: 7.5pt;
+      color: #e879f9;
+      letter-spacing: 0.08em;
+      border-bottom: 1px solid #1e293b;
+      padding-bottom: 4mm;
+      margin-bottom: 4mm;
+    }
+    @bottom-left {
+      content: "Plan de Arquitectura Cloud · Tienda Física + E-commerce · 1 de diciembre de 2026";
+      font-family: 'Geist Mono', monospace;
+      font-size: 7.5pt;
+      color: #64748b;
+      border-top: 1px solid #1e293b;
+      padding-top: 3.5mm;
+    }
+    @bottom-right {
+      content: "Página " counter(page) " de " counter(pages);
+      font-family: 'Geist Mono', monospace;
+      font-size: 7.5pt;
+      color: #94a3b8;
+      border-top: 1px solid #1e293b;
+      padding-top: 3.5mm;
+    }
+  }
+
+  @page :first {
+    margin: 0;
+    @top-left { content: none; }
+    @top-right { content: none; }
+    @bottom-left { content: none; }
+    @bottom-right { content: none; }
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-size: 9.5pt;
+    line-height: 1.52;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* ── Portada full-bleed Nykniu ── */
+  .cover {
+    position: relative;
+    width: 210mm;
+    min-height: 296.5mm;
+    padding: 18mm 18mm 16mm 18mm;
+    background: var(--bg);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .cover-bg {
+    position: absolute;
+    inset: 0;
+    width: 210mm;
+    height: 296.5mm;
+    z-index: 0;
+    pointer-events: none;
+  }
+
+  .cover-top, .cover-mid, .cover-bottom {
+    position: relative;
+    z-index: 1;
+  }
+
+  .brand-lockup { display: flex; align-items: center; gap: 14px; }
+  .brand-mark { width: 54px; height: 54px; object-fit: contain; }
+  .brand-text { display: flex; flex-direction: column; }
+  .brand-wordmark {
+    font-size: 24pt;
+    font-weight: 900;
+    line-height: 1;
+    letter-spacing: 0.2em;
+    color: var(--fg);
+    text-transform: uppercase;
+  }
+  .brand-tagline {
+    margin-top: 5px;
+    font-size: 8.5pt;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--fuchsia-400);
+  }
+
+  .cover-top-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .doc-badge {
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 8pt;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--fuchsia-400);
+    background: rgba(232, 121, 249, 0.14);
+    border: 1px solid rgba(232, 121, 249, 0.38);
+    border-radius: 999px;
+    padding: 5px 12px;
+  }
+
+  .cover-mid {
+    margin-top: 13mm;
+    margin-bottom: 10mm;
+  }
+
+  .eyebrow {
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 8.5pt;
+    font-weight: 800;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: var(--blue-400);
+    margin: 0 0 10px 0;
+  }
+
+  .cover-title {
+    margin: 0;
+    font-size: 29pt;
+    font-weight: 900;
+    line-height: 1.08;
+    letter-spacing: -0.025em;
+    color: var(--fg);
+  }
+
+  .cover-accent-bar {
+    width: 110px;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--grad-title);
+    margin: 18px 0 20px 0;
+  }
+
+  .cover-subtitle {
+    margin: 0 0 22px 0;
+    font-size: 11.6pt;
+    line-height: 1.5;
+    color: var(--text);
+    max-width: 164mm;
+  }
+
+  .cover-summary {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--fuchsia-400);
+    border-radius: 12px;
+    padding: 16px 18px;
+  }
+
+  .cover-summary-label {
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 7.5pt;
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--fuchsia-400);
+    margin-bottom: 6px;
+  }
+
+  .cover-summary p {
+    margin: 0;
+    font-size: 9.7pt;
+    line-height: 1.55;
+    color: var(--text);
+  }
+
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+    margin-bottom: 18px;
+  }
+
+  .kpi-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 13px;
+  }
+
+  .kpi-val {
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 15.5pt;
+    font-weight: 800;
+    color: var(--fg);
+    line-height: 1.1;
+  }
+
+  .kpi-val.emerald { color: var(--emerald-400); }
+  .kpi-val.purple { color: var(--purple-400); }
+  .kpi-val.blue { color: var(--blue-400); }
+  .kpi-val.pink { color: var(--fuchsia-400); }
+
+  .kpi-label {
+    margin-top: 5px;
+    font-size: 7.5pt;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .cover-meta {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 8pt;
+    color: var(--muted);
+  }
+
+  .cover-meta strong {
+    display: block;
+    color: var(--fg);
+    font-size: 8.5pt;
+    margin-top: 2px;
+  }
+
+  /* ── Cuerpo del reporte ── */
+  .body { width: 100%; }
+  .section { margin-bottom: 16px; }
+
+  .section-head {
+    margin-top: 16px;
+    margin-bottom: 9px;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+  .section-head:first-child { margin-top: 0; }
+
+  .sec-eyebrow {
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 7.8pt;
+    font-weight: 800;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--blue-400);
+    margin: 0 0 3px 0;
+  }
+
+  h2 {
+    margin: 0 0 6px 0;
+    font-size: 15pt;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: var(--fg);
+    line-height: 1.2;
+  }
+
+  .sec-rule {
+    height: 2px;
+    width: 100%;
+    background: linear-gradient(90deg, #e879f9 0%, #334155 45%, #0f172a 100%);
+    border-radius: 2px;
+  }
+
+  h3 {
+    margin: 12px 0 5px 0;
+    font-size: 10.6pt;
+    font-weight: 700;
+    color: var(--fg);
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  p { margin: 0 0 8px 0; }
+  ul, ol { margin: 4px 0 9px 0; padding-left: 18px; }
+  li { margin-bottom: 4px; }
+  strong { color: var(--fg); }
+
+  code {
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 8.1pt;
+    color: var(--purple-400);
+    background: rgba(168, 85, 247, 0.12);
+    border: 1px solid rgba(168, 85, 247, 0.22);
+    border-radius: 4px;
+    padding: 0.5px 4px;
+    overflow-wrap: break-word;
+  }
+
+  table {
+    width: 100%;
+    margin: 7px auto 11px auto;
+    border-collapse: separate;
+    border-spacing: 0;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    font-size: 8.3pt;
+    line-height: 1.42;
+  }
+
+  thead { display: table-header-group; }
+
+  th {
+    background: #131c31;
+    color: var(--fg);
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 7.5pt;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    text-align: left;
+    padding: 8px 9px;
+    border-bottom: 1px solid var(--border-strong);
+  }
+  th:first-child { border-top-left-radius: 9px; }
+  th:last-child { border-top-right-radius: 9px; }
+
+  td {
+    padding: 7px 9px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+    color: var(--text);
+  }
+  tbody tr:nth-child(odd) td { background: var(--card); }
+  tbody tr:nth-child(even) td { background: var(--card-alt); }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr:last-child td:first-child { border-bottom-left-radius: 9px; }
+  tbody tr:last-child td:last-child { border-bottom-right-radius: 9px; }
+  tr { break-inside: avoid; page-break-inside: avoid; }
+
+  .num { text-align: right; font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+  .pill {
+    display: inline-block;
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 7.5pt;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    padding: 2px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .pill-ok   { background: rgba(52, 211, 153, 0.16); color: var(--emerald-400); border: 1px solid rgba(52, 211, 153, 0.4); }
+  .pill-med  { background: rgba(96, 165, 250, 0.16); color: var(--blue-400); border: 1px solid rgba(96, 165, 250, 0.4); }
+  .pill-high { background: rgba(251, 146, 60, 0.16); color: var(--orange-400); border: 1px solid rgba(251, 146, 60, 0.4); }
+  .pill-purp { background: rgba(192, 132, 252, 0.16); color: var(--purple-400); border: 1px solid rgba(192, 132, 252, 0.4); }
+  .pill-pink { background: rgba(232, 121, 249, 0.16); color: var(--fuchsia-400); border: 1px solid rgba(232, 121, 249, 0.4); }
+
+  .callout {
+    background: var(--card);
+    border: 1px solid rgba(168, 85, 247, 0.35);
+    border-left: 4px solid var(--purple-500);
+    border-radius: 10px;
+    padding: 11px 14px;
+    margin: 9px 0 11px 0;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .callout.green {
+    border-color: rgba(52, 211, 153, 0.38);
+    border-left-color: var(--emerald-400);
+  }
+  .callout.pink {
+    border-color: rgba(232, 121, 249, 0.38);
+    border-left-color: var(--fuchsia-400);
+  }
+  .callout-title {
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 7.8pt;
+    font-weight: 800;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--purple-400);
+    margin-bottom: 4px;
+  }
+  .callout.green .callout-title { color: var(--emerald-400); }
+  .callout.pink .callout-title { color: var(--fuchsia-400); }
+
+  .two-col {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin: 8px 0 11px 0;
+  }
+
+  .mini-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 13px;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .mini-card h4 {
+    margin: 0 0 5px 0;
+    font-size: 9.2pt;
+    font-weight: 700;
+    color: var(--fg);
+  }
+
+  .figure-box {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px;
+    margin: 9px 0 12px 0;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .figure-cap {
+    margin-top: 7px;
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 7.5pt;
+    color: var(--muted);
+    text-align: center;
+  }
+
+  .page-break {
+    break-before: page;
+    page-break-before: always;
+  }
+</style>
+</head>
+<body>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     PORTADA — REPORTE 02
+     ═══════════════════════════════════════════════════════════════ -->
+<section class="cover">
+  <svg class="cover-bg" viewBox="0 0 794 1122" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="none">
+    <defs>
+      <pattern id="dotgrid2" width="32" height="32" patternUnits="userSpaceOnUse">
+        <circle cx="1.5" cy="1.5" r="1.1" fill="#334155" fill-opacity="0.45"/>
+      </pattern>
+      <radialGradient id="glowB2" cx="18%" cy="28%" r="42%">
+        <stop offset="0%" stop-color="#2563eb" stop-opacity="0.24"/>
+        <stop offset="100%" stop-color="#020617" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="glowF2" cx="80%" cy="38%" r="44%">
+        <stop offset="0%" stop-color="#c026d3" stop-opacity="0.22"/>
+        <stop offset="100%" stop-color="#020617" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="glowP2" cx="50%" cy="84%" r="42%">
+        <stop offset="0%" stop-color="#9333ea" stop-opacity="0.2"/>
+        <stop offset="100%" stop-color="#020617" stop-opacity="0"/>
+      </radialGradient>
+      <linearGradient id="accentLine2" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0%" stop-color="#60a5fa"/>
+        <stop offset="52%" stop-color="#a855f7"/>
+        <stop offset="100%" stop-color="#ec4899"/>
+      </linearGradient>
+    </defs>
+    <rect width="794" height="1122" fill="#020617"/>
+    <rect width="794" height="1122" fill="url(#dotgrid2)"/>
+    <rect width="794" height="1122" fill="url(#glowB2)"/>
+    <rect width="794" height="1122" fill="url(#glowF2)"/>
+    <rect width="794" height="1122" fill="url(#glowP2)"/>
+    <rect x="0" y="0" width="794" height="5" fill="url(#accentLine2)"/>
+  </svg>
+
+  <div class="cover-top">
+    <div class="cover-top-row">
+      <div class="brand-lockup">
+        <img class="brand-mark" src="../../src/assets/nykniu-mark.png" alt="Nykniu">
+        <div class="brand-text">
+          <span class="brand-wordmark">NYKNIU</span>
+          <span class="brand-tagline">Just Incredible</span>
+        </div>
+      </div>
+      <div class="doc-badge">REPORTE 02 / 02</div>
+    </div>
+  </div>
+
+  <div class="cover-mid">
+    <p class="eyebrow">ESTRATEGIA CLOUD · MULTI-DISPOSITIVO · OMNICANAL</p>
+    <h1 class="cover-title">Migración a la Nube,<br>Gestión de Empleados y<br>Expansión Tienda en Línea</h1>
+    <div class="cover-accent-bar"></div>
+    <p class="cover-subtitle">
+      Evaluación de factibilidad para desacoplar el backend hacia la nube y desplegar el frontend como clientes multi-dispositivo (web/PWA, tablets y escritorio), junto con la arquitectura de control de empleados (RBAC) y el motor periódico de precios para operar conjuntamente tienda física y tienda en línea.
+    </p>
+
+    <div class="cover-summary">
+      <div class="cover-summary-label">Veredicto de Factibilidad</div>
+      <p>
+        La migración a la nube presenta <strong>factibilidad alta (7.5 / 10) sin necesidad de reescritura completa</strong>: el dominio en Rust es 100% reutilizable y el frontend ya concentra todas sus llamadas en <code>src/api.ts</code> con apenas 6 puntos acoplados a Tauri. El esfuerzo principal se concentra en sustituir el estado en memoria + SQLite (<code>store.rs</code>/<code>db.rs</code>) por un servicio <em>stateless</em> en <strong>Rust + Axum + PostgreSQL</strong>. Centralizar el backend detrás de una IP fija resuelve además de raíz la restricción de IP blanca del feed XML de CVA y habilita un pipeline automático de precios y stock hacia la tienda en línea.
+      </p>
+    </div>
+  </div>
+
+  <div class="cover-bottom">
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-val emerald">7.5 / 10</div>
+        <div class="kpi-label">Factibilidad Cloud</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val purple">~100%</div>
+        <div class="kpi-label">Dominio Reutilizable</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val blue">6 Puntos</div>
+        <div class="kpi-label">Acoplamiento Tauri UI</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val pink">5 Fases</div>
+        <div class="kpi-label">Migración Incremental</div>
+      </div>
+    </div>
+
+    <div class="cover-meta">
+      <div>ARQUITECTURA OBJETIVO<strong>Rust Axum · PostgreSQL · PWA</strong></div>
+      <div>COSTO INFRA ESTIMADO<strong>USD 25 – 60 / mes (IP fija)</strong></div>
+      <div>FECHA DE EMISIÓN<strong>1 de diciembre de 2026</strong></div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     CUERPO DEL REPORTE 02
+     ═══════════════════════════════════════════════════════════════ -->
+<main class="body">
+
+  <!-- SECCIÓN 1 -->
+  <div class="section">
+    <div class="section-head">
+      <p class="sec-eyebrow">01 // FACTIBILIDAD DE MIGRACIÓN CLOUD</p>
+      <h2>Backend en la Nube y Clientes Multi-dispositivo</h2>
+      <div class="sec-rule"></div>
+    </div>
+
+    <p>
+      Gracias a que <code>src-tauri/src/domain/</code> no tiene dependencias de plataforma y el frontend ya opera en navegador estándar para pruebas, separar el backend a la nube es técnicamente directo por capas. El único rediseño estructural obligatorio está en la gestión de concurrencia y persistencia de <code>store.rs</code> y <code>db.rs</code>.
+    </p>
+
+    <table>
+      <thead>
+        <tr>
+          <th style="width:24%">Capa Actual</th>
+          <th style="width:14%">Reutilización</th>
+          <th style="width:13%">Esfuerzo</th>
+          <th style="width:49%">Transformación Requerida para Cloud</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>src-tauri/src/domain/*</code></td>
+          <td class="num"><span class="pill pill-ok">~100%</span></td>
+          <td>Bajo</td>
+          <td>Extraer a <code>crates/domain</code> en un Cargo Workspace. Cero reescritura de reglas financieras ni de validación.</td>
+        </tr>
+        <tr>
+          <td><code>suppliers.rs</code>, <code>cva_feed.rs</code>, <code>ai.rs</code></td>
+          <td class="num"><span class="pill pill-ok">~85%</span></td>
+          <td>Medio-Bajo</td>
+          <td>Leer Excels desde <code>&amp;[u8]</code>/<code>Cursor</code> (upload HTTP multipart) en lugar de ruta de disco; pasar <code>ureq</code> a <code>reqwest</code> async.</td>
+        </tr>
+        <tr>
+          <td><code>commands.rs</code> (54 comandos)</td>
+          <td class="num"><span class="pill pill-med">~70%</span></td>
+          <td>Medio</td>
+          <td>Portar 1:1 a endpoints REST/JSON en <strong>Axum</strong>. Eliminar <code>save_export</code> del servidor y migrar imports a <code>multipart/form-data</code>.</td>
+        </tr>
+        <tr>
+          <td><code>store.rs</code> + <code>db.rs</code></td>
+          <td class="num"><span class="pill pill-high">~35%</span></td>
+          <td><strong>Alto</strong></td>
+          <td>Sustituir <code>Mutex&lt;AppState&gt;</code> + catálogo en RAM + SQLite por servicio <strong>stateless</strong> sobre <strong>PostgreSQL (<code>sqlx</code>)</strong>, paginación SQL, folios atómicos y control optimista (<code>version</code>).</td>
+        </tr>
+        <tr>
+          <td><code>src/</code> (Frontend TS/Vite)</td>
+          <td class="num"><span class="pill pill-ok">~85%</span></td>
+          <td>Medio-Bajo</td>
+          <td>Cambiar <code>call()</code> en <code>api.ts</code> a <code>fetch</code> autenticado, abstraer 6 acoplamientos Tauri, adoptar búsqueda paginada en servidor y layout responsive PWA.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="two-col">
+      <div class="mini-card">
+        <h4>Los 6 Puntos Acoplados a Tauri en el Frontend</h4>
+        <ul>
+          <li><code>src/api.ts:26</code> — dispatch <code>invoke</code> vs mock → <code>HttpTransport</code>.</li>
+          <li><code>settings.ts:149, 252, 296</code> y <code>assembly.ts:739</code> — <code>plugin-dialog open</code> → <code>&lt;input type="file"&gt;</code> + <code>FormData</code>.</li>
+          <li><code>sale.ts:271</code> y <code>hoja.ts:283</code> — <code>plugin-dialog save</code> + <code>saveExport</code> → descarga directa <code>Blob</code> o PDF generado en servidor.</li>
+        </ul>
+      </div>
+      <div class="mini-card">
+        <h4>Ventaja Estratégica para el Feed XML de CVA</h4>
+        <p style="margin:0;">
+          CVA autentica por <strong>IP fija autorizada</strong> y solo responde de <strong>19:01 a 08:59</strong> (<code>cva_feed.rs:3-7</code>). En equipos locales, cada cambio de IP del ISP bloquea el servicio. Un backend en la nube con <strong>una sola IP estática de salida</strong> resuelve la autorización para todas las sucursales y dispositivos, ejecutando descargas nocturnas desatendidas.
+        </p>
+      </div>
+    </div>
+
+    <div class="callout">
+      <div class="callout-title">Recomendación sobre PDFs en Clientes Multi-dispositivo</div>
+      <p style="margin:0;">
+        Mantener <code>html2canvas-pro + jsPDF</code> en el navegador funciona en escritorio, pero consume mucha memoria en tablets/teléfonos y produce variaciones tipográficas. En la arquitectura cloud conviene delegar la emisión oficial de cotizaciones y notas de venta a un servicio PDF en el backend (<strong>Typst</strong> o Chromium headless) archivando el PDF inmutable en <strong>Cloudflare R2 / S3</strong> para trazabilidad y reenvío inmediato por WhatsApp o correo.
+      </p>
+    </div>
+  </div>
+
+  <!-- SECCIÓN 2 -->
+  <div class="section page-break">
+    <div class="section-head">
+      <p class="sec-eyebrow">02 // ARQUITECTURA OBJETIVO EN LA NUBE</p>
+      <h2>Topología Cloud, Clientes y Stack Recomendado</h2>
+      <div class="sec-rule"></div>
+    </div>
+
+    <!-- Diagrama SVG: Arquitectura Cloud Objetivo -->
+    <div class="figure-box">
+      <svg viewBox="0 0 720 282" width="100%" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="aW" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+          </marker>
+          <marker id="aP" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#c084fc"/>
+          </marker>
+          <marker id="aE" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+          </marker>
+        </defs>
+
+        <!-- Capa 1: Clientes -->
+        <rect x="12" y="10" width="696" height="64" rx="10" fill="#0b1224" stroke="#334155"/>
+        <text x="26" y="27" font-family="Geist Mono, monospace" font-size="7.8" font-weight="700" fill="#60a5fa">CLIENTES MULTI-DISPOSITIVO Y CANALES</text>
+
+        <rect x="26" y="34" width="206" height="32" rx="7" fill="#0f172a" stroke="#60a5fa" stroke-opacity="0.55"/>
+        <text x="129" y="48" text-anchor="middle" font-family="Geist, sans-serif" font-size="8.6" font-weight="700" fill="#ffffff">Web / PWA Responsive</text>
+        <text x="129" y="60" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.2" fill="#94a3b8">Laptops · Tablets piso · Móviles</text>
+
+        <rect x="248" y="34" width="206" height="32" rx="7" fill="#0f172a" stroke="#c084fc" stroke-opacity="0.55"/>
+        <text x="351" y="48" text-anchor="middle" font-family="Geist, sans-serif" font-size="8.6" font-weight="700" fill="#ffffff">Tauri Desktop (Opcional POS)</text>
+        <text x="351" y="60" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.2" fill="#94a3b8">Cliente ligero · Impresora / Escáner</text>
+
+        <rect x="470" y="34" width="224" height="32" rx="7" fill="#0f172a" stroke="#e879f9" stroke-opacity="0.6"/>
+        <text x="582" y="48" text-anchor="middle" font-family="Geist, sans-serif" font-size="8.6" font-weight="700" fill="#ffffff">Tienda en Línea (E-commerce)</text>
+        <text x="582" y="60" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.2" fill="#e879f9">Shopify / WooCommerce / Propia</text>
+
+        <!-- Flechas Capa 1 -> Capa 2 -->
+        <line x1="129" y1="66" x2="170" y2="96" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#aW)"/>
+        <line x1="351" y1="66" x2="290" y2="96" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#aW)"/>
+        <line x1="582" y1="66" x2="550" y2="96" stroke="#c084fc" stroke-width="1.4" marker-end="url(#aP)"/>
+        <line x1="598" y1="96" x2="620" y2="66" stroke="#c084fc" stroke-width="1.4" marker-end="url(#aP)"/>
+
+        <!-- Capa 2: Backend Cloud -->
+        <rect x="12" y="98" width="696" height="82" rx="10" fill="#0b1224" stroke="#a855f7" stroke-width="1.4"/>
+        <text x="26" y="115" font-family="Geist Mono, monospace" font-size="7.8" font-weight="700" fill="#c084fc">BACKEND CLOUD EN RUST (IP ESTÁTICA DE SALIDA PARA CVA)</text>
+
+        <rect x="26" y="124" width="218" height="46" rx="7" fill="#0f172a" stroke="#a855f7" stroke-opacity="0.6"/>
+        <text x="135" y="141" text-anchor="middle" font-family="Geist, sans-serif" font-size="9" font-weight="700" fill="#ffffff">API REST (Axum + Tokio)</text>
+        <text x="135" y="154" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.2" fill="#cbd5e1">Stateless · Auth RBAC · Paginación</text>
+        <text x="135" y="165" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.1" fill="#34d399">crates/domain reutilizado 100%</text>
+
+        <rect x="258" y="124" width="218" height="46" rx="7" fill="#0f172a" stroke="#60a5fa" stroke-opacity="0.6"/>
+        <text x="367" y="141" text-anchor="middle" font-family="Geist, sans-serif" font-size="9" font-weight="700" fill="#ffffff">Worker / Scheduler (Tokio)</text>
+        <text x="367" y="154" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.2" fill="#cbd5e1">Cron CVA 19:01–08:59 · Z.ai · Banxico</text>
+        <text x="367" y="165" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.1" fill="#60a5fa">Pricing Engine + Outbox Delta Sync</text>
+
+        <rect x="490" y="124" width="204" height="46" rx="7" fill="#0f172a" stroke="#e879f9" stroke-opacity="0.6"/>
+        <text x="592" y="141" text-anchor="middle" font-family="Geist, sans-serif" font-size="9" font-weight="700" fill="#ffffff">Webhooks + Servicio PDF</text>
+        <text x="592" y="154" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.2" fill="#cbd5e1">Órdenes Web → Reserva Stock</text>
+        <text x="592" y="165" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.1" fill="#e879f9">Typst / Headless PDF oficial</text>
+
+        <!-- Flechas Capa 2 -> Capa 3 -->
+        <line x1="135" y1="180" x2="150" y2="206" stroke="#34d399" stroke-width="1.4" marker-end="url(#aE)"/>
+        <line x1="367" y1="180" x2="367" y2="206" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#aW)"/>
+        <line x1="592" y1="180" x2="592" y2="206" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#aW)"/>
+
+        <!-- Capa 3: Datos y Externos -->
+        <rect x="12" y="208" width="268" height="64" rx="10" fill="#071f1b" stroke="#34d399" stroke-width="1.3"/>
+        <text x="146" y="227" text-anchor="middle" font-family="Geist Mono, monospace" font-size="8.2" font-weight="700" fill="#34d399">POSTGRESQL (FUENTE DE VERDAD)</text>
+        <text x="146" y="243" text-anchor="middle" font-family="Geist, sans-serif" font-size="8" fill="#ffffff">3FN + product_compat_specs + JSONB/GIN</text>
+        <text x="146" y="257" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.2" fill="#94a3b8">Kardex · Reservas · RBAC · Audit · Outbox</text>
+
+        <rect x="292" y="208" width="194" height="64" rx="10" fill="#0b1224" stroke="#334155"/>
+        <text x="389" y="227" text-anchor="middle" font-family="Geist Mono, monospace" font-size="8" font-weight="700" fill="#60a5fa">OBJECT STORAGE + SEARCH</text>
+        <text x="389" y="243" text-anchor="middle" font-family="Geist, sans-serif" font-size="8" fill="#cbd5e1">Cloudflare R2 / S3 (PDFs, Imágenes)</text>
+        <text x="389" y="257" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.2" fill="#94a3b8">Meilisearch (opcional e-commerce)</text>
+
+        <rect x="498" y="208" width="210" height="64" rx="10" fill="#0b1224" stroke="#334155"/>
+        <text x="603" y="227" text-anchor="middle" font-family="Geist Mono, monospace" font-size="8" font-weight="700" fill="#fb923c">SERVICIOS EXTERNOS</text>
+        <text x="603" y="243" text-anchor="middle" font-family="Geist, sans-serif" font-size="8" fill="#cbd5e1">Feed XML CVA · Excels Arroba/PCH</text>
+        <text x="603" y="257" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.2" fill="#94a3b8">Z.ai Títulos · Tipo de Cambio Banxico</text>
+      </svg>
+      <div class="figure-cap">Figura 1. Arquitectura objetivo en la nube: servicio Rust stateless con IP fija, PostgreSQL unificado y clientes multi-dispositivo.</div>
+    </div>
+
+    <p>
+      <strong>Dimensionamiento pragmático:</strong> Un binario Rust con Axum + Tokio consume menos de 150 MB de RAM bajo carga de tienda (10k–50k SKUs, 5–30 empleados). Un VPS/contenedor con IP estática (2 vCPU / 2–4 GB RAM) + PostgreSQL administrado con PITR + R2/S3 ofrece alta disponibilidad y operación simple en el rango de <strong>USD 25–60/mes</strong>, sin la complejidad ni sobrecosto de microservicios o múltiples bases de datos.
+    </p>
+  </div>
+
+  <!-- SECCIÓN 3 -->
+  <div class="section">
+    <div class="section-head">
+      <p class="sec-eyebrow">03 // IDENTIDAD, ROLES Y TRAZABILIDAD</p>
+      <h2>Gestión de Usuarios (Empleados), RBAC y Auditoría</h2>
+      <div class="sec-rule"></div>
+    </div>
+
+    <p>
+      Para operar en varios dispositivos simultáneos y proteger información sensible (costos reales de proveedor, márgenes, tipo de cambio y anulaciones), el sistema debe sustituir el texto libre <code>attended_by</code> por identidad formal con autenticación <strong>Argon2id + JWT de vida corta (15 min) + Refresh Tokens rotativos en cookie HttpOnly</strong> (revocables por dispositivo).
+    </p>
+
+    <div class="two-col">
+      <div class="mini-card">
+        <h4>Nuevas Entidades de Seguridad</h4>
+        <ul>
+          <li><code>branches</code>: sucursales físicas (datos fiscales y serie de folio por sucursal).</li>
+          <li><code>users</code>: empleados ligados a sucursal y rol, con baja lógica (<code>active</code>).</li>
+          <li><code>roles</code> y <code>role_permissions</code>: matriz RBAC verificada en middleware Axum.</li>
+          <li><code>refresh_tokens</code>: sesiones por dispositivo con revocación inmediata.</li>
+          <li><code>audit_logs</code>: bitácora inmutable (<code>before_json</code>/<code>after_json</code>) de overrides, cambios de T.C., ventas y anulaciones.</li>
+        </ul>
+      </div>
+      <div class="mini-card">
+        <h4>Trazabilidad en Documentos Existentes</h4>
+        <ul>
+          <li>Agregar <code>created_by_user_id</code>, <code>attended_by_user_id</code>, <code>branch_id</code> y <code>version INT</code> (bloqueo optimista) a <code>assemblies</code>, <code>direct_quotes</code> y <code>sale_notes</code>.</li>
+          <li>Conservar snapshot del nombre del empleado en cada nota emitida.</li>
+          <li>Migrar <code>zai_api_key</code>, <code>cva_feed_cliente</code> y tokens de e-commerce a variables de entorno / Secret Manager; nunca enviarlos al cliente.</li>
+        </ul>
+      </div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th style="width:18%">Rol</th>
+          <th style="width:22%">Catálogo e Imports</th>
+          <th style="width:20%">Costos y Márgenes</th>
+          <th style="width:22%">Cotizaciones / Ventas</th>
+          <th style="width:18%">Ajustes / Web</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Admin (Dueño)</strong></td>
+          <td>Control total</td>
+          <td>Ve costos y fija piso mínimo de margen</td>
+          <td>Total + anulación con motivo</td>
+          <td>Total (T.C., MSI, usuarios, e-commerce)</td>
+        </tr>
+        <tr>
+          <td><strong>Gerente / Compras</strong></td>
+          <td>Importa Arroba/CVA, edita overrides, renueva preensambles</td>
+          <td>Ve costos, aprueba descuentos especiales</td>
+          <td>Total en su sucursal</td>
+          <td>Publicación web y alertas de precios</td>
+        </tr>
+        <tr>
+          <td><strong>Vendedor</strong></td>
+          <td>Solo lectura y consulta de stock</td>
+          <td>Precio sugerido; bloqueado bajo el piso mínimo</td>
+          <td>Crea cotizaciones y emite notas propias</td>
+          <td>Sin acceso</td>
+        </tr>
+        <tr>
+          <td><strong>Técnico / Ensamblador</strong></td>
+          <td>Solo lectura de specs y existencias</td>
+          <td><strong>Oculto</strong> (sin costos ni ganancias)</td>
+          <td>Ensambles <code>en_fabricacion</code>, series y checklist PCH</td>
+          <td>Sin acceso</td>
+        </tr>
+        <tr>
+          <td><strong>Cajero (Opcional)</strong></td>
+          <td>Solo lectura</td>
+          <td>Solo totales finales</td>
+          <td>Cobro y emisión definitiva de notas</td>
+          <td>Sin acceso</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- SECCIÓN 4 -->
+  <div class="section">
+    <div class="section-head">
+      <p class="sec-eyebrow">04 // EXPANSIÓN OMNICANAL</p>
+      <h2>Alimentación Periódica de Tienda en Línea + Tienda Física</h2>
+      <div class="sec-rule"></div>
+    </div>
+
+    <p>
+      Operar conjuntamente una tienda física y una tienda en línea exige resolver cuatro frentes críticos que hoy no existen en el sistema: <strong>distinguir inventario propio vs. mayorista</strong>, <strong>evitar sobreventa con reservas atómicas</strong>, <strong>calcular precios por canal con protecciones automáticas</strong> y <strong>sincronizar solo deltas</strong>.
+    </p>
+
+    <h3>4.1. Inventario Propio (Tienda Física) vs. Inventario de Mayoristas</h3>
+    <ul>
+      <li><strong>Tipificación de almacenes (<code>warehouses.warehouse_type</code>):</strong> <code>physical_store</code> (existencia real en piso de tienda, entrega inmediata), <code>supplier_local</code> (Arroba CEN/AVE-2/CEDIS y CVA Retail CDMX/CDM México, surtido en el día/24h) y <code>supplier_remote</code> (CVA Disp CD/otras sucursales, 2–5 días, excluido de ensambles exprés).</li>
+      <li><strong>Kardex y Reservas Atómicas:</strong> tablas <code>inventory_movements</code> (entradas, ventas POS, pedidos web, ajustes, devoluciones) y <code>stock_reservations</code> (ensambles <code>en_fabricacion</code> y órdenes online pagadas). Cada descuento corre en PostgreSQL bajo <code>SELECT ... FOR UPDATE</code>. Stock vendible = <code>físico − reservas_activas</code> (+ mayorista elegible menos colchón de seguridad).</li>
+    </ul>
+
+    <h3>4.2. Motor de Precios Periódico, Colchones y Circuit Breakers</h3>
+    <div class="two-col">
+      <div class="mini-card">
+        <h4>Reglas de Pricing por Canal</h4>
+        <ul>
+          <li>Reutiliza <code>domain/profit.rs</code> y <code>domain/quote.rs</code> con prioridad: <code>SKU → Marca+Tipo → ComponentKind → Global</code> (ej. CPU 10%, GPU 12%, Gabinetes 25%, Periféricos 28%).</li>
+          <li>Genera <strong>precio web con pasarela/MSI</strong> vía <code>P ÷ (1 − c)</code> y <strong>precio transferencia/contado</strong> exacto.</li>
+          <li><strong>Safety Buffer:</strong> en mayoristas restar umbral configurable (ej. 2 piezas) para publicar <code>0</code> si CVA reporta stock crítico; en inventario propio el buffer es <code>0</code>.</li>
+        </ul>
+      </div>
+      <div class="mini-card">
+        <h4>Circuit Breakers (Guardrails Obligatorios)</h4>
+        <ul>
+          <li>Bloquea publicación automática y envía a bandeja de revisión si: precio calculado <code>≤ costo</code> o <code>≤ 0</code>.</li>
+          <li>Variación abrupta en una sola corrida (ej. baja <code>&gt; 25%</code> o alza <code>&gt; 50%</code> respecto al último precio publicado).</li>
+          <li>Salto atípico del T.C. (<code>±10%</code> diario) o caída masiva de catálogo CVA (protege contra borrado accidental si el feed llega truncado).</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- Diagrama SVG: Pipeline de Sincronización Omnicanal -->
+    <div class="figure-box">
+      <svg viewBox="0 0 720 176" width="100%" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="ar2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#60a5fa"/>
+          </marker>
+          <marker id="arPink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#e879f9"/>
+          </marker>
+          <marker id="arGrn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+          </marker>
+        </defs>
+
+        <!-- Fuentes -->
+        <rect x="10" y="14" width="128" height="40" rx="7" fill="#0f172a" stroke="#60a5fa" stroke-opacity="0.6"/>
+        <text x="74" y="31" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.6" font-weight="700" fill="#60a5fa">CRON 02:00 / 07:30</text>
+        <text x="74" y="45" text-anchor="middle" font-family="Geist, sans-serif" font-size="8" fill="#cbd5e1">Feed XML CVA (grupo=%)</text>
+
+        <rect x="10" y="64" width="128" height="40" rx="7" fill="#0f172a" stroke="#c084fc" stroke-opacity="0.6"/>
+        <text x="74" y="81" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.6" font-weight="700" fill="#c084fc">UPLOAD WEB / S3</text>
+        <text x="74" y="95" text-anchor="middle" font-family="Geist, sans-serif" font-size="8" fill="#cbd5e1">Listas Arroba y PCH</text>
+
+        <rect x="10" y="114" width="128" height="46" rx="7" fill="#071f1b" stroke="#34d399" stroke-opacity="0.7"/>
+        <text x="74" y="132" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.6" font-weight="700" fill="#34d399">TIENDA FÍSICA (POS)</text>
+        <text x="74" y="146" text-anchor="middle" font-family="Geist, sans-serif" font-size="7.8" fill="#cbd5e1">Nota venta / En fabricación</text>
+
+        <!-- Merge lines to Paso 1 -->
+        <line x1="138" y1="34" x2="168" y2="54" stroke="#60a5fa" stroke-width="1.3" marker-end="url(#ar2)"/>
+        <line x1="138" y1="84" x2="168" y2="70" stroke="#60a5fa" stroke-width="1.3" marker-end="url(#ar2)"/>
+
+        <!-- Paso 1: Ingesta + Pricing -->
+        <rect x="172" y="20" width="150" height="80" rx="8" fill="#0b1224" stroke="#a855f7"/>
+        <text x="247" y="38" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.6" font-weight="700" fill="#c084fc">1. INGESTA + PRICING</text>
+        <text x="247" y="54" text-anchor="middle" font-family="Geist, sans-serif" font-size="7.9" fill="#ffffff">Respeta overrides</text>
+        <text x="247" y="68" text-anchor="middle" font-family="Geist, sans-serif" font-size="7.9" fill="#cbd5e1">Margen + MSI + Buffer</text>
+        <text x="247" y="83" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.2" fill="#fb923c">Circuit Breakers activos</text>
+
+        <line x1="322" y1="60" x2="352" y2="60" stroke="#60a5fa" stroke-width="1.4" marker-end="url(#ar2)"/>
+        <line x1="138" y1="137" x2="352" y2="82" stroke="#34d399" stroke-width="1.3" marker-end="url(#arGrn)"/>
+
+        <!-- Paso 2: Delta + Outbox -->
+        <rect x="356" y="20" width="154" height="80" rx="8" fill="#0b1224" stroke="#60a5fa"/>
+        <text x="433" y="38" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.6" font-weight="700" fill="#60a5fa">2. DELTA + OUTBOX</text>
+        <text x="433" y="54" text-anchor="middle" font-family="Geist, sans-serif" font-size="7.9" fill="#ffffff">hash(precio, stock, estado)</text>
+        <text x="433" y="68" text-anchor="middle" font-family="Geist, sans-serif" font-size="7.9" fill="#cbd5e1">Solo ~300–1,500 cambios</text>
+        <text x="433" y="83" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.2" fill="#94a3b8">Batch API + Rate Limit</text>
+
+        <line x1="510" y1="54" x2="544" y2="54" stroke="#e879f9" stroke-width="1.5" marker-end="url(#arPink)"/>
+
+        <!-- Tienda en Línea -->
+        <rect x="548" y="20" width="160" height="80" rx="8" fill="#1b0e28" stroke="#e879f9" stroke-width="1.4"/>
+        <text x="628" y="40" text-anchor="middle" font-family="Geist Mono, monospace" font-size="8" font-weight="700" fill="#e879f9">TIENDA EN LÍNEA</text>
+        <text x="628" y="57" text-anchor="middle" font-family="Geist, sans-serif" font-size="8" fill="#ffffff">SKUs individuales +</text>
+        <text x="628" y="71" text-anchor="middle" font-family="Geist, sans-serif" font-size="8" fill="#ffffff">Preensambles (bundles)</text>
+        <text x="628" y="87" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.2" fill="#cbd5e1">Pausa auto si out_of_stock</text>
+
+        <!-- Webhook retorno -->
+        <path d="M 628 100 L 628 137 L 486 137" fill="none" stroke="#e879f9" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#arPink)"/>
+        <rect x="256" y="116" width="226" height="42" rx="8" fill="#0f172a" stroke="#e879f9" stroke-opacity="0.7"/>
+        <text x="369" y="133" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.5" font-weight="700" fill="#e879f9">3. WEBHOOK order.paid (ENTRANTE)</text>
+        <text x="369" y="148" text-anchor="middle" font-family="Geist, sans-serif" font-size="7.9" fill="#cbd5e1">Reserva stock → Bandeja surtido en tienda</text>
+        <line x1="256" y1="137" x2="142" y2="137" stroke="#34d399" stroke-width="1.3" marker-end="url(#arGrn)"/>
+      </svg>
+      <div class="figure-cap">Figura 2. Pipeline periódico omnicanal: actualización nocturna por deltas hacia el e-commerce y retorno inmediato de órdenes a la tienda física.</div>
+    </div>
+
+    <h3>4.3. Operación Unificada (Tienda Física + Web) y Preensambles</h3>
+    <ul>
+      <li><strong>Sincronización incremental (<code>channel_sync_state</code>):</strong> almacena <code>external_product_id</code> y <code>last_pushed_hash</code>; aunque CVA entregue 20,000 SKUs cada noche, solo se empujan los artículos modificados respetando límites de API (Shopify GraphQL Bulk, WooCommerce Batch o storefront propio).</li>
+      <li><strong>Preensambles como productos web:</strong> los ensambles marcados <code>publish_online = true</code> recalculan automáticamente su precio tras cada ingesta y se pausan en la tienda online si cualquiera de sus componentes cae sin existencia (reutilizando <code>OutOfStockHit</code>).</li>
+      <li><strong>Enriquecimiento automático de fichas:</strong> guardar <code>imagen</code>, <code>ficha_tecnica</code>, <code>ficha_comercial</code> y <code>garantia</code> que el feed de CVA ya entrega (<code>cva_feed.rs:69</code>) junto a los títulos normalizados con Z.ai.</li>
+      <li><strong>Flujo único de despacho y conectividad:</strong> tanto una venta de mostrador como un pedido online convergen en la misma bandeja de surtido, escaneo de números de serie y emisión de Nota de Venta. Para contingencia en piso de tienda, priorizar <strong>internet redundante (fibra + failover 4G/5G)</strong> en lugar de sincronización <em>offline-first</em> bidireccional (costosa y propensa a conflictos de stock y folios).</li>
+    </ul>
+  </div>
+
+  <!-- SECCIÓN 5 -->
+  <div class="section page-break">
+    <div class="section-head">
+      <p class="sec-eyebrow">05 // HOJA DE RUTA INCREMENTAL</p>
+      <h2>Plan de Ejecución por Fases (sin Detener la Operación)</h2>
+      <div class="sec-rule"></div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th style="width:18%">Fase</th>
+          <th style="width:13%">Duración</th>
+          <th style="width:24%">Objetivo</th>
+          <th style="width:45%">Entregables Clave</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><span class="pill pill-high">FASE 0</span><br><strong>Saneamiento</strong></td>
+          <td class="num">1–2 sem</td>
+          <td>Cerrar bugs críticos locales</td>
+          <td>Fix multi-moneda en <code>best</code>, transacciones SQL, migración v13 (FKs + <code>UNIQUE quote_number</code> + índices), <code>find_by_sku</code> indexado, retirar <code>zai_api_key</code> de <code>get_rate</code>, IVA desde dominio.</td>
+        </tr>
+        <tr>
+          <td><span class="pill pill-med">FASE 1</span><br><strong>Desacoplamiento</strong></td>
+          <td class="num">2–3 sem</td>
+          <td>Preparar monolito para nube</td>
+          <td>Cargo Workspace (<code>domain</code>, <code>ingestion</code>, <code>app</code>), traits <code>Repository</code>, partición de <code>store.rs</code>/<code>db.rs</code>/<code>commands.rs</code> por agregado, <code>PlatformAdapter</code> en frontend.</td>
+        </tr>
+        <tr>
+          <td><span class="pill pill-purp">FASE 2</span><br><strong>Cloud + RBAC</strong></td>
+          <td class="num">3–5 sem</td>
+          <td>Backend central + empleados</td>
+          <td>PostgreSQL (3FN + <code>product_compat_specs</code> + <code>JSONB/GIN</code>), API REST Axum, paginación server-side, Auth (Argon2id + JWT/Refresh) + RBAC + <code>audit_logs</code>, despliegue con IP fija y PWA responsive.</td>
+        </tr>
+        <tr>
+          <td><span class="pill pill-ok">FASE 3</span><br><strong>Stock + Cron CVA</strong></td>
+          <td class="num">2–4 sem</td>
+          <td>Inventario real y automatización</td>
+          <td>Almacenes <code>physical_store</code> vs mayorista, <code>inventory_movements</code> + <code>stock_reservations</code> atómicas, cron nocturno CVA (19:01–08:59), servicio PDF backend + archivo en R2/S3.</td>
+        </tr>
+        <tr>
+          <td><span class="pill pill-pink">FASE 4</span><br><strong>Conector Web</strong></td>
+          <td class="num">3–5 sem</td>
+          <td>Omnicanalidad completa</td>
+          <td><code>channel_pricing_rules</code>, safety buffers, circuit breakers, Outbox + delta sync hacia plataforma de e-commerce, webhooks de órdenes entrantes y publicación automática de preensambles.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="callout green">
+      <div class="callout-title">Próximo Paso Sugerido</div>
+      <p style="margin:0;">
+        Ejecutar de inmediato la <strong>Fase 0</strong> sobre el repositorio actual (toma pocos días y elimina riesgos reales de producción hoy mismo) mientras se define la plataforma destino de la tienda en línea (Shopify, WooCommerce, Tiendanube o storefront propio de Nykniu) para diseñar el conector específico de la Fase 4.
+      </p>
+    </div>
+  </div>
+
+</main>
+</body>
+</html>

@@ -1,0 +1,1109 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Reporte 1 — Auditoría Arquitectónica, Normalización de BD y Análisis SQL vs. MongoDB | Nykniu</title>
+<style>
+  @font-face {
+    font-family: 'Geist';
+    src: url('../../src/assets/fonts/Geist-Variable.woff2') format('woff2');
+    font-weight: 100 900;
+    font-display: swap;
+  }
+  @font-face {
+    font-family: 'Geist Mono';
+    src: url('../../src/assets/fonts/GeistMono-Variable.woff2') format('woff2');
+    font-weight: 100 900;
+    font-display: swap;
+  }
+
+  :root {
+    --bg: #020617;
+    --card: #0f172a;
+    --card-alt: #0b1224;
+    --surface: #1e293b;
+    --border: #1e293b;
+    --border-strong: #334155;
+    --fg: #ffffff;
+    --text: #cbd5e1;
+    --muted: #94a3b8;
+    --purple-400: #c084fc;
+    --purple-500: #a855f7;
+    --fuchsia-400: #e879f9;
+    --pink-500: #ec4899;
+    --blue-400: #60a5fa;
+    --emerald-400: #34d399;
+    --orange-400: #fb923c;
+    --red-400: #f87171;
+    --grad-title: linear-gradient(90deg, #60a5fa 0%, #a855f7 52%, #ec4899 100%);
+    --grad-eyebrow: linear-gradient(90deg, #60a5fa 0%, #c084fc 100%);
+    --font-sans: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  @page {
+    size: 210mm 297mm;
+    margin: 18mm 15mm 18mm 15mm;
+    background: #020617;
+    @top-left {
+      content: "NYKNIU  ·  REPORTE 01  ·  AUDITORÍA ARQUITECTÓNICA Y BASE DE DATOS";
+      font-family: 'Geist Mono', monospace;
+      font-size: 7.5pt;
+      color: #64748b;
+      letter-spacing: 0.08em;
+      border-bottom: 1px solid #1e293b;
+      padding-bottom: 4mm;
+      margin-bottom: 4mm;
+    }
+    @top-right {
+      content: "GENERADOR DE PRESUPUESTOS";
+      font-family: 'Geist Mono', monospace;
+      font-size: 7.5pt;
+      color: #c084fc;
+      letter-spacing: 0.08em;
+      border-bottom: 1px solid #1e293b;
+      padding-bottom: 4mm;
+      margin-bottom: 4mm;
+    }
+    @bottom-left {
+      content: "Commit 9e37b26  ·  Esquema SQLite v12  ·  1 de diciembre de 2026";
+      font-family: 'Geist Mono', monospace;
+      font-size: 7.5pt;
+      color: #64748b;
+      border-top: 1px solid #1e293b;
+      padding-top: 3.5mm;
+    }
+    @bottom-right {
+      content: "Página " counter(page) " de " counter(pages);
+      font-family: 'Geist Mono', monospace;
+      font-size: 7.5pt;
+      color: #94a3b8;
+      border-top: 1px solid #1e293b;
+      padding-top: 3.5mm;
+    }
+  }
+
+  @page :first {
+    margin: 0;
+    @top-left { content: none; }
+    @top-right { content: none; }
+    @bottom-left { content: none; }
+    @bottom-right { content: none; }
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Geist', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-size: 9.5pt;
+    line-height: 1.52;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* ── Portada full-bleed Nykniu ── */
+  .cover {
+    position: relative;
+    width: 210mm;
+    min-height: 296.5mm;
+    padding: 18mm 18mm 16mm 18mm;
+    background: var(--bg);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .cover-bg {
+    position: absolute;
+    inset: 0;
+    width: 210mm;
+    height: 296.5mm;
+    z-index: 0;
+    pointer-events: none;
+  }
+
+  .cover-top, .cover-mid, .cover-bottom {
+    position: relative;
+    z-index: 1;
+  }
+
+  .brand-lockup {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .brand-mark {
+    width: 54px;
+    height: 54px;
+    object-fit: contain;
+  }
+
+  .brand-text {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .brand-wordmark {
+    font-size: 24pt;
+    font-weight: 900;
+    line-height: 1;
+    letter-spacing: 0.2em;
+    color: var(--fg);
+    text-transform: uppercase;
+  }
+
+  .brand-tagline {
+    margin-top: 5px;
+    font-size: 8.5pt;
+    font-weight: 700;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--purple-400);
+  }
+
+  .cover-top-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .doc-badge {
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 8pt;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--purple-400);
+    background: rgba(168, 85, 247, 0.14);
+    border: 1px solid rgba(168, 85, 247, 0.38);
+    border-radius: 999px;
+    padding: 5px 12px;
+  }
+
+  .cover-mid {
+    margin-top: 14mm;
+    margin-bottom: 10mm;
+  }
+
+  .eyebrow {
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 8.5pt;
+    font-weight: 800;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: var(--blue-400);
+    margin: 0 0 10px 0;
+  }
+
+  .cover-title {
+    margin: 0;
+    font-size: 30pt;
+    font-weight: 900;
+    line-height: 1.08;
+    letter-spacing: -0.025em;
+    color: var(--fg);
+  }
+
+  .cover-accent-bar {
+    width: 110px;
+    height: 4px;
+    border-radius: 999px;
+    background: var(--grad-title);
+    margin: 18px 0 20px 0;
+  }
+
+  .cover-subtitle {
+    margin: 0 0 22px 0;
+    font-size: 12pt;
+    line-height: 1.5;
+    color: var(--text);
+    max-width: 162mm;
+  }
+
+  .cover-summary {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--purple-500);
+    border-radius: 12px;
+    padding: 16px 18px;
+  }
+
+  .cover-summary-label {
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 7.5pt;
+    font-weight: 700;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--purple-400);
+    margin-bottom: 6px;
+  }
+
+  .cover-summary p {
+    margin: 0;
+    font-size: 9.8pt;
+    line-height: 1.55;
+    color: var(--text);
+  }
+
+  .kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 10px;
+    margin-bottom: 18px;
+  }
+
+  .kpi-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 13px;
+  }
+
+  .kpi-val {
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 16pt;
+    font-weight: 800;
+    color: var(--fg);
+    line-height: 1.1;
+  }
+
+  .kpi-val.purple { color: var(--purple-400); }
+  .kpi-val.blue { color: var(--blue-400); }
+  .kpi-val.emerald { color: var(--emerald-400); }
+  .kpi-val.orange { color: var(--orange-400); }
+
+  .kpi-label {
+    margin-top: 5px;
+    font-size: 7.5pt;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .cover-meta {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 8pt;
+    color: var(--muted);
+  }
+
+  .cover-meta strong {
+    display: block;
+    color: var(--fg);
+    font-size: 8.5pt;
+    margin-top: 2px;
+  }
+
+  /* ── Cuerpo del reporte ── */
+  .body {
+    width: 100%;
+  }
+
+  .section {
+    margin-bottom: 18px;
+  }
+
+  .section-head {
+    margin-top: 18px;
+    margin-bottom: 10px;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .section-head:first-child {
+    margin-top: 0;
+  }
+
+  .sec-eyebrow {
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 7.8pt;
+    font-weight: 800;
+    letter-spacing: 0.18em;
+    text-transform: uppercase;
+    color: var(--blue-400);
+    margin: 0 0 3px 0;
+  }
+
+  h2 {
+    margin: 0 0 6px 0;
+    font-size: 15.5pt;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: var(--fg);
+    line-height: 1.2;
+  }
+
+  .sec-rule {
+    height: 2px;
+    width: 100%;
+    background: linear-gradient(90deg, #a855f7 0%, #334155 45%, #0f172a 100%);
+    border-radius: 2px;
+  }
+
+  h3 {
+    margin: 13px 0 6px 0;
+    font-size: 11pt;
+    font-weight: 700;
+    color: var(--fg);
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  p {
+    margin: 0 0 8px 0;
+  }
+
+  ul, ol {
+    margin: 4px 0 10px 0;
+    padding-left: 18px;
+  }
+
+  li {
+    margin-bottom: 4px;
+  }
+
+  code {
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 8.2pt;
+    color: var(--purple-400);
+    background: rgba(168, 85, 247, 0.12);
+    border: 1px solid rgba(168, 85, 247, 0.22);
+    border-radius: 4px;
+    padding: 0.5px 4px;
+    overflow-wrap: break-word;
+  }
+
+  strong { color: var(--fg); }
+
+  /* ── Tablas ── */
+  table {
+    width: 100%;
+    margin: 8px auto 12px auto;
+    border-collapse: separate;
+    border-spacing: 0;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    font-size: 8.4pt;
+    line-height: 1.42;
+  }
+
+  thead { display: table-header-group; }
+
+  th {
+    background: #131c31;
+    color: var(--fg);
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 7.6pt;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    text-align: left;
+    padding: 8px 9px;
+    border-bottom: 1px solid var(--border-strong);
+  }
+
+  th:first-child { border-top-left-radius: 9px; }
+  th:last-child { border-top-right-radius: 9px; }
+
+  td {
+    padding: 7px 9px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+    color: var(--text);
+  }
+
+  tbody tr:nth-child(odd) td { background: var(--card); }
+  tbody tr:nth-child(even) td { background: var(--card-alt); }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr:last-child td:first-child { border-bottom-left-radius: 9px; }
+  tbody tr:last-child td:last-child { border-bottom-right-radius: 9px; }
+  tr { break-inside: avoid; page-break-inside: avoid; }
+
+  .num { text-align: right; font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }
+
+  /* ── Badges semánticos ── */
+  .pill {
+    display: inline-block;
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 7.5pt;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    padding: 2px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  .pill-crit { background: rgba(248, 113, 113, 0.16); color: var(--red-400); border: 1px solid rgba(248, 113, 113, 0.4); }
+  .pill-high { background: rgba(251, 146, 60, 0.16); color: var(--orange-400); border: 1px solid rgba(251, 146, 60, 0.4); }
+  .pill-med  { background: rgba(96, 165, 250, 0.16); color: var(--blue-400); border: 1px solid rgba(96, 165, 250, 0.4); }
+  .pill-ok   { background: rgba(52, 211, 153, 0.16); color: var(--emerald-400); border: 1px solid rgba(52, 211, 153, 0.4); }
+  .pill-purp { background: rgba(192, 132, 252, 0.16); color: var(--purple-400); border: 1px solid rgba(192, 132, 252, 0.4); }
+
+  /* ── Cards de hallazgos y callouts ── */
+  .finding {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 13px;
+    margin-bottom: 9px;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .finding.crit { border-left: 3.5px solid var(--red-400); }
+  .finding.high { border-left: 3.5px solid var(--orange-400); }
+  .finding.med  { border-left: 3.5px solid var(--blue-400); }
+
+  .finding-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 5px;
+  }
+
+  .finding-title {
+    font-size: 9.6pt;
+    font-weight: 700;
+    color: var(--fg);
+  }
+
+  .finding p {
+    margin: 0;
+    font-size: 8.8pt;
+    line-height: 1.48;
+  }
+
+  .callout {
+    background: var(--card);
+    border: 1px solid rgba(168, 85, 247, 0.35);
+    border-left: 4px solid var(--purple-500);
+    border-radius: 10px;
+    padding: 12px 14px;
+    margin: 10px 0 12px 0;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .callout.verdict {
+    border-color: rgba(52, 211, 153, 0.38);
+    border-left-color: var(--emerald-400);
+  }
+
+  .callout-title {
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 8pt;
+    font-weight: 800;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--purple-400);
+    margin-bottom: 5px;
+  }
+
+  .callout.verdict .callout-title { color: var(--emerald-400); }
+
+  .two-col {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    margin: 8px 0 12px 0;
+  }
+
+  .mini-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 11px 13px;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .mini-card h4 {
+    margin: 0 0 6px 0;
+    font-size: 9.2pt;
+    font-weight: 700;
+    color: var(--fg);
+  }
+
+  .figure-box {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px;
+    margin: 10px 0 14px 0;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .figure-cap {
+    margin-top: 7px;
+    font-family: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 7.6pt;
+    color: var(--muted);
+    text-align: center;
+  }
+
+  .page-break {
+    break-before: page;
+    page-break-before: always;
+  }
+</style>
+</head>
+<body>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     PORTADA — REPORTE 01
+     ═══════════════════════════════════════════════════════════════ -->
+<section class="cover">
+  <svg class="cover-bg" viewBox="0 0 794 1122" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="none">
+    <defs>
+      <pattern id="dotgrid" width="32" height="32" patternUnits="userSpaceOnUse">
+        <circle cx="1.5" cy="1.5" r="1.1" fill="#334155" fill-opacity="0.45"/>
+      </pattern>
+      <radialGradient id="glowBlue" cx="22%" cy="22%" r="42%">
+        <stop offset="0%" stop-color="#2563eb" stop-opacity="0.22"/>
+        <stop offset="100%" stop-color="#020617" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="glowPurple" cx="76%" cy="46%" r="44%">
+        <stop offset="0%" stop-color="#9333ea" stop-opacity="0.22"/>
+        <stop offset="100%" stop-color="#020617" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="glowPink" cx="78%" cy="86%" r="38%">
+        <stop offset="0%" stop-color="#db2777" stop-opacity="0.18"/>
+        <stop offset="100%" stop-color="#020617" stop-opacity="0"/>
+      </radialGradient>
+      <linearGradient id="accentLine" x1="0" y1="0" x2="1" y2="0">
+        <stop offset="0%" stop-color="#60a5fa"/>
+        <stop offset="52%" stop-color="#a855f7"/>
+        <stop offset="100%" stop-color="#ec4899"/>
+      </linearGradient>
+    </defs>
+    <rect width="794" height="1122" fill="#020617"/>
+    <rect width="794" height="1122" fill="url(#dotgrid)"/>
+    <rect width="794" height="1122" fill="url(#glowBlue)"/>
+    <rect width="794" height="1122" fill="url(#glowPurple)"/>
+    <rect width="794" height="1122" fill="url(#glowPink)"/>
+    <rect x="0" y="0" width="794" height="5" fill="url(#accentLine)"/>
+  </svg>
+
+  <div class="cover-top">
+    <div class="cover-top-row">
+      <div class="brand-lockup">
+        <img class="brand-mark" src="../../src/assets/nykniu-mark.png" alt="Nykniu">
+        <div class="brand-text">
+          <span class="brand-wordmark">NYKNIU</span>
+          <span class="brand-tagline">Just Incredible</span>
+        </div>
+      </div>
+      <div class="doc-badge">REPORTE 01 / 02</div>
+    </div>
+  </div>
+
+  <div class="cover-mid">
+    <p class="eyebrow">AUDITORÍA TÉCNICA DE ARQUITECTURA Y DATOS</p>
+    <h1 class="cover-title">Auditoría Arquitectónica,<br>Normalización de BD y<br>Análisis SQL vs. MongoDB</h1>
+    <div class="cover-accent-bar"></div>
+    <p class="cover-subtitle">
+      Diagnóstico integral del monolito modular <strong>Generador de Presupuestos</strong> (Rust + Tauri v2 + SQLite v12 + TypeScript),
+      inventario de deficiencias por severidad, evaluación de 3FN/BCNF e integridad referencial, y dictamen técnico sobre la separación de campos JSON hacia bases documentales.
+    </p>
+
+    <div class="cover-summary">
+      <div class="cover-summary-label">Resumen Ejecutivo</div>
+      <p>
+        El sistema cuenta con un núcleo de dominio excepcionalmente limpio (<code>src-tauri/src/domain/</code>, 100% puro con <code>rust_decimal</code> y 99 pruebas aprobadas), pero arrastra cuellos de botella críticos en la capa de aplicación y persistencia: un <code>Mutex&lt;AppState&gt;</code> global que bloquea operaciones de red, escrituras multi-tabla sin transacción SQL, un error silencioso de comparación multi-moneda en la mejor oferta, llaves foráneas omitidas y la pérdida del índice único de folios tras la migración v5. Respecto a los dos campos JSON vigentes (<code>specs</code> y <code>overrides</code>), migrarlos a MongoDB introduce sobrecosto y ruptura ACID; la solución óptima es consolidarlos en <strong>PostgreSQL híbrido (columnas tipadas + JSONB/GIN)</strong>.
+      </p>
+    </div>
+  </div>
+
+  <div class="cover-bottom">
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-val purple">19,308</div>
+        <div class="kpi-label">Líneas de código</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val emerald">99 / 0</div>
+        <div class="kpi-label">Tests / Ciclos</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val blue">18 Tablas</div>
+        <div class="kpi-label">Esquema SQLite v12</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-val orange">6 Clave</div>
+        <div class="kpi-label">3 Crít · 3 Altas</div>
+      </div>
+    </div>
+
+    <div class="cover-meta">
+      <div>PROYECTO<strong>Generador de Presupuestos</strong></div>
+      <div>LÍNEA BASE AUDITADA<strong>Commit 9e37b26 · Graphify 1,339 nodos</strong></div>
+      <div>FECHA DE EMISIÓN<strong>1 de diciembre de 2026</strong></div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════════════════════════════════════════════════════════
+     CUERPO DEL REPORTE 01
+     ═══════════════════════════════════════════════════════════════ -->
+<main class="body">
+
+  <!-- SECCIÓN 1 -->
+  <div class="section">
+    <div class="section-head">
+      <p class="sec-eyebrow">01 // DIAGNÓSTICO ESTRUCTURAL</p>
+      <h2>Evaluación de la Arquitectura Actual</h2>
+      <div class="sec-rule"></div>
+    </div>
+
+    <p>
+      La aplicación implementa un monolito modular de escritorio sobre <strong>Tauri v2</strong> con 54 comandos IPC en Rust y una interfaz web sin framework en TypeScript/Vite. El mapa estructural generado con Graphify (1,339 nodos, 3,511 aristas, 60 comunidades y 0 ciclos de importación) confirma una separación muy sana en el dominio puro, pero revela concentración severa de responsabilidades en los módulos de orquestación y persistencia.
+    </p>
+
+    <div class="two-col">
+      <div class="mini-card">
+        <h4>Fortalezas Comprobadas</h4>
+        <ul>
+          <li><strong>Dominio 100% puro:</strong> <code>src-tauri/src/domain/</code> (~3,000 LOC) no importa <code>tauri</code>, <code>rusqlite</code>, <code>ureq</code> ni <code>std::fs</code>.</li>
+          <li><strong>Precisión financiera:</strong> uso consistente de <code>rust_decimal</code> en costos, ganancias, T.C. <code>ceil</code> y comisión inversa <code>P ÷ (1 − c)</code>.</li>
+          <li><strong>Frontera de cliente unificada:</strong> las 54 llamadas pasan por un único punto (<code>src/api.ts:28</code>).</li>
+          <li><strong>Reglas de catálogo maduras:</strong> <code>overrides</code> y <code>offer_overrides</code> protegidos del import masivo y snapshots contables en notas de venta.</li>
+        </ul>
+      </div>
+      <div class="mini-card">
+        <h4>Módulos con Baja Cohesión (God Modules)</h4>
+        <ul>
+          <li><code>store.rs</code>: <strong>2,863 LOC</strong> · cohesión <strong>0.06</strong> · nodo central <code>AppState</code> (74 aristas). Mezcla RAM, SQL, red, IA y FS.</li>
+          <li><code>db.rs</code>: <strong>2,196 LOC</strong> · cohesión <strong>0.07</strong>. Mezcla migraciones v1–v12, CRUD, reglas por proveedor y etiquetas UI.</li>
+          <li><code>commands.rs</code>: <strong>1,054 LOC</strong> · cohesión <strong>0.07</strong>. Todos los handlers y DTOs en un único archivo.</li>
+          <li><code>mock.ts</code> (1,228 LOC) y <code>assembly.ts</code> (1,095 LOC): duplicación de lógica y vista monolítica.</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- Diagrama SVG: Arquitectura actual y cuellos de botella -->
+    <div class="figure-box">
+      <svg viewBox="0 0 720 220" width="100%" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="arr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+          </marker>
+          <marker id="arrRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#f87171"/>
+          </marker>
+        </defs>
+
+        <!-- Frontend -->
+        <rect x="12" y="22" width="150" height="170" rx="10" fill="#0b1224" stroke="#334155" stroke-width="1.2"/>
+        <text x="87" y="42" text-anchor="middle" font-family="Geist Mono, monospace" font-size="8.5" font-weight="700" fill="#60a5fa">FRONTEND (TS / VITE)</text>
+        <rect x="24" y="54" width="126" height="36" rx="6" fill="#0f172a" stroke="#1e293b"/>
+        <text x="87" y="70" text-anchor="middle" font-family="Geist, sans-serif" font-size="9" font-weight="700" fill="#ffffff">12 Vistas Imperativas</text>
+        <text x="87" y="83" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.5" fill="#94a3b8">IVA /1.16 + Catálogo en RAM</text>
+        <rect x="24" y="100" width="126" height="32" rx="6" fill="#0f172a" stroke="#a855f7" stroke-opacity="0.6"/>
+        <text x="87" y="119" text-anchor="middle" font-family="Geist Mono, monospace" font-size="8.5" font-weight="700" fill="#c084fc">src/api.ts (54 cmds)</text>
+        <rect x="24" y="142" width="126" height="36" rx="6" fill="#0f172a" stroke="#1e293b"/>
+        <text x="87" y="158" text-anchor="middle" font-family="Geist, sans-serif" font-size="8.5" font-weight="700" fill="#cbd5e1">src/mock.ts</text>
+        <text x="87" y="170" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.2" fill="#fb923c">1,228 LOC duplicados</text>
+
+        <!-- IPC Arrow -->
+        <line x1="162" y1="116" x2="196" y2="116" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arr1)"/>
+
+        <!-- Commands + Mutex Bottleneck -->
+        <rect x="200" y="22" width="192" height="170" rx="10" fill="#0b1224" stroke="#f87171" stroke-width="1.4" stroke-dasharray="5,3"/>
+        <text x="296" y="42" text-anchor="middle" font-family="Geist Mono, monospace" font-size="8.5" font-weight="700" fill="#f87171">CUELLO DE BOTELLA GLOBAL</text>
+        <rect x="212" y="54" width="168" height="32" rx="6" fill="#0f172a" stroke="#1e293b"/>
+        <text x="296" y="73" text-anchor="middle" font-family="Geist, sans-serif" font-size="9" font-weight="700" fill="#ffffff">commands.rs (async + unwrap)</text>
+        <rect x="212" y="96" width="168" height="44" rx="6" fill="#2a0f18" stroke="#f87171" stroke-opacity="0.7"/>
+        <text x="296" y="114" text-anchor="middle" font-family="Geist Mono, monospace" font-size="8.5" font-weight="700" fill="#f87171">Mutex&lt;AppState&gt;</text>
+        <text x="296" y="129" text-anchor="middle" font-family="Geist, sans-serif" font-size="8" fill="#cbd5e1">Todo el estado + Connection SQL</text>
+        <rect x="212" y="150" width="168" height="30" rx="6" fill="#0f172a" stroke="#fb923c" stroke-opacity="0.5"/>
+        <text x="296" y="168" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.6" fill="#fb923c">I/O síncrono (ureq/xlsx) en lock</text>
+
+        <!-- Arrows out -->
+        <line x1="392" y1="70" x2="432" y2="56" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arr1)"/>
+        <line x1="392" y1="118" x2="432" y2="118" stroke="#f87171" stroke-width="1.5" marker-end="url(#arrRed)"/>
+        <line x1="392" y1="164" x2="432" y2="174" stroke="#94a3b8" stroke-width="1.5" marker-end="url(#arr1)"/>
+
+        <!-- Domain Pure Island -->
+        <rect x="436" y="22" width="128" height="62" rx="10" fill="#071f1b" stroke="#34d399" stroke-width="1.4"/>
+        <text x="500" y="42" text-anchor="middle" font-family="Geist Mono, monospace" font-size="8.2" font-weight="700" fill="#34d399">domain/ (PURO)</text>
+        <text x="500" y="57" text-anchor="middle" font-family="Geist, sans-serif" font-size="8.2" fill="#ffffff">100% Reutilizable</text>
+        <text x="500" y="71" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.3" fill="#94a3b8">rust_decimal · 0 I/O</text>
+
+        <!-- DB + SQLite -->
+        <rect x="436" y="94" width="128" height="50" rx="10" fill="#0b1224" stroke="#fb923c" stroke-width="1.3"/>
+        <text x="500" y="114" text-anchor="middle" font-family="Geist Mono, monospace" font-size="8.2" font-weight="700" fill="#fb923c">db.rs + SQLite v12</text>
+        <text x="500" y="130" text-anchor="middle" font-family="Geist, sans-serif" font-size="7.8" fill="#cbd5e1">FKs parciales · sin Tx</text>
+
+        <!-- External Adapters -->
+        <rect x="436" y="154" width="128" height="38" rx="10" fill="#0b1224" stroke="#334155" stroke-width="1.2"/>
+        <text x="500" y="170" text-anchor="middle" font-family="Geist Mono, monospace" font-size="8" font-weight="700" fill="#c084fc">suppliers / cva / ai</text>
+        <text x="500" y="183" text-anchor="middle" font-family="Geist, sans-serif" font-size="7.5" fill="#94a3b8">calamine · ureq · FS</text>
+
+        <!-- External systems -->
+        <line x1="564" y1="173" x2="594" y2="173" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#arr1)"/>
+        <rect x="598" y="22" width="110" height="170" rx="10" fill="#0f172a" stroke="#1e293b"/>
+        <text x="653" y="44" text-anchor="middle" font-family="Geist Mono, monospace" font-size="8" font-weight="700" fill="#94a3b8">EXTERNO / LOCAL</text>
+        <rect x="608" y="58" width="90" height="32" rx="6" fill="#0b1224" stroke="#334155"/>
+        <text x="653" y="77" text-anchor="middle" font-family="Geist, sans-serif" font-size="8.2" fill="#cbd5e1">presupuestos.db</text>
+        <rect x="608" y="100" width="90" height="32" rx="6" fill="#0b1224" stroke="#334155"/>
+        <text x="653" y="119" text-anchor="middle" font-family="Geist, sans-serif" font-size="8.2" fill="#cbd5e1">CVA XML (IP fija)</text>
+        <rect x="608" y="142" width="90" height="36" rx="6" fill="#0b1224" stroke="#334155"/>
+        <text x="653" y="158" text-anchor="middle" font-family="Geist, sans-serif" font-size="8.2" fill="#cbd5e1">Excel Local + Z.ai</text>
+        <text x="653" y="170" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7" fill="#64748b">Path de disco</text>
+      </svg>
+      <div class="figure-cap">Figura 1. Mapa de acoplamientos actuales: dominio aislado en verde frente al cuello de botella del lock global en rojo.</div>
+    </div>
+  </div>
+
+  <!-- SECCIÓN 2 -->
+  <div class="section">
+    <div class="section-head">
+      <p class="sec-eyebrow">02 // DEFICIENCIAS DETECTADAS</p>
+      <h2>Inventario de Hallazgos por Severidad</h2>
+      <div class="sec-rule"></div>
+    </div>
+
+    <div class="finding crit">
+      <div class="finding-head">
+        <span class="finding-title">1. Comparación errónea de «mejor oferta» entre USD y MXP</span>
+        <span class="pill pill-crit">CRÍTICA · db.rs:1096-1100</span>
+      </div>
+      <p>
+        <code>load_products</code> selecciona la oferta más barata con <code>.min_by_key(|o| (o.price.amount, o.supplier.clone()))</code> sin convertir a una moneda común. Una oferta de <strong>USD 150</strong> (~MXN 2,850) gana sobre una de <strong>MXN 2,400</strong> porque <code>150 &lt; 2400</code>. Además, la consulta previa ordena por <code>ORDER BY o.sku, o.price_amount</code> (<code>db.rs:978</code>), aplicando orden lexicográfico sobre texto (<code>"1000" &lt; "200"</code>).
+      </p>
+    </div>
+
+    <div class="finding crit">
+      <div class="finding-head">
+        <span class="finding-title">2. Escrituras multi-tabla sin transacción SQL</span>
+        <span class="pill pill-crit">CRÍTICA · db.rs:1514, 1648, 1760</span>
+      </div>
+      <p>
+        <code>upsert_assembly</code>, <code>upsert_direct_quote</code> e <code>insert_sale_note</code> ejecutan <code>UPSERT</code> padre + <code>DELETE</code> de partidas + <em>N</em> <code>INSERT</code> fuera de una transacción. Asimismo, <code>record_sale_note</code> (<code>store.rs:1204-1211</code>) inserta la nota y luego actualiza <code>direct_quotes.note_number</code> en dos escrituras independientes. Un fallo intermedio deja cotizaciones vacías o referencias desincronizadas.
+      </p>
+    </div>
+
+    <div class="finding crit">
+      <div class="finding-head">
+        <span class="finding-title">3. Bloqueo global único (Mutex), I/O bloqueante y pánicos fatales</span>
+        <span class="pill pill-crit">CRÍTICA · lib.rs:57 · Cargo.toml:44</span>
+      </div>
+      <p>
+        <code>SharedState(Mutex&lt;AppState&gt;)</code> serializa toda la app. Llamadas HTTP síncronas con <code>ureq</code> (feed CVA en <code>store.rs:846</code> y Z.ai en <code>ai.rs:35</code>) e imports Excel retienen el lock durante segundos o minutos. El uso generalizado de <code>.lock().unwrap()</code> y <code>.expect(...)</code> (<code>store.rs:266-306</code>) con <code>panic = "abort"</code> provoca terminación abrupta ante cualquier error de SQLite.
+      </p>
+    </div>
+
+    <div class="finding high">
+      <div class="finding-head">
+        <span class="finding-title">4. Carga integral del catálogo en RAM y consultas O(N) completas</span>
+        <span class="pill pill-high">ALTA · db.rs:1463 · commands.rs:68</span>
+      </div>
+      <p>
+        <code>db::find_by_sku</code> invoca <code>load_products(conn)</code> y reconstruye toda la base en memoria solo para localizar un SKU. Cada edición puntual llama a <code>reload_catalog()</code> (<code>store.rs:1525, 1546</code>). Hacia la UI, <code>list_components</code> no pagina y transfiere el catálogo completo a <code>state.components</code> en navegador (<code>main.ts:56</code>), inviable sobre redes móviles con catálogos completos de CVA (15k–40k SKUs).
+      </p>
+    </div>
+
+    <div class="finding high">
+      <div class="finding-head">
+        <span class="finding-title">5. Secretos en texto plano y superficie de escritura arbitraria</span>
+        <span class="pill pill-high">ALTA · commands.rs:235, 482, 570</span>
+      </div>
+      <p>
+        <code>zai_api_key</code> se persiste en claro en <code>settings</code> y se retorna en cada llamada a <code>get_rate()</code> dentro de <code>RateInfo.zai_key</code>. Por otro lado, <code>save_export</code> (<code>store.rs:1220</code>) escribe bytes en cualquier ruta de sistema recibida desde el cliente sin restricción de directorio.
+      </p>
+    </div>
+
+    <div class="finding high">
+      <div class="finding-head">
+        <span class="finding-title">6. Inversión de dependencias incompleta y lógica filtrada a persistencia</span>
+        <span class="pill pill-high">ALTA · db.rs:1028 · suppliers.rs:129</span>
+      </div>
+      <p>
+        <code>db.rs</code> codifica reglas de negocio de stock por proveedor (<code>cva</code>, <code>arroba</code>, <code>pch</code>) y etiquetas de UI (<code>stock_label</code> en <code>db.rs:1172</code>). El puerto <code>SupplierAdapter</code> vive en infraestructura (<code>suppliers.rs</code>) en lugar de <code>domain/</code>, y <code>store.rs</code> carece de traits <code>Repository</code> que desacoplen SQLite.
+      </p>
+    </div>
+
+    <div class="finding med">
+      <div class="finding-head">
+        <span class="finding-title">7. Fugas de cálculo de IVA, folios en RAM y ventas sin impacto en stock</span>
+        <span class="pill pill-med">MEDIA · sale.ts:166 · store.rs:1138</span>
+      </div>
+      <p>
+        El frontend recalcula <code>subtotal = total / 1.16</code> en punto flotante IEEE-754 (<code>sale.ts:166</code>, <code>direct_note.ts:128</code>, <code>hoja.ts:176</code>). Los contadores diarios de folios se incrementan en un <code>BTreeMap</code> en memoria y sobrescriben SQLite en vez de usar incremento atómico en BD. Emitir una nota de venta (<code>record_sale_note</code>) no reserva ni descuenta existencias. Además, <code>README.md:31</code> aún lista LibreOffice como requisito para <code>.xls</code> aunque <code>calamine</code> ya los parsea directo (<code>suppliers.rs:686</code>).
+      </p>
+    </div>
+  </div>
+
+  <!-- SECCIÓN 3 -->
+  <div class="section page-break">
+    <div class="section-head">
+      <p class="sec-eyebrow">03 // BASE DE DATOS SQLITE V12</p>
+      <h2>Evaluación de Normalización e Integridad Referencial</h2>
+      <div class="sec-rule"></div>
+    </div>
+
+    <p>
+      El esquema vigente (<code>PRAGMA user_version = 12</code>) contiene <strong>18 tablas</strong> (tres de ellas —<code>spec_options</code>, <code>offer_overrides</code> y <code>offer_promos</code>— omitidas en <code>docs/esquema.mmd</code>). Conceptualmente el núcleo relacional alcanza <strong>3FN</strong>, pero existen <strong>8 brechas concretas</strong> de integridad referencial, tipado y rendimiento que deben corregirse antes de escalar.
+    </p>
+
+    <table>
+      <thead>
+        <tr>
+          <th style="width:24%">Tablas</th>
+          <th style="width:15%">Forma Normal</th>
+          <th style="width:61%">Hallazgos de Normalización e Integridad</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>brands</code>, <code>departments</code>, <code>suppliers</code>, <code>warehouses</code>, <code>spec_options</code></td>
+          <td><span class="pill pill-ok">BCNF</span></td>
+          <td>Catálogos limpios con unicidad correcta. Sin embargo, <code>spec_options</code> está desconectada de <code>products.specs</code> (sin FK real posible por el formato JSON).</td>
+        </tr>
+        <tr>
+          <td><code>products</code></td>
+          <td><span class="pill pill-med">~2FN / 1FN parcial</span></td>
+          <td>FKs válidas a <code>brands</code> y <code>departments</code>. Mantiene <code>specs</code> y <code>overrides</code> en JSON (1FN relajada). <code>barcode</code> se duplica con <code>product_offers.barcode</code>. Carece de <code>CHECK</code> en <code>kind</code>, <code>condition</code> y <code>title_source</code>.</td>
+        </tr>
+        <tr>
+          <td><code>product_offers</code>, <code>offer_stock</code>, <code>offer_overrides</code>, <code>offer_promos</code></td>
+          <td><span class="pill pill-ok">3FN / BCNF</span></td>
+          <td>Buen diseño multi-proveedor con <code>ON DELETE CASCADE</code>. Debilidades: <code>price_amount</code> almacenado como <code>TEXT</code> sin validación numérica y FKs ligadas a clave natural mutable <code>products(sku)</code> en vez de <code>products(id)</code>.</td>
+        </tr>
+        <tr>
+          <td><code>assemblies</code>, <code>assembly_items</code></td>
+          <td><span class="pill pill-crit">Integridad rota</span></td>
+          <td><strong>Regresión de migración v5:</strong> <code>idx_assemblies_quote_number_unique</code> (creado en v3, <code>db.rs:386</code>) se perdió al ejecutar <code>DROP TABLE assemblies</code> (<code>db.rs:653</code>) y nunca se recreó. <code>assembly_items</code> no tiene FKs (<code>assembly_id</code>, <code>component_id</code>, <code>supplier</code>): <code>delete_assembly</code> deja <strong>registros huérfanos</strong>.</td>
+        </tr>
+        <tr>
+          <td><code>direct_quotes</code>, <code>direct_quote_items</code></td>
+          <td><span class="pill pill-high">3FN redundante</span></td>
+          <td><code>direct_quote_items</code> tiene <code>ON DELETE CASCADE</code> hacia <code>direct_quotes</code> pero sin FK a <code>products(id)</code>. Existe enlace bidireccional redundante entre <code>direct_quotes.note_number</code> (sin FK) y <code>sale_notes.direct_quote_id</code> (riesgo de anomalía de actualización).</td>
+        </tr>
+        <tr>
+          <td><code>sale_notes</code>, <code>sale_note_lines</code></td>
+          <td><span class="pill pill-high">3FN sin FKs</span></td>
+          <td>Congelar <code>sku</code>, <code>description</code> y <code>price_amount</code> es contablemente correcto (inmutabilidad histórica). Faltan FKs en <code>sale_notes.assembly_id</code> y en <code>sale_note_lines.note_number</code>.</td>
+        </tr>
+        <tr>
+          <td><code>counters</code>, <code>settings</code></td>
+          <td><span class="pill pill-med">3FN / EAV</span></td>
+          <td><code>settings</code> mezcla configuración fiscal, parámetros de negocio (<code>quote_meses</code> serializado), estado de importación y credenciales secretas (<code>zai_api_key</code>) sin tipado.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="callout">
+      <div class="callout-title">Déficit de Índices Secundarios</div>
+      <p style="margin:0;">
+        No existe ningún índice secundario activo en toda la base de datos aparte de PKs/UNIQUEs. Al pasar a consultas en servidor (sin cargar todo a RAM) será obligatorio indexar: <code>products(brand_id)</code>, <code>products(department_id)</code>, <code>products(kind)</code>, <code>products(title_source)</code>, <code>product_offers(supplier)</code>, <code>offer_stock(supplier, sku)</code>, <code>assembly_items(component_id)</code>, <code>direct_quote_items(component_id)</code> y <code>sale_notes(assembly_id, direct_quote_id, created_at DESC)</code>.
+      </p>
+    </div>
+  </div>
+
+  <!-- SECCIÓN 4 -->
+  <div class="section page-break">
+    <div class="section-head">
+      <p class="sec-eyebrow">04 // EVALUACIÓN SQL VS. DOCUMENTOS</p>
+      <h2>¿Separar los JSON Embebidos hacia MongoDB u otra Base Documental?</h2>
+      <div class="sec-rule"></div>
+    </div>
+
+    <p>
+      En el esquema v12, las estructuras anidadas históricas (<code>slots</code>, <code>lines</code>, <code>stock</code>) ya fueron normalizadas en v5. Únicamente permanecen <strong>dos columnas JSON</strong> en la tabla <code>products</code>:
+    </p>
+    <ul>
+      <li><code>products.specs</code> (<code>component.rs:133-173</code>): <strong>14 campos fijos, planos y fuertemente tipados</strong> (<code>socket</code>, <code>includes_cooler</code>, <code>form_factor</code>, <code>ddr</code>, <code>capacity_gb</code>, <code>ram_form</code>, <code>wattage</code>, <code>includes_psu</code>, <code>psu_watts</code>, <code>storage_kind</code>, <code>internal</code>, <code>capacity_raw</code>, <code>vram</code>, <code>inches</code>, <code>card_type</code>).</li>
+      <li><code>products.overrides</code> (<code>component.rs:180-187</code>): parche ligero <code>{ kind, specs }</code> con las diferencias manuales protegidas frente a reimportaciones.</li>
+    </ul>
+
+    <div class="callout verdict">
+      <div class="callout-title">Dictamen Arquitectónico — NO separar hacia MongoDB</div>
+      <p style="margin:0;">
+        Extraer <code>specs</code> y <code>overrides</code> a MongoDB introduce <strong>sobreingeniería y pérdida de atomicidad ACID</strong> sin resolver el problema real de compatibilidad. La arquitectura ganadora para este dominio es <strong>PostgreSQL híbrido</strong>: promover a columnas relacionales con FK los atributos de compatibilidad y mantener los atributos extensibles de ficha técnica y overrides en columnas <code>JSONB</code> con índice <code>GIN</code> dentro de la misma transacción.
+      </p>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th style="width:22%">Dimensión</th>
+          <th style="width:39%">SQL + MongoDB (Persistencia Políglota)</th>
+          <th style="width:39%">PostgreSQL Híbrido (Relacional + JSONB)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>Forma de los datos</strong></td>
+          <td>Desproporcionado: <code>Specs</code> tiene 14 campos fijos conocidos, no documentos libres anidados.</td>
+          <td>Ajuste exacto: columnas tipadas para reglas duras + <code>JSONB</code> para ficha técnica extensible.</td>
+        </tr>
+        <tr>
+          <td><strong>Consistencia ACID</strong></td>
+          <td><strong>Riesgo alto:</strong> imports de 20k SKUs exigen doble escritura sin transacción distribuida → productos huérfanos o desincronizados.</td>
+          <td><strong>100% ACID:</strong> maestro, ofertas, stock, specs y overrides se confirman o revierten en una sola transacción.</td>
+        </tr>
+        <tr>
+          <td><strong>Filtros y compatibilidad</strong></td>
+          <td>Exige joins en aplicación (filtrar <code>socket=AM5</code> en Mongo y cruzar precio/stock en SQL).</td>
+          <td>Un único <code>SELECT</code> indexado cruza precio, sucursal, marca y compatibilidad con milisegundos de latencia.</td>
+        </tr>
+        <tr>
+          <td><strong>Integridad con <code>spec_options</code></strong></td>
+          <td>Sigue sin integridad referencial entre motores.</td>
+          <td>Se restaura con FKs reales a <code>spec_options</code> para <code>socket</code>, <code>ddr</code>, <code>form_factor</code> y <code>ram_form</code>.</td>
+        </tr>
+        <tr>
+          <td><strong>Costo y operación</strong></td>
+          <td>Doble instancia, backups separados, mayor latencia y complejidad de despliegue.</td>
+          <td>Un solo clúster administrado con backups PITR unificados y menor costo mensual.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <!-- Diagrama SVG: Modelo híbrido recomendado -->
+    <div class="figure-box">
+      <svg viewBox="0 0 720 156" width="100%" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="arrG" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+          </marker>
+          <marker id="arrP" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1 L 10 5 L 0 9 z" fill="#c084fc"/>
+          </marker>
+        </defs>
+
+        <rect x="12" y="14" width="464" height="128" rx="10" fill="#0b1224" stroke="#34d399" stroke-width="1.3"/>
+        <text x="26" y="34" font-family="Geist Mono, monospace" font-size="8.5" font-weight="700" fill="#34d399">POSTGRESQL ÚNICO · TRANSACCIÓN ACID</text>
+
+        <rect x="26" y="46" width="136" height="82" rx="8" fill="#0f172a" stroke="#334155"/>
+        <text x="94" y="64" text-anchor="middle" font-family="Geist Mono, monospace" font-size="8.2" font-weight="700" fill="#ffffff">products (3FN)</text>
+        <text x="94" y="80" text-anchor="middle" font-family="Geist, sans-serif" font-size="7.8" fill="#cbd5e1">id · sku · brand_id</text>
+        <text x="94" y="94" text-anchor="middle" font-family="Geist, sans-serif" font-size="7.8" fill="#cbd5e1">kind · condition</text>
+        <text x="94" y="110" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.4" fill="#c084fc">extra_specs JSONB (GIN)</text>
+        <text x="94" y="122" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.4" fill="#c084fc">overrides JSONB</text>
+
+        <line x1="162" y1="86" x2="188" y2="86" stroke="#34d399" stroke-width="1.4" marker-end="url(#arrG)"/>
+
+        <rect x="192" y="46" width="146" height="82" rx="8" fill="#0f172a" stroke="#34d399" stroke-opacity="0.7"/>
+        <text x="265" y="64" text-anchor="middle" font-family="Geist Mono, monospace" font-size="8" font-weight="700" fill="#34d399">product_compat_specs</text>
+        <text x="265" y="80" text-anchor="middle" font-family="Geist, sans-serif" font-size="7.8" fill="#cbd5e1">socket_id · ddr_id (FK)</text>
+        <text x="265" y="94" text-anchor="middle" font-family="Geist, sans-serif" font-size="7.8" fill="#cbd5e1">form_factor_id · ram_form_id</text>
+        <text x="265" y="108" text-anchor="middle" font-family="Geist, sans-serif" font-size="7.8" fill="#cbd5e1">wattage · includes_psu</text>
+        <text x="265" y="121" text-anchor="middle" font-family="Geist, sans-serif" font-size="7.8" fill="#cbd5e1">includes_cooler · capacity_gb</text>
+
+        <line x1="338" y1="86" x2="364" y2="86" stroke="#34d399" stroke-width="1.4" marker-end="url(#arrG)"/>
+
+        <rect x="368" y="46" width="96" height="82" rx="8" fill="#0f172a" stroke="#334155"/>
+        <text x="416" y="66" text-anchor="middle" font-family="Geist Mono, monospace" font-size="8" font-weight="700" fill="#60a5fa">spec_options</text>
+        <text x="416" y="84" text-anchor="middle" font-family="Geist, sans-serif" font-size="7.8" fill="#cbd5e1">AM4 / AM5</text>
+        <text x="416" y="98" text-anchor="middle" font-family="Geist, sans-serif" font-size="7.8" fill="#cbd5e1">DDR4 / DDR5</text>
+        <text x="416" y="112" text-anchor="middle" font-family="Geist, sans-serif" font-size="7.8" fill="#cbd5e1">ATX / DIMM</text>
+
+        <!-- Optional Search Engine -->
+        <line x1="476" y1="78" x2="516" y2="78" stroke="#c084fc" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#arrP)"/>
+        <rect x="520" y="14" width="188" height="128" rx="10" fill="#0b1224" stroke="#a855f7" stroke-width="1.2" stroke-dasharray="5,3"/>
+        <text x="614" y="34" text-anchor="middle" font-family="Geist Mono, monospace" font-size="8" font-weight="700" fill="#c084fc">MOTOR SECUNDARIO OPCIONAL</text>
+        <text x="614" y="54" text-anchor="middle" font-family="Geist, sans-serif" font-size="9.2" font-weight="700" fill="#ffffff">Meilisearch / Typesense</text>
+        <text x="614" y="72" text-anchor="middle" font-family="Geist, sans-serif" font-size="8" fill="#cbd5e1">Solo índice de lectura para web:</text>
+        <text x="614" y="87" text-anchor="middle" font-family="Geist, sans-serif" font-size="8" fill="#cbd5e1">• Búsqueda tolerante a typos</text>
+        <text x="614" y="101" text-anchor="middle" font-family="Geist, sans-serif" font-size="8" fill="#cbd5e1">• Facetas rápidas (marca/precio)</text>
+        <text x="614" y="115" text-anchor="middle" font-family="Geist, sans-serif" font-size="8" fill="#cbd5e1">• Reconstruible desde PostgreSQL</text>
+        <text x="614" y="131" text-anchor="middle" font-family="Geist Mono, monospace" font-size="7.2" fill="#94a3b8">(Mayor ROI que MongoDB)</text>
+      </svg>
+      <div class="figure-cap">Figura 2. Esquema híbrido recomendado: integridad referencial para compatibilidad + JSONB para ficha rica + motor de búsqueda opcional.</div>
+    </div>
+
+    <p>
+      <strong>¿Cuándo sí justificaría MongoDB?</strong> Exclusivamente si el catálogo creciera hacia múltiples verticales heterogéneas (electrónica + mobiliario + ropa + ferretería) con cientos de plantillas de atributos arbitrarios gestionadas como PIM editorial por un equipo independiente. Para cómputo y periféricos, PostgreSQL + <code>JSONB</code> cubre el 100% del caso actual y futuro (incluyendo imágenes y fichas comerciales de CVA hoy descartadas en <code>cva_feed.rs:69</code>).
+    </p>
+  </div>
+
+  <!-- SECCIÓN 5 -->
+  <div class="section">
+    <div class="section-head">
+      <p class="sec-eyebrow">05 // ÁREAS DE OPORTUNIDAD PRIORIZADAS</p>
+      <h2>Quick Wins Recomendados antes de Migrar a la Nube</h2>
+      <div class="sec-rule"></div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th style="width:10%">Orden</th>
+          <th style="width:32%">Acción Concreta</th>
+          <th style="width:24%">Ubicación</th>
+          <th style="width:34%">Impacto Esperado</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="num"><strong>01</strong></td>
+          <td>Normalizar precios a MXP al elegir la oferta ganadora</td>
+          <td><code>db.rs:1096-1100</code></td>
+          <td>Elimina el bug silencioso donde ofertas en USD desplazan ofertas más baratas en MXP.</td>
+        </tr>
+        <tr>
+          <td class="num"><strong>02</strong></td>
+          <td>Envolver escrituras compuestas en transacciones SQL</td>
+          <td><code>db.rs:1514, 1648, 1760</code> · <code>store.rs:1204</code></td>
+          <td>Garantiza atomicidad en ensambles, cotizaciones directas y emisión de notas de venta.</td>
+        </tr>
+        <tr>
+          <td class="num"><strong>03</strong></td>
+          <td>Migración v13: restaurar <code>UNIQUE(quote_number)</code>, FKs e índices</td>
+          <td><code>db.rs</code> (migración nueva)</td>
+          <td>Elimina huérfanos en <code>assembly_items</code>, impide folios duplicados y prepara consultas indexadas.</td>
+        </tr>
+        <tr>
+          <td class="num"><strong>04</strong></td>
+          <td>Reescribir <code>find_by_sku</code> con <code>WHERE p.sku = ?1</code></td>
+          <td><code>db.rs:1463-1465</code></td>
+          <td>Reduce consultas puntuales de O(N) completo en BD a búsqueda O(log N) por índice único.</td>
+        </tr>
+        <tr>
+          <td class="num"><strong>05</strong></td>
+          <td>Retirar <code>zai_api_key</code> de <code>get_rate()</code> y centralizar IVA</td>
+          <td><code>commands.rs:249</code> · <code>sale.ts</code> / <code>hoja.ts</code></td>
+          <td>Elimina exposición de secretos en UI y suprime redondeos divergentes <code>/ 1.16</code> en float.</td>
+        </tr>
+        <tr>
+          <td class="num"><strong>06</strong></td>
+          <td>Introducir traits <code>Repository</code> y dividir <code>store.rs</code>/<code>db.rs</code></td>
+          <td><code>store.rs</code> · <code>db.rs</code> · <code>commands.rs</code></td>
+          <td>Eleva la cohesión y habilita conectar PostgreSQL/Axum sin reescribir la lógica de negocio.</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="callout verdict">
+      <div class="callout-title">Conclusión de la Auditoría</div>
+      <p style="margin:0;">
+        La base de dominio del proyecto es sólida y financieramente rigurosa. Corregir las 6 prioridades anteriores sanea la integridad de datos de producción en pocos días y deja despejado el camino para desacoplar el backend hacia PostgreSQL y la nube (detallado en el <strong>Reporte 02</strong>) sin cargar con deuda técnica ni arquitecturas políglotas innecesarias.
+      </p>
+    </div>
+  </div>
+
+</main>
+</body>
+</html>

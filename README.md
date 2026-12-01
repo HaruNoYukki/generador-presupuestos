@@ -10,7 +10,7 @@
 ![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=3b4252)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
 ![SQLite](https://img.shields.io/badge/SQLite-WAL%20·%203FN-003B57?logo=sqlite&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-77%20%E2%9C%94-3FB950)
+![Tests](https://img.shields.io/badge/tests-112%20%E2%9C%94-3FB950)
 ![Licencia](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?logo=gnu&logoColor=white)
 
 Aplicación de escritorio para cotizar y vender computadoras armadas **y
@@ -28,7 +28,9 @@ SQLite normalizada.
 |---|---|
 | [Rust](https://rustup.rs) | canal estable |
 | [Node.js](https://nodejs.org) 18+ | |
-| [LibreOffice](https://www.libreoffice.org) | solo para listas `.xls` (conversión interna) |
+
+Los Excel del proveedor (`.xlsx` y también `.xls`) los lee `calamine` dentro
+de la propia app: no hace falta LibreOffice ni ningún otro programa.
 
 ```bash
 npm install
@@ -251,25 +253,30 @@ flowchart LR
 - **Títulos con IA** (opcional): guarda tu clave API de Z.ai en Ajustes y
   normaliza los títulos del catálogo en lotes de 100. Los ya normalizados
   quedan excluidos de las corridas siguientes.
-- **Actualizar preensamble** 🔄: botón en todo preensamble. Si está
-  **caducado** lo renueva (nueva vigencia; hay que re-confirmarlo); consulta
-  el **feed XML de CVA SKU por SKU** para actualizar precios y existencias
-  (Retail CDMX + CDM México para ensamble, todas las sucursales para
-  venta), pide **cargar el XLSX de arroba** cuando el preensamble usa
-  componentes arroba (puedes cancelarlo y continuar sin actualizar arroba)
-  y, si hay componentes **PCH/captura manual**, muestra una advertencia que
-  exige aprobar que verificaste su existencia a mano. Al final muestra el
-  resultado por SKU (precio efectivo con promo, existencias) y qué
-  ensambles vigentes quedaron afectados.
+- **Actualizar cotización** 🔄: botón en toda cotización (preensamble y
+  personalizado). El asistente muestra el conteo por proveedor y luego:
+  **CVA** se consulta por **feed XML SKU por SKU** para actualizar precios y
+  existencias (Retail CDMX + CDM México para ensamble, todas las sucursales
+  para venta; si no hay componentes CVA se omite sin error); **arroba** pide
+  **cargar el XLSX solo si la lista del día no está cargada** (la última
+  carga completa se registra con su hora; si ya es de hoy, se usa esa lista
+  y el asistente lo avisa; puedes cancelar el archivo y continuar);
+  **PCH/captura manual** exige aprobar que verificaste su existencia a mano.
+  Si el preensamble está **caducado**, además lo renueva (nueva vigencia; hay
+  que re-confirmarlo); un **personalizado caducado** actualiza precios pero
+  no se renueva ni se puede vender. La cotización conserva su estado de
+  confirmación. Al final muestra el resultado por SKU (precio efectivo con
+  promo, existencias) y qué ensambles vigentes quedaron afectados.
 
 ## 🗂️ Estructura
 
 ```
 src-tauri/src/
-├── db.rs           SQLite (v12): maestro + ofertas + existencias 3FN/BCNF,
+├── db.rs           SQLite (v13): maestro + ofertas + existencias 3FN/BCNF,
 │                   overrides manuales y promos protegidos del import,
-│                   datos de la hoja (cliente y marca de usado por partida)
-│                   y cotizaciones individuales con su carrito
+│                   datos de la hoja (cliente y marca de usado por partida),
+│                   cotizaciones individuales con su carrito,
+│                   claves foráneas de partidas, folio único e índices
 ├── cva_feed.rs     Consultas e importación al feed XML de CVA
 ├── domain/         Dominio puro: componente, dinero, ensamble, costo,
 │                   ganancias, carrito, notas de venta, precio de la
@@ -302,7 +309,10 @@ las listas reales de proveedores no se publican en el repositorio.
 
 SQLite en modo WAL: `presupuestos.db` en el directorio de datos de la app
 (macOS: `~/Library/Application Support/com.harunoyukki.generador-presupuestos/`).
-Migraciones automáticas con control de versión (`PRAGMA user_version`).
+Migraciones automáticas con control de versión (`PRAGMA user_version`,
+esquema actual: **v13** — claves foráneas de partidas con borrado en
+cascada, folio de cotización único e índices secundarios). El diagrama
+completo está en [docs/esquema.mmd](docs/esquema.mmd).
 
 ## 📄 Licencia
 

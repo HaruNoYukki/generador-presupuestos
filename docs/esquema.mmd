@@ -1,4 +1,4 @@
-# Esquema de la base de datos (SQLite) — versión 12
+# Esquema de la base de datos (SQLite) — versión 13
 
 ```mermaid
 erDiagram
@@ -68,9 +68,9 @@ erDiagram
     }
 
     ASSEMBLY_ITEMS {
-        TEXT assembly_id PK,FK
+        TEXT assembly_id PK,FK "v13: assemblies.id ON DELETE CASCADE"
         TEXT slot PK "cpu | motherboard | ram | ... | expansion_card | software"
-        TEXT component_id PK,FK "products.id"
+        TEXT component_id PK "products.id — referencia DIFERIDA (v13, decision C)"
         INTEGER quantity
         TEXT supplier "Proveedor elegido (null = mejor precio)"
         INTEGER used "v11: 1 = pieza usada o reacondicionada en esta partida"
@@ -103,7 +103,7 @@ erDiagram
     }
 
     SALE_NOTE_LINES {
-        TEXT number PK,FK
+        TEXT note_number PK,FK "v13: sale_notes.number ON DELETE CASCADE"
         INTEGER line_no PK
         TEXT component_id
         TEXT sku "Snapshot"
@@ -120,7 +120,7 @@ erDiagram
     }
 
     SETTINGS {
-        TEXT key PK "list_rate | rate_override | zai_api_key | list_date | source_file | quote_tasa_mensual | quote_meses | quote_trato | empresa_razon_social | empresa_rfc | empresa_atiende"
+        TEXT key PK "list_rate | rate_override | zai_api_key | list_date | source_file | list_loaded_arroba | list_arroba_fecha | quote_tasa_mensual | quote_meses | quote_trato | empresa_razon_social | empresa_rfc | empresa_atiende"
         TEXT value
     }
 
@@ -165,3 +165,25 @@ erDiagram
   borrado). El folio sale del MISMO contador que los ensambles para no
   repetirse entre flujos; `sale_notes.direct_quote_id` liga la nota a su
   cotización de origen, espejo de `assembly_id`.
+- **Integridad (v13)**: `assembly_items.assembly_id` y
+  `sale_note_lines.note_number` ganaron su clave foránea con borrado en
+  cascada (las tablas se recrearon porque SQLite no puede agregar FKs a una
+  tabla existente). Las referencias hacia `products` quedan DIFERIDAS a
+  propósito (un producto manual/PCH dado de baja puede dejar partidas y la
+  migración corre al arrancar): el resguardo está en la aplicación y
+  `remove_manual_component` rechaza la baja de un producto usado en
+  cotizaciones. El folio de cotización volvió a ser único
+  (`idx_assemblies_quote_number_unique`, parcial sobre
+  `quote_number IS NOT NULL` — el índice se había perdido al recrear
+  `assemblies` en v5), y v13 agregó los índices secundarios de las
+  consultas frecuentes: `products(brand_id)`, `products(department_id)`,
+  `products(kind)`, `products(title_source)`, `product_offers(supplier)`,
+  `assembly_items(component_id, assembly_id)`,
+  `direct_quote_items(component_id)`, `sale_notes(assembly_id)`,
+  `sale_notes(direct_quote_id)` y `sale_notes(created_at)`.
+- **Lista de arroba al día (v13)**: `settings.list_loaded_arroba` guarda el
+  momento (RFC 3339, hora local) de la última carga COMPLETA de arroba y
+  `settings.list_arroba_fecha` la fecha propia de esa lista. Es lo que
+  alimenta «Actualizar»: si la última carga fue hoy, el asistente no vuelve
+  a pedir el XLSX. Un import parcial y el refresh por SKU de CVA no tocan
+  estas llaves.
