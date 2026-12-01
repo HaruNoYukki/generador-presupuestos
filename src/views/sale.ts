@@ -1,8 +1,9 @@
 // Vista Nota de Venta (fase 5): formato del NV.pdf. Ligada a la cotización
 // del ensamble confirmado (mismos parámetros de ganancia), con una línea
-// por unidad y su número de serie capturable. Exporta PDF/PNG.
+// por unidad y su número de serie capturable. El importe se elige al emitir:
+// de contado (el precio de Ganancias) o a meses (el cargado en la hoja).
 import { api } from '../api';
-import { Assembly, ProfitLine, ProfitReport } from '../types';
+import { Assembly, ProfitLine, QuoteData } from '../types';
 import { el, mxn, typeChip } from '../ui';
 import { Check, Download, icon } from '../icons';
 import logoUrl from '../assets/nykniu-logo.png';
@@ -54,7 +55,9 @@ function round2(n: number): number {
 
 export function createSaleView(deps: SaleViewDeps): HTMLElement {
   const view = el('section', { class: 'view sale-view' });
-  let report: ProfitReport | null = null;
+  let data: QuoteData | null = null;
+  /** Importe de la nota: el precio de contado o el cargado a meses. */
+  let importe: 'contado' | 'meses' = 'contado';
   let unitRows: UnitRow[] = [];
   let saleNumber: string | null = null;
   let error = '';
@@ -67,15 +70,20 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
 
   /** Expande cada renglón de la cotización en una fila por unidad; el
    * precio unitario reparte el precio del renglón y la última unidad
-   * absorbe el residuo de centavos (la suma cierra igual que la cotización). */
-  function buildUnitRows(lines: ProfitLine[], kindOf: (id: string) => string) {
+   * absorbe el residuo de centavos (la suma cierra igual que la cotización).
+   * El precio del renglón es el de contado o el cargado a meses, según el
+   * importe elegido. */
+  function buildUnitRows(lines: ProfitLine[], precioLineas: string[], kindOf: (id: string) => string) {
     const rows: UnitRow[] = [];
-    for (const l of lines) {
+    lines.forEach((l, indice) => {
       const q = l.quantity;
-      const unit = round2(parseFloat(l.price) / q);
+      const precioRenglon = importe === 'contado'
+        ? l.price
+        : precioLineas[indice] ?? l.price;
+      const unit = round2(parseFloat(precioRenglon) / q);
       for (let i = 0; i < q; i++) {
         const price = i === q - 1
-          ? round2(parseFloat(l.price) - unit * (q - 1))
+          ? round2(parseFloat(precioRenglon) - unit * (q - 1))
           : unit;
         rows.push({
           key: `${l.component_id}#${i}`,
@@ -87,7 +95,22 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
           serial: '',
         });
       }
-    }
+    });
+    return rows;
+  }
+
+  /** Rearma las unidades con el importe vigente, conservando los N/S ya
+   *  capturados (la llave de cada unidad no incluye el importe). */
+  function rearmarUnidades(asm: Assembly): UnitRow[] {
+    const previous = new Map(unitRows.map((r) => [r.key, r.serial]));
+    const kindOf = (id: string) => {
+      for (const [slot, items] of Object.entries(asm.slots)) {
+        if (items?.some((i) => i.component_id === id)) return slot;
+      }
+      return 'other';
+    };
+    const rows = buildUnitRows(data!.report.lines, data!.precio.lineas, kindOf);
+    for (const r of rows) r.serial = previous.get(r.key) ?? '';
     return rows;
   }
 
@@ -95,31 +118,25 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
     error = '';
     const asm = selected();
     if (!asm) {
-      report = null;
+      data = null;
       unitRows = [];
       render();
       return;
     }
     try {
       const { percent, target } = deps.getParams();
-      report = await api.assemblyProfit(
+      // El reporte da los precios de contado y `precio` los cargados a
+      // meses: los dos importes del interruptor.
+      data = await api.quoteData(
         asm.id,
         percent,
         target.trim() === '' ? null : target.trim(),
       );
       // Conserva los N/S ya capturados si la vista se re-renderiza.
-      const previous = new Map(unitRows.map((r) => [r.key, r.serial]));
-      const kindOf = (id: string) => {
-        for (const [slot, items] of Object.entries(asm.slots)) {
-          if (items?.some((i) => i.component_id === id)) return slot;
-        }
-        return 'other';
-      };
-      unitRows = buildUnitRows(report.lines, kindOf);
-      for (const r of unitRows) r.serial = previous.get(r.key) ?? '';
+      unitRows = rearmarUnidades(asm);
     } catch (e) {
       error = String(e);
-      report = null;
+      data = null;
       unitRows = [];
     }
     render();
@@ -340,7 +357,7 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
    * cotización y los precios coinciden con ella por construcción. */
   async function issue() {
     const asm = selected();
-    if (!asm || !report) return;
+    if (!asm || !data) return;
     if (!saleNumber) {
       flashMsg = 'Asigna el número de la nota de venta antes de emitirla.';
       render();
@@ -395,7 +412,7 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
       view.replaceChildren(el('p', { class: 'form-error' }, error));
       return;
     }
-    if (!report) {
+    if (!data) {
       view.replaceChildren(el('p', { class: 'muted' }, 'Generando nota de venta…'));
       return;
     }
@@ -412,6 +429,31 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
         flashMsg = String(e);
         render();
       }
+    });
+
+    // Importe de la nota: el precio de contado (el de Ganancias) o el
+    // cargado a meses (el de la hoja). Los N/S capturados se conservan.
+    const totalBase = data.report.totals.price;
+    const totalLista = data.precio.total_lista;
+    const importeBox = el('div', { class: 'toolbar' },
+      el('span', { class: 'muted' }, 'Importe de la nota:'),
+      el('label', { class: 'filter-check' },
+        el('input', { type: 'radio', name: 'importe-nota-ensamble', checked: importe === 'contado' }),
+        ` De contado — ${mxn(totalBase)}`),
+      el('label', { class: 'filter-check' },
+        el('input', { type: 'radio', name: 'importe-nota-ensamble', checked: importe === 'meses' }),
+        ` A meses (como en la hoja) — ${mxn(totalLista)}`),
+    );
+    const radios = importeBox.querySelectorAll('input[type=radio]');
+    radios[0]?.addEventListener('change', () => {
+      importe = 'contado';
+      unitRows = rearmarUnidades(asm);
+      render();
+    });
+    radios[1]?.addEventListener('change', () => {
+      importe = 'meses';
+      unitRows = rearmarUnidades(asm);
+      render();
     });
 
     const pdfBtn = el('button', { class: 'btn btn-primary' }, icon(Download), 'Exportar PDF');
@@ -432,6 +474,7 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
           `Ligada a la cotización ${quoteNum ? `#${quoteNum}` : '(sin número asignado)'} · ` +
           `Suma de unidades: ${mxn(String(round2(totalSale)))}`),
       ),
+      importeBox,
       flashMsg ? flash(flashMsg) : el('span'),
       el('h2', { class: 'view-title' }, 'Números de serie por unidad'),
       serialEditor(),

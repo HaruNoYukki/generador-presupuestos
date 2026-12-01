@@ -71,7 +71,9 @@ export function createDirectNoteView(deps: DirectNoteDeps): HTMLElement {
         const price = i === q - 1
           ? round2(parseFloat(precioRenglon) - unit * (q - 1))
           : unit;
-        const key = `${l.component_id}#${i}#${importe}`;
+        // La llave SIN el importe: al cambiar de contado a meses los N/S
+        // capturados se conservan.
+        const key = `${l.component_id}#${i}`;
         const prev = units.find((u) => u.key === key);
         rows.push({
           key,
