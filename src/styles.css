@@ -968,6 +968,8 @@ details.card-fold[open] > summary { margin-bottom: 10px; }
 
 /* ---------- Cotización (hoja NYKNIU) ---------- */
 .quote-view { display: flex; flex-direction: column; gap: 12px; }
+/* Cliente de la hoja, en la barra del paso 3. */
+.q-cliente { width: 15rem; }
 .q-flash {
   background: rgb(var(--c-emerald-400) / 0.12);
   color: var(--success);
@@ -1012,7 +1014,6 @@ details.card-fold[open] > summary { margin-bottom: 10px; }
 .q-title { font-size: 26px; color: #9a9a9a; font-family: Georgia, serif; }
 .q-number { font-size: 26px; color: #9a9a9a; font-family: Georgia, serif; margin-bottom: 16px; }
 .q-mail { color: #1155cc; text-decoration: underline; font-weight: 600; display: block; }
-.q-seller { font-weight: 700; margin-top: 2px; }
 .q-logo { width: 240px; height: auto; align-self: flex-start; }
 
 .q-table {
@@ -1036,7 +1037,6 @@ details.card-fold[open] > summary { margin-bottom: 10px; }
 .q-table td.q-ud, .q-table th.q-ud { width: 6%; }
 .q-table td.q-cost, .q-table th.q-cost { width: 12%; }
 .q-desc-text { display: block; }
-.q-asm { color: #444; }
 
 .q-totals { margin-top: 0; }
 .q-totlabel { border: none !important; text-align: left !important; width: 80%; }
@@ -1054,6 +1054,56 @@ details.card-fold[open] > summary { margin-bottom: 10px; }
   width: 70%;
   padding-bottom: 2px;
 }
+
+/* ---------- Cotización ----------
+   Encabezado con cliente y fechas, bloques de texto y tabla de pagos. Van
+   con alcance .quote-sheet porque la nota de venta comparte las clases de
+   arriba y conserva su formato. */
+.quote-sheet .q-header { gap: 24px; margin-bottom: 22px; }
+.quote-sheet .q-title { margin-bottom: 14px; }
+.q-meta { display: flex; flex-direction: column; gap: 3px; }
+.q-meta b { font-weight: 700; }
+.quote-sheet .q-table td.q-type, .quote-sheet .q-table th.q-type { width: 19%; }
+.quote-sheet .q-table td.q-desc, .quote-sheet .q-table th.q-desc { width: 60%; }
+.quote-sheet .q-table td.q-ud, .quote-sheet .q-table th.q-ud { width: 5%; text-align: center; }
+.quote-sheet .q-table td.q-cost, .quote-sheet .q-table th.q-cost { width: 16%; text-align: right; }
+.q-included { font-weight: 700; }
+/* La marca no se parte: si no cabe al final del título, pasa completa. */
+.q-used-mark { font-weight: 700; white-space: nowrap; }
+.q-used-note { display: block; }
+.q-note { margin: 2px 0 0; }
+
+.q-block { margin-top: 22px; }
+.q-block-title { font-size: 14px; font-weight: 700; margin: 0 0 8px; }
+.q-block p { margin: 0 0 8px; }
+.q-list { list-style: none; margin: 0; padding: 0; }
+.q-list li { margin: 0 0 2px; }
+.q-list li::before { content: "\2022  "; }
+
+.q-pay-table { margin-bottom: 8px; }
+.q-pay-table .q-opt { width: 50%; }
+.q-pay-table .q-pay { width: 26%; text-align: center; }
+.q-pay-table .q-amt { width: 24%; text-align: right; }
+.q-pay-table tr + tr.q-group-start td { border-top: 3px double #000; }
+.q-pay-table .q-indent { padding-left: 24px; }
+.q-strong { font-weight: 700; }
+
+.quote-sheet .q-signoff { margin-top: 28px; }
+
+/* Hojas cortas (p. ej. solo un monitor): menos aire entre bloques para que
+   quepan en una sola página. Lo decide la vista midiendo la hoja ya armada. */
+.quote-sheet.q-compact .q-header { margin-bottom: 16px; }
+.quote-sheet.q-compact .q-topline { margin-bottom: 10px; }
+.quote-sheet.q-compact .q-brand { margin-bottom: 8px; }
+.quote-sheet.q-compact .q-title { margin-bottom: 10px; }
+.quote-sheet.q-compact .q-meta { gap: 2px; }
+.quote-sheet.q-compact .q-table { margin-bottom: 10px; }
+.quote-sheet.q-compact .q-table th, .quote-sheet.q-compact .q-table td { padding: 4px 8px; }
+.quote-sheet.q-compact .q-block { margin-top: 14px; }
+.quote-sheet.q-compact .q-block-title { margin-bottom: 6px; }
+.quote-sheet.q-compact .q-block p { margin-bottom: 6px; }
+.quote-sheet.q-compact .q-signoff { margin-top: 16px; }
+.quote-sheet.q-compact .q-signoff p { margin-bottom: 6px; }
 
 /* ---------- Nota de venta ---------- */
 .serial-table td { vertical-align: middle; }

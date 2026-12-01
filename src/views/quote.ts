@@ -1,18 +1,26 @@
-// Vista de Cotización (fase 4): formato NYKNIU.
-// Encabezado con logo y número DDMMAA-NC, tabla Tipo/Componente/Ud./Costo,
-// Subtotal + IVA + Total, leyendas de garantía y "Atentamente". Exporta a
-// PDF o PNG.
+// Vista de Cotización: hoja NYKNIU con UN precio que ya trae cargada la
+// comisión de los meses sin intereses (Ajustes → Cotización) y descuento por
+// pago de contado.
+//
+// Orden de la hoja: encabezado con cliente y fechas, tabla de componentes
+// («Costo con IVA»), totales, «Qué incluye», «Cómo pagar», «Tiempo de
+// entrega», «Vigencia», «Garantía» y despedida. Exporta a PDF —paginado por
+// límites de bloque y con pie por página— o a PNG.
 import { api } from '../api';
-import { Assembly, ProfitLine, ProfitReport } from '../types';
-import { el, typeChip } from '../ui';
+import { Assembly, AssemblyItem, QuoteData } from '../types';
+import { el, mxn, typeChip } from '../ui';
 import { Download, icon } from '../icons';
 import logoUrl from '../assets/nykniu-logo.png';
+import {
+  EMPRESA, ROTULOS, fechaLarga, fechaVencimiento, pct, piePagina, quoteTexts,
+} from './quote_text';
 
 export interface QuoteViewDeps {
   getSelectedAssembly: () => Assembly | null;
   getParams: () => { percent: string; target: string };
-  /** Vuelve a leer la cotización seleccionada tras asignarle folio (el
-   * folio vive en el ensamble y la selección del flujo es una copia). */
+  /** Vuelve a leer la cotización seleccionada cuando cambia algo suyo (folio,
+   *  cliente): ambos viven en el ensamble y la selección del flujo es una
+   *  copia. */
   onChanged?: () => void | Promise<void>;
 }
 
@@ -35,22 +43,86 @@ const TYPE_LABELS: Record<string, string> = {
   other: 'Otro',
 };
 
-const LEYENDAS = [
-  'Agradecemos su preferencia y confianza. Esperamos seguir siendo su elección de confianza para sus necesidades futuras.',
-  'Nos enorgullece informarte que todos nuestros componentes son completamente nuevos y vienen respaldados por una garantía de un año. Además, queremos asegurarte que tu satisfacción está garantizada, ya que ofrecemos un período de garantía de 730 días naturales para las solicitudes de venta en ensambles. Es importante tener en cuenta que nuestras garantías se aplican exclusivamente a defectos de fabricación y/o servicio, y no cubren daños físicos, problemas causados por software no original, malware, ransomware, entre otros.',
-  'Para realizar una reclamación de garantía, es fundamental contar con la nota o factura de compra conservar el empaque original del producto y la integridad de los sellos de garantía. Asimismo, requerimos llevar a cabo una revisión previa antes de iniciar el proceso de garantía, asegurando que se cumplan los términos y condiciones correspondientes.',
-  'Tu confianza en nuestros productos y servicios es de suma importancia para nosotros, y nos esforzamos por garantizar tu satisfacción en cada paso del camino. Si tienes alguna pregunta o necesitas asistencia adicional con respecto a nuestras garantías, no dudes en ponerte en contacto con nuestro equipo de atención al cliente. Estaremos encantados de ayudarte en todo lo que necesites.',
-];
-
 // El orden de renglones de la cotización sigue el flujo del ensamble.
 const LINE_ORDER = [
   'cpu', 'motherboard', 'ram', 'storage', 'psu', 'case', 'cooling',
   'gpu', 'monitor', 'keyboard', 'mouse', 'expansion_card', 'software', 'other',
 ];
 
+/** Descripción de una licencia de Windows (una edición concreta). Un
+ *  «Office … Windows/Mac» no cuenta: no es el sistema operativo. */
+const ES_WINDOWS = /\bWINDOWS\s*(?:1[0-9]|7|8|XP|VISTA)?\s*(?:PRO|HOME|EDUCACI|ENTERPRISE|PROFESSIONAL|LTSB|LTSC)/;
+
+// --- Paginación del PDF -------------------------------------------------
+// La hoja entra en 540 pt de ancho (carta, margen de 36 pt) y cada página
+// muestra 720 pt de alto de hoja. Las medidas van en px de hoja.
+/** Marca de corte: una página solo puede EMPEZAR en un elemento con esta
+ *  clase (límite de bloque); lo demás va pegado a lo anterior. */
+const CORTE = 'q-cut';
+/** Aire arriba de cada página (el relleno de la hoja). */
+const AIRE_SUPERIOR = 24;
+/** Banda inferior reservada al pie (línea + texto). */
+const BANDA_PIE = 46;
+/** Lo que ahorra el modo compacto (ver `.q-compact` en styles.css). */
+const GANANCIA_COMPACTO = 124;
+/** El PDF lleva la hoja en JPEG: jsPDF incrusta los JPEG tal cual
+ *  (DCTDecode), mientras que un PNG lo descomprime y lo vuelve a guardar
+ *  como píxeles crudos — PDFs de ~11 MB. Calidad 0.97 a escala 2: texto
+ *  prácticamente perfecto. */
+const JPEG_Q = 0.97;
+
+interface Unidad {
+  top: number;
+  bottom: number;
+}
+
+/** Bloques con los que se pagina. La tabla de componentes se parte entre
+ *  renglones (desde el segundo), nunca dentro de uno; su encabezado va pegado
+ *  al primer renglón. Requiere la hoja ya montada en el DOM. */
+function unidadesDe(sheet: HTMLElement): Unidad[] {
+  const techo = sheet.getBoundingClientRect().top;
+  const caja = (n: HTMLElement): Unidad => {
+    const r = n.getBoundingClientRect();
+    return { top: r.top - techo, bottom: r.bottom - techo };
+  };
+  const unidades: Unidad[] = [];
+  for (const hijo of Array.from(sheet.children)) {
+    const nodo = hijo as HTMLElement;
+    if (nodo.classList.contains('q-components')) {
+      const filas = Array.from(nodo.tBodies[0]?.rows ?? []) as HTMLTableRowElement[];
+      const primera = filas[0];
+      const tabla = caja(nodo);
+      unidades.push(primera ? { top: tabla.top, bottom: caja(primera).bottom } : tabla);
+      for (const fila of filas.slice(1)) unidades.push(caja(fila));
+    } else if (nodo.classList.contains(CORTE) || unidades.length === 0) {
+      unidades.push(caja(nodo));
+    } else {
+      // Sin marca de corte: va pegado al bloque anterior.
+      unidades[unidades.length - 1].bottom = caja(nodo).bottom;
+    }
+  }
+  return unidades;
+}
+
+/** Inicios de página (px desde el techo de la hoja). Un bloque entra en la
+ *  página solo si cabe COMPLETO por encima del pie. */
+function iniciosDePagina(sheet: HTMLElement, capacidad: number): number[] {
+  const unidades = unidadesDe(sheet);
+  const inicios = [0];
+  let i = 0;
+  while (i < unidades.length) {
+    const inicio = unidades[i].top;
+    let j = i;
+    while (j + 1 < unidades.length && unidades[j + 1].bottom - inicio <= capacidad) j++;
+    i = j + 1;
+    if (i < unidades.length) inicios.push(unidades[i].top);
+  }
+  return inicios;
+}
+
 export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
   const view = el('section', { class: 'view quote-view' });
-  let report: ProfitReport | null = null;
+  let data: QuoteData | null = null;
   let error = '';
   const quoteNumber = () => selected()?.quote_number ?? null;
 
@@ -63,132 +135,215 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
     error = '';
     const asm = selected();
     if (!asm) {
-      report = null;
+      data = null;
       render();
       return;
     }
     try {
       const { percent, target } = deps.getParams();
-      report = await api.assemblyProfit(
+      // Una sola ida y vuelta: ganancias (precio base) + ajustes + precio
+      // cargado con su plan de pagos.
+      data = await api.quoteData(
         asm.id,
         percent,
         target.trim() === '' ? null : target.trim(),
       );
     } catch (e) {
       error = String(e);
-      report = null;
+      data = null;
     }
     render();
   }
 
-  function fmt(n: string): string {
-    const num = parseFloat(n);
-    return num.toLocaleString('es-MX', { style: 'currency', currency: 'MXN' });
-  }
+  const esCero = (monto: string) => parseFloat(monto) === 0;
 
   // ------------------------------------------------------------------
   // Hoja de cotización (lo que se exporta)
   // ------------------------------------------------------------------
-  function quoteSheet(r: ProfitReport, asmName: string): HTMLElement {
-    const byKind = new Map<string, ProfitLine[]>();
-    // El reporte trae líneas por slot; rescata el tipo desde el catálogo
-    // de la vista de ensamble: aquí usamos el orden del reporte + SKU.
-    // Para las etiquetas, agrupamos por la descripción del tipo en meta.
-    for (const l of r.lines) {
-      const k = kindOfLine(l);
-      if (!byKind.has(k)) byKind.set(k, []);
-      byKind.get(k)!.push(l);
+  function quoteSheet(d: QuoteData, asm: Assembly): HTMLElement {
+    const { report: r, settings, precio } = d;
+    const tx = quoteTexts(settings.trato);
+    const hoy = new Date();
+    const vence = fechaVencimiento(hoy);
+    const equipoCompleto = (asm.slots.cpu?.length ?? 0) > 0;
+    const hayUsado = Object.values(asm.slots).some((items) => items?.some((i) => i.used));
+
+    // El reporte trae los renglones sin su tipo: se ubican en el ensamble
+    // (component_id → slot y partida, para la marca de usado).
+    const ubicar = (componentId: string): { slot: string; item?: AssemblyItem } => {
+      for (const [slot, items] of Object.entries(asm.slots)) {
+        const item = items?.find((i) => i.component_id === componentId);
+        if (item) return { slot, item };
+      }
+      return { slot: 'other' };
+    };
+    const renglones = r.lines.map((l, i) => ({
+      l,
+      cargado: precio.lineas[i] ?? '0',
+      ...ubicar(l.component_id),
+    }));
+    const byKind = new Map<string, typeof renglones>();
+    for (const x of renglones) {
+      if (!byKind.has(x.slot)) byKind.set(x.slot, []);
+      byKind.get(x.slot)!.push(x);
     }
 
-    const tbody: HTMLElement[] = [];
+    // Tabla de componentes: precios ya cargados con la comisión.
+    const tbody = el('tbody', {});
+    let indice = 0;
     for (const k of LINE_ORDER) {
-      const lines = byKind.get(k);
-      if (!lines) continue;
-      for (const l of lines) {
-        tbody.push(
-          el('tr', {},
+      for (const { l, cargado, item } of byKind.get(k) ?? []) {
+        const usado = item?.used === true;
+        tbody.append(
+          el('tr', indice > 0 ? { class: CORTE } : {},
             el('td', { class: 'q-type' }, TYPE_LABELS[k] ?? k),
             el('td', { class: 'q-desc' },
-              el('span', { class: 'q-desc-text' }, l.description),
-              asmName ? el('span', { class: 'q-asm' }, ` / ${asmName}`) : null),
-            el('td', { class: 'q-ud num' }, String(l.quantity)),
-            el('td', { class: 'q-cost num' }, fmt(l.price)),
+              el('span', {}, l.description,
+                ...(usado ? [' ', el('span', { class: 'q-used-mark' }, ROTULOS.usadoMark)] : [])),
+              usado ? el('span', { class: 'q-used-note' }, ROTULOS.usadoNote) : null),
+            el('td', { class: 'q-ud' }, String(l.quantity)),
+            el('td', { class: esCero(cargado) ? 'q-cost q-included' : 'q-cost' },
+              esCero(cargado) ? ROTULOS.incluido : mxn(cargado)),
           ),
         );
+        indice++;
       }
     }
+    // Fila fija del sistema operativo: solo en equipo completo, y se omite
+    // si el ensamble ya trae un Windows como pieza de software.
+    const windowsEnSoftware = renglones.some(({ l, slot }) =>
+      slot === 'software' && ES_WINDOWS.test(l.description.toUpperCase()));
+    if (equipoCompleto && !windowsEnSoftware) {
+      tbody.append(
+        el('tr', { class: CORTE },
+          el('td', { class: 'q-type' }, ROTULOS.soTipo),
+          el('td', { class: 'q-desc' }, ROTULOS.soDesc),
+          el('td', { class: 'q-ud' }, '1'),
+          el('td', { class: 'q-cost q-included' }, ROTULOS.incluido),
+        ),
+      );
+    }
+    const components = el('table', { class: 'q-table q-components' },
+      el('thead', {},
+        el('tr', {},
+          el('th', { class: 'q-type' }, ROTULOS.colTipo),
+          el('th', { class: 'q-desc' }, ROTULOS.colComponente),
+          el('th', { class: 'q-ud' }, ROTULOS.colUd),
+          el('th', { class: 'q-cost' }, ROTULOS.colCosto))),
+      tbody);
 
-    // Formato NYKNIU: la columna Costo incluye el IVA de cada renglón
-    // (las líneas suman el Total); el Subtotal y el IVA se desglosan del
-    // total final (Total/1.16 y el complemento), así Subtotal + IVA =
-    // Total coincide siempre — con o sin precio objetivo.
-    const total = r.totals.price;
+    // Totales sobre el precio de la hoja. La columna ya incluye el IVA de
+    // cada renglón, así Subtotal + IVA = Total coincide siempre.
+    const total = precio.total_lista;
     const subtotal = Math.round((parseFloat(total) / 1.16) * 100) / 100;
     const iva = Math.round((parseFloat(total) - subtotal) * 100) / 100;
-    const subtotalFmt = fmt(String(subtotal));
-
-    return el('div', { class: 'quote-sheet', id: 'quote-sheet' },
-      el('div', { class: 'q-topline' }),
-      el('div', { class: 'q-header' },
-        el('div', { class: 'q-head-left' },
-          el('div', { class: 'q-brand' }, 'NYKNIU'),
-          el('div', { class: 'q-title' }, 'Cotización'),
-          el('div', { class: 'q-number' }, `#${quoteNumber() ?? '——————'}`),
-          el('a', { class: 'q-mail', href: 'mailto:ventas@nykniu.com' }, 'ventas@nykniu.com'),
-          el('div', { class: 'q-seller' }, 'Ventas'),
-        ),
-        el('img', { class: 'q-logo', src: logoUrl, alt: 'NYKNIU — Just Incredible' }),
-      ),
-      el('table', { class: 'q-table' },
-        el('thead', {},
-          el('tr', {},
-            el('th', { class: 'q-type' }, 'Tipo'),
-            el('th', { class: 'q-desc' }, 'Componente'),
-            el('th', { class: 'q-ud num' }, 'Ud.'),
-            el('th', { class: 'q-cost num' }, 'Costo'),
-          ),
-        ),
-        el('tbody', {}, ...tbody),
-      ),
+    const totals = el('div', { class: CORTE },
       el('table', { class: 'q-table q-totals' },
         el('tbody', {},
           el('tr', {},
-            el('td', { class: 'q-type q-totlabel' }, 'Subtotal'),
-            el('td', { class: 'q-totvalue num' }, subtotalFmt),
-          ),
+            el('td', { class: 'q-type q-totlabel' }, ROTULOS.subtotal),
+            el('td', { class: 'q-totvalue num' }, mxn(String(subtotal)))),
           el('tr', {},
-            el('td', { class: 'q-type q-totlabel' }, 'IVA'),
-            el('td', { class: 'q-totvalue num' }, fmt(String(iva))),
-          ),
+            el('td', { class: 'q-type q-totlabel' }, ROTULOS.iva),
+            el('td', { class: 'q-totvalue num' }, mxn(String(iva)))),
           el('tr', {},
-            el('td', { class: 'q-type q-totlabel q-total-label' }, 'Total'),
-            el('td', { class: 'q-totvalue num q-total-value' }, fmt(r.totals.price)),
-          ),
-        ),
+            el('td', { class: 'q-type q-totlabel q-total-label' }, ROTULOS.total),
+            el('td', { class: 'q-totvalue num q-total-value' }, mxn(total)))),
       ),
-      el('div', { class: 'q-legal' },
-        ...LEYENDAS.map((t) => el('p', {}, t)),
-      ),
-      el('div', { class: 'q-signoff' },
-        el('p', {}, 'Atentamente'),
-        el('div', { class: 'q-signline' }, 'Nykniu'),
-      ),
+      el('p', { class: 'q-note' }, tx.notaIva(pct(precio.comision_pct))));
+
+    const block = (title: string, ...body: (Node | string | null | undefined)[]) =>
+      el('section', { class: `q-block ${CORTE}` },
+        el('h3', { class: 'q-block-title' }, title),
+        ...body);
+    const list = (items: string[]) =>
+      el('ul', { class: 'q-list' }, ...items.map((i) => el('li', {}, i)));
+
+    // Cómo pagar: contado con su descuento y los plazos sin intereses.
+    const payBody = el('tbody', {},
+      el('tr', { class: 'q-group-start' },
+        el('td', { class: 'q-opt q-strong' }, ROTULOS.deContado),
+        el('td', { class: 'q-pay' }),
+        el('td', { class: 'q-amt' }, mxn(total))),
+      el('tr', {},
+        el('td', { class: 'q-opt q-indent' }, tx.descuentoContado(pct(precio.comision_pct))),
+        el('td', { class: 'q-pay' }),
+        el('td', { class: 'q-amt' }, `-${mxn(precio.descuento)}`)),
+      el('tr', {},
+        el('td', { class: 'q-opt q-indent q-strong' }, ROTULOS.totalContado),
+        el('td', { class: 'q-pay' }, ROTULOS.unPago),
+        el('td', { class: 'q-amt q-strong' }, mxn(precio.total_base))));
+    for (const x of precio.pagos) {
+      payBody.append(
+        el('tr', { class: 'q-group-start' },
+          el('td', { class: 'q-opt' }, tx.mesesSinIntereses(x.meses)),
+          el('td', { class: 'q-pay' }, `${x.meses} × ${mxn(x.pago)}${x.ultimo_pago ? ' *' : ''}`),
+          el('td', { class: 'q-amt' }, mxn(x.total))),
+      );
+    }
+    // Los ajustes de centavos van con asterisco, como en la tabla.
+    const ajustes = precio.pagos.filter((x) => x.ultimo_pago);
+    const pagar = block(ROTULOS.pagar,
+      el('p', {}, tx.pagar1),
+      el('p', {}, tx.pagar2),
+      el('p', {}, tx.pagar3),
+      el('table', { class: 'q-table q-pay-table' },
+        el('thead', {},
+          el('tr', {},
+            el('th', { class: 'q-opt' }, ROTULOS.opcion),
+            el('th', { class: 'q-pay' }, ROTULOS.pagosDe),
+            el('th', { class: 'q-amt' }, ROTULOS.totalAPagar))),
+        payBody),
+      el('p', { class: 'q-pay-note' },
+        tx.sinIntereses,
+        ...ajustes.map((x) => ` * ${tx.ultimoPago(x.meses, mxn(x.ultimo_pago ?? x.pago))}`)));
+
+    return el('div', { class: 'quote-sheet', id: 'quote-sheet' },
+      el('div', { class: 'q-topline' }),
+      // Encabezado: marca, folio, cliente, fechas, quién atiende y datos fiscales.
+      el('div', { class: 'q-header' },
+        el('div', { class: 'q-head-left' },
+          el('div', { class: 'q-brand' }, 'NYKNIU'),
+          el('div', { class: 'q-title' }, `${ROTULOS.titulo} #${quoteNumber() ?? '——————'}`),
+          el('div', { class: 'q-meta' },
+            el('div', {}, el('b', {}, ROTULOS.para), asm.client_name ?? '—'),
+            el('div', {},
+              el('b', {}, ROTULOS.fecha), fechaLarga(hoy),
+              ' · ', el('b', {}, ROTULOS.vence), fechaLarga(vence)),
+            el('div', {}, el('b', {}, ROTULOS.atiende), asm.name, ` · ${EMPRESA.mail}`),
+            el('div', {}, EMPRESA.contacto),
+            el('div', {}, el('b', {}, tx.factura), `${settings.razon_social} · RFC ${settings.rfc}`))),
+        el('img', { class: 'q-logo', src: logoUrl, alt: 'NYKNIU — Just Incredible' })),
+      components,
+      totals,
+      equipoCompleto ? block(ROTULOS.incluye, list(tx.incluir)) : null,
+      pagar,
+      equipoCompleto ? block(ROTULOS.entrega, list(tx.entrega)) : null,
+      block(ROTULOS.vigencia, ...tx.vigencia.map((t) => el('p', {}, t))),
+      block(ROTULOS.garantia,
+        el('p', {}, tx.garantia),
+        hayUsado ? el('p', {}, tx.garantiaUsado) : null),
+      el('div', { class: `q-signoff ${CORTE}` },
+        el('p', {}, tx.despedida),
+        el('p', {}, ROTULOS.atentamente),
+        el('div', { class: 'q-signline' }, ROTULOS.firma)),
     );
   }
 
-  /** Tipo del renglón: lo deduce del catálogo vía el ensamble seleccionado. */
-  function kindOfLine(_l: ProfitLine): string {
-    // El backend no envía el kind en ProfitLine; el ensamble seleccionado
-    // mapea component_id → kind desde la vista.
-    const asm = selected();
-    if (asm) {
-      for (const [slot, items] of Object.entries(asm.slots)) {
-        if (items?.some((i) => i.component_id === _l.component_id)) {
-          return slot;
-        }
-      }
+  /** Alto de una página en px de hoja (720 pt de alto para 540 pt de ancho). */
+  const altoPagina = (sheet: HTMLElement) =>
+    sheet.getBoundingClientRect().width * (720 / 540);
+
+  /** Hoja corta que no cabe en una página con el espaciado normal pero sí
+   *  con el compacto (menos aire entre bloques): se compacta para no mandar
+   *  la firma sola a una segunda página. Requiere la hoja en el DOM. */
+  function aplicarDisposicion(sheet: HTMLElement) {
+    sheet.classList.remove('q-compact');
+    const pagina = altoPagina(sheet);
+    const alto = sheet.getBoundingClientRect().height;
+    if (alto > pagina && alto <= pagina + GANANCIA_COMPACTO) {
+      sheet.classList.add('q-compact');
     }
-    return 'other';
   }
 
   // ------------------------------------------------------------------
@@ -239,8 +394,12 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
     });
   }
 
+  /** Arma cada página en un canvas (cuerpo + pie) y la añade al PDF. */
   async function exportPdf() {
     try {
+      const sheet = document.getElementById('quote-sheet');
+      if (!sheet || !data) throw new Error('No hay cotización que exportar');
+      const rfc = data.settings.rfc;
       const canvas = await captureSheet();
       const { jsPDF } = await import('jspdf');
       const pdf = new jsPDF({ orientation: 'p', unit: 'pt', format: 'letter' });
@@ -248,33 +407,47 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
       const ph = pdf.internal.pageSize.getHeight();
       const margin = 36;
       const w = pw - margin * 2;
-      const h = (canvas.height / canvas.width) * w;
-      // El PDF lleva la hoja en JPEG: jsPDF incrusta los JPEG tal cual
-      // (DCTDecode), mientras que un PNG lo descomprime y lo vuelve a
-      // guardar como píxeles crudos (compression NONE) — PDFs de ~11 MB.
-      // Calidad 0.97 a escala 2: texto prácticamente perfecto.
-      const JPEG_Q = 0.97;
-      const img = canvas.toDataURL('image/jpeg', JPEG_Q);
-      if (h <= ph - margin * 2) {
-        pdf.addImage(img, 'JPEG', margin, margin, w, h);
-      } else {
-        // Multipágina: recorta el canvas en franjas del alto de página.
-        const pageHpx = Math.floor(((ph - margin * 2) * canvas.width) / w);
-        let y = 0;
-        let first = true;
-        while (y < canvas.height) {
-          const sliceH = Math.min(pageHpx, canvas.height - y);
-          const slice = document.createElement('canvas');
-          slice.width = canvas.width;
-          slice.height = sliceH;
-          slice.getContext('2d')!.drawImage(
-            canvas, 0, y, canvas.width, sliceH, 0, 0, canvas.width, sliceH,
-          );
-          if (!first) pdf.addPage();
-          pdf.addImage(slice.toDataURL('image/jpeg', JPEG_Q), 'JPEG', margin, margin, w, (sliceH / canvas.width) * w);
-          first = false;
-          y += sliceH;
-        }
+
+      // Geometría: todo se mide en px de hoja; `escala` lo pasa al canvas
+      // (x2) y `pt` a puntos del PDF (540 pt de ancho para la hoja completa).
+      const anchoHoja = sheet.getBoundingClientRect().width;
+      const escala = canvas.width / anchoHoja;
+      const pt = w / anchoHoja;
+      const pagina = altoPagina(sheet);
+      const inicios = iniciosDePagina(sheet, pagina - AIRE_SUPERIOR - BANDA_PIE);
+      const cortes = [...inicios, sheet.getBoundingClientRect().height];
+
+      for (let n = 0; n < inicios.length; n++) {
+        const inset = n === 0 ? 0 : AIRE_SUPERIOR;
+        const desde = cortes[n];
+        // La franja de cuerpo nunca invade la banda del pie.
+        const alto = Math.min(cortes[n + 1] - desde, pagina - inset - BANDA_PIE - 2);
+        const page = document.createElement('canvas');
+        page.width = canvas.width;
+        page.height = Math.round(pagina * escala);
+        const ctx = page.getContext('2d')!;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, page.width, page.height);
+        ctx.drawImage(
+          canvas,
+          0, Math.round(desde * escala), canvas.width, Math.round(alto * escala),
+          0, Math.round(inset * escala), canvas.width, Math.round(alto * escala),
+        );
+        // Pie: línea y datos fiscales con numeración, con la misma fuente de
+        // la hoja (se dibuja aquí, sin capturar otro elemento).
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(
+          Math.round(28 * escala), Math.round((pagina - 43) * escala),
+          Math.round((anchoHoja - 56) * escala), Math.round(1 * escala),
+        );
+        ctx.font = `${11 * escala}px 'Courier New', Courier, monospace`;
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillText(
+          piePagina(rfc, n + 1, inicios.length),
+          Math.round(28 * escala), Math.round((pagina - 25) * escala),
+        );
+        if (n > 0) pdf.addPage();
+        pdf.addImage(page.toDataURL('image/jpeg', JPEG_Q), 'JPEG', margin, margin, w, pagina * pt);
       }
       const blob = pdf.output('blob');
       await saveBlob(blob, `Cotizacion-${quoteNumber() ?? 'borrador'}.pdf`);
@@ -310,10 +483,32 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
       view.replaceChildren(el('p', { class: 'form-error' }, error));
       return;
     }
-    if (!report) {
+    if (!data) {
       view.replaceChildren(el('p', { class: 'muted' }, 'Generando cotización…'));
       return;
     }
+
+    // Cliente de la hoja: sale en el encabezado («Para:») y hace falta para
+    // exportar. Los personalizados ya lo traen del alta.
+    const cliente = el('input', {
+      class: 'input q-cliente',
+      placeholder: 'Cliente para esta cotización',
+      value: asm.client_name ?? '',
+      title: 'Sale en el encabezado de la hoja («Para:»). Es necesario para exportar.',
+    }) as HTMLInputElement;
+    cliente.addEventListener('change', async () => {
+      const actual = selected();
+      if (!actual) return;
+      const nombre = cliente.value.trim();
+      if (nombre === (actual.client_name ?? '')) return;
+      try {
+        await api.setAssemblyClient(actual.id, nombre);
+        await deps.onChanged?.();
+        await load();
+      } catch (e) {
+        flash(String(e));
+      }
+    });
 
     const numberBtn = el('button', { class: 'btn btn-outline' },
       quoteNumber()
@@ -333,20 +528,28 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
       }
     });
 
-    const pdfBtn = el('button', { class: 'btn btn-primary' }, icon(Download), 'Exportar PDF');
+    // Sin cliente no hay hoja que entregar.
+    const sinCliente = (asm.client_name ?? '').trim() === '';
+    const titleExportar = sinCliente ? 'Captura el cliente para exportar' : undefined;
+    const pdfBtn = el('button', { class: 'btn btn-primary', disabled: sinCliente, title: titleExportar },
+      icon(Download), 'Exportar PDF') as HTMLButtonElement;
     pdfBtn.addEventListener('click', exportPdf);
-    const pngBtn = el('button', { class: 'btn btn-outline' }, icon(Download), 'Exportar PNG');
+    const pngBtn = el('button', { class: 'btn btn-outline', disabled: sinCliente, title: titleExportar },
+      icon(Download), 'Exportar PNG') as HTMLButtonElement;
     pngBtn.addEventListener('click', exportPng);
 
+    const precio = data.precio;
+    const sheet = quoteSheet(data, asm);
     view.replaceChildren(
       el('div', { class: 'toolbar' },
-        numberBtn, pdfBtn, pngBtn,
-        typeChip(selected()?.quote_type),
-        el('span', { class: 'muted' },
-          `Ganancia ${deps.getParams().percent}% · se ajusta en Ganancias (paso 2)`),
-      ),
-      quoteSheet(report, asm.name),
+        cliente, numberBtn, pdfBtn, pngBtn, typeChip(asm.quote_type)),
+      el('p', { class: 'muted small' },
+        `Precio base de contado: ${mxn(precio.total_base)} · en la cotización va cargado ` +
+        `+${pct(precio.recargo_pct)} por la comisión de ${precio.plazo_referencia} meses.`),
+      sheet,
     );
+    // La hoja debe estar en el DOM para medirla.
+    aplicarDisposicion(sheet);
   }
 
   load();
