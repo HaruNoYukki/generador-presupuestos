@@ -40,6 +40,13 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
     return map;
   };
 
+  /** Hora local HH:MM desde una marca de tiempo ISO (para «lista del día
+   *  ya cargada (HH:MM)»). */
+  const fmtHoraLocal = (iso: string): string => {
+    const d = new Date(iso);
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  };
+
   async function loadAssemblies(selectId?: string) {
     assemblies = await api.listAssemblies();
     const target =
@@ -676,6 +683,11 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
   // ------------------------------------------------------------------
   async function openRefreshWizard() {
     if (!current) return;
+    // ¿Ya se cargó hoy la lista de arroba? Si sí, el asistente NO vuelve a
+    // pedir el XLSX: se usa la lista ya cargada.
+    const status = await api.listLoadStatus();
+    const arrobaAlDia = status.arroba_loaded_today;
+    const horaArroba = status.arroba_loaded_at ? fmtHoraLocal(status.arroba_loaded_at) : '';
     const map = byId();
     const buckets: { cva: string[]; arroba: string[]; pch: { desc: string; sku: string }[] } = {
       cva: [], arroba: [], pch: [],
@@ -739,8 +751,8 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
         } else if (caducada) {
           avisos.push('Este personalizado está caducado: se actualizan precios, pero no se puede vender. Genera uno nuevo.');
         }
-        // La lista de arroba se pide cuando hay piezas de arroba.
-        if (buckets.arroba.length > 0) {
+        // La lista de arroba solo se pide si NO está cargada la del día.
+        if (buckets.arroba.length > 0 && !arrobaAlDia) {
           statusLine.textContent = 'Pide el XLSX de arroba…';
           try {
             const isTauri = '__TAURI_INTERNALS__' in window;
@@ -759,6 +771,8 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
           } catch (e) {
             avisos.push(`arroba SIN actualizar (${String(e)}).`);
           }
+        } else if (buckets.arroba.length > 0) {
+          avisos.push(`arroba: se usó la lista cargada a las ${horaArroba}.`);
         }
         // CVA siempre por SKU vía feed XML; sin SKUs de CVA se omite sin error.
         let report: AssemblyRefreshReport;
@@ -830,8 +844,12 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
           el('span', { class: 'muted' }, icon(Globe), ' CVA (feed XML: precios y existencias)'),
           el('span', { class: 'strong' }, `${buckets.cva.length}`)),
         el('div', { class: 'rate-row' },
-          el('span', { class: 'muted' }, icon(ChartColumn), ' Arroba (se pedirá el XLSX)'),
-          el('span', { class: 'strong' }, `${buckets.arroba.length}`)),
+          el('span', { class: 'muted' }, icon(ChartColumn),
+            arrobaAlDia ? ' Arroba (lista al día)' : ' Arroba (se pedirá el XLSX)'),
+          el('span', { class: 'strong' },
+            arrobaAlDia && status.arroba_loaded_at
+              ? `lista del día ya cargada (${horaArroba})`
+              : `${buckets.arroba.length}`)),
         el('div', { class: 'rate-row' },
           el('span', { class: 'muted' }, icon(PenLine), ' PCH / manual (aprobación manual)'),
           el('span', { class: 'strong' }, `${buckets.pch.length}`)),
