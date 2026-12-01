@@ -1009,6 +1009,23 @@ pub fn delete_product(conn: &Connection, id: &str) -> rusqlite::Result<usize> {
 /// (menor precio CONVERTIDO A PESOS con el tipo de cambio dado, con
 /// disponibilidad individual) y trae el desglose.
 pub fn load_products(conn: &Connection, rate: &ExchangeRate) -> rusqlite::Result<Vec<Component>> {
+    load_products_filtered(conn, rate, None)
+}
+
+/// Cuerpo de `load_products` con un filtro opcional por SKU: las tres
+/// consultas (maestros, ofertas, overrides) se limitan al SKU pedido, así
+/// `find_by_sku` responde con una consulta puntual en vez de reconstruir
+/// todo el catálogo.
+fn load_products_filtered(
+    conn: &Connection,
+    rate: &ExchangeRate,
+    only_sku: Option<&str>,
+) -> rusqlite::Result<Vec<Component>> {
+    // Cláusula WHERE por consulta: los alias difieren entre ellas.
+    let filtro_overrides = only_sku.map(|_| " WHERE sku = ?1").unwrap_or("");
+    let filtro_maestro = only_sku.map(|_| " WHERE p.sku = ?1").unwrap_or("");
+    let filtro_ofertas = only_sku.map(|_| " WHERE o.sku = ?1").unwrap_or("");
+    let params_sku: Vec<&str> = only_sku.into_iter().collect();
     struct MasterRow {
         id: uuid::Uuid,
         barcode: Option<String>,
@@ -1049,10 +1066,10 @@ pub fn load_products(conn: &Connection, rate: &ExchangeRate) -> rusqlite::Result
     }
     let mut offer_overrides: BTreeMap<(String, String), OfferOverride> = BTreeMap::new();
     {
-        let mut stmt = conn.prepare(
-            "SELECT sku, supplier, price_amount, price_currency, stock FROM offer_overrides",
-        )?;
-        let rows = stmt.query_map([], |row| {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT sku, supplier, price_amount, price_currency, stock FROM offer_overrides{filtro_overrides}"
+        ))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(&params_sku), |row| {
             let sku: String = row.get("sku")?;
             let supplier: String = row.get("supplier")?;
             let price = match row.get::<_, Option<String>>("price_amount")? {
@@ -1082,16 +1099,16 @@ pub fn load_products(conn: &Connection, rate: &ExchangeRate) -> rusqlite::Result
         drop(stmt);
     }
 
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT p.id, p.sku, p.barcode, p.description,
                 b.name AS brand_name, d.name AS department_name,
                 p.kind, p.condition, p.specs, p.overrides
          FROM products p
          JOIN brands b ON b.id = p.brand_id
-         JOIN departments d ON d.id = p.department_id
-         ORDER BY p.sku",
-    )?;
-    let rows = stmt.query_map([], |row| {
+         JOIN departments d ON d.id = p.department_id{filtro_maestro}
+         ORDER BY p.sku"
+    ))?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(&params_sku), |row| {
         let sku: String = row.get("sku")?;
         let kind_s: String = row.get("kind")?;
         let condition_s: String = row.get("condition")?;
@@ -1118,15 +1135,15 @@ pub fn load_products(conn: &Connection, rate: &ExchangeRate) -> rusqlite::Result
     rows.collect::<rusqlite::Result<()>>()?;
     drop(stmt);
 
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT o.sku, o.supplier, o.barcode, o.price_amount, o.price_currency,
                 o.on_promotion, o.cd_only, w.name, os.quantity
          FROM product_offers o
          LEFT JOIN offer_stock os ON os.sku = o.sku AND os.supplier = o.supplier
-         LEFT JOIN warehouses w ON w.id = os.warehouse_id
-         ORDER BY o.sku, o.supplier",
-    )?;
-    let rows = stmt.query_map([], |row| {
+         LEFT JOIN warehouses w ON w.id = os.warehouse_id{filtro_ofertas}
+         ORDER BY o.sku, o.supplier"
+    ))?;
+    let rows = stmt.query_map(rusqlite::params_from_iter(&params_sku), |row| {
         let sku: String = row.get("sku")?;
         let currency_s: String = row.get("price_currency")?;
         let entry = offers_by_sku.entry(sku).or_default();
@@ -1615,13 +1632,23 @@ pub fn zero_absent_offer_stock(
     Ok(zeroed)
 }
 
-/// Consulta principal por SKU (único).
+/// Consulta principal por SKU (único): consulta puntual, no recarga el
+/// catálogo completo.
 pub fn find_by_sku(
     conn: &Connection,
     sku: &str,
     rate: &ExchangeRate,
 ) -> rusqlite::Result<Option<Component>> {
-    Ok(load_products(conn, rate)?.into_iter().find(|c| c.sku == sku))
+    Ok(load_products_filtered(conn, rate, Some(sku))?.into_iter().next())
+}
+
+/// ¿Existe el SKU en el maestro? Consulta puntual para los imports.
+pub fn sku_exists(conn: &Connection, sku: &str) -> rusqlite::Result<bool> {
+    match conn.query_row("SELECT 1 FROM products WHERE sku = ?1", params![sku], |_| Ok(())) {
+        Ok(()) => Ok(true),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 pub fn count_products(conn: &Connection) -> i64 {
@@ -2238,6 +2265,51 @@ mod tests {
         // Etiquetas de inventario por proveedor
         let cva_offer = best.offers.iter().find(|o| o.supplier == "cva").unwrap();
         assert!(cva_offer.stock_label.contains("Disp 3"));
+    }
+
+    /// find_by_sku responde lo mismo que la carga completa para el SKU
+    /// pedido (consulta puntual), None si no existe, y aplica los
+    /// offer_overrides del SKU consultado.
+    #[test]
+    fn find_by_sku_matches_load_products_and_respects_overrides() {
+        let c = conn();
+        let mut arroba = product("SKU-FB", "100.00", "Fuente compartida");
+        arroba.offer_stocks.insert("a_cen".into(), 5);
+        arroba.stock_ensamble_total = 5;
+        arroba.stock_individual_total = 5;
+        upsert_master(&c, &arroba, true).unwrap();
+        upsert_offer(&c, &arroba).unwrap();
+        let mut otro = product("SKU-OTRO", "70.00", "Otro");
+        otro.offer_stocks.insert("a_cen".into(), 1);
+        otro.stock_ensamble_total = 1;
+        otro.stock_individual_total = 1;
+        upsert_master(&c, &otro, true).unwrap();
+        upsert_offer(&c, &otro).unwrap();
+
+        let r = rate(dec!(19));
+        let completo = load_products(&c, &r).unwrap();
+        let esperado = completo
+            .iter()
+            .find(|x| x.sku == "SKU-FB")
+            .expect("en la carga completa");
+        let puntual = find_by_sku(&c, "SKU-FB", &r).unwrap().expect("puntual");
+        assert_eq!(puntual.id, esperado.id);
+        assert_eq!(puntual.price, esperado.price);
+        assert_eq!(puntual.supplier, esperado.supplier);
+        assert_eq!(puntual.offers.len(), esperado.offers.len());
+
+        assert!(find_by_sku(&c, "NO-EXISTE", &r).unwrap().is_none());
+
+        // El override de precio del SKU consultado se aplica en la puntual.
+        set_offer_override(&c, "SKU-FB", "arroba", Some(&Money::mxp(dec!(88))), None).unwrap();
+        let con_override = find_by_sku(&c, "SKU-FB", &r).unwrap().expect("puntual");
+        assert_eq!(con_override.price.amount, dec!(88), "override aplicado");
+        let oferta = con_override.offers.iter().find(|o| o.supplier == "arroba").unwrap();
+        assert_eq!(
+            oferta.list_price.as_ref().map(|m| m.amount),
+            Some(dec!(100)),
+            "el valor de lista queda para revertir"
+        );
     }
 
     /// La mejor oferta se elige comparando EN PESOS con el tipo de cambio:

@@ -583,10 +583,7 @@ impl AppState {
         let mut inserted = 0usize;
         let mut present: std::collections::HashSet<String> = std::collections::HashSet::new();
         for c in &components {
-            let existed = db::find_by_sku(&tx, &c.sku, &self.catalog.exchange_rate)
-                .ok()
-                .flatten()
-                .is_some();
+            let existed = db::sku_exists(&tx, &c.sku).map_err(|e| e.to_string())?;
             let supplier = if c.supplier.is_empty() { "arroba" } else { c.supplier.as_str() };
             let update_details = supplier == "arroba";
             let mut comp = c.clone();
