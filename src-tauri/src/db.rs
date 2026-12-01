@@ -104,25 +104,34 @@ fn create_v1(conn: &Connection) -> rusqlite::Result<()> {
 }
 
 fn migrate(conn: &Connection) -> rusqlite::Result<()> {
+    migrate_to(conn, None)
+}
+
+/// Aplica las migraciones hasta `target` (None = hasta la última), en la
+/// misma secuencia que siempre. El tope existe para poder probar
+/// migraciones desde versiones intermedias (p. ej. una base que quedó en
+/// v12): una base detenida en 12 retoma el resto al migrar de nuevo.
+fn migrate_to(conn: &Connection, target: Option<i64>) -> rusqlite::Result<()> {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap_or(0);
-    if version < 1 {
+    let tope = target.unwrap_or(i64::MAX);
+    if version < 1 && 1 <= tope {
         create_v1(conn)?;
     }
-    if version < 2 {
+    if version < 2 && 2 <= tope {
         migrate_v2_sale_notes_nullable(conn)?;
     }
-    if version < 3 {
+    if version < 3 && 3 <= tope {
         migrate_v3_based_on(conn)?;
     }
-    if version < 4 {
+    if version < 4 && 4 <= tope {
         migrate_v4_offers(conn)?;
     }
-    if version < 5 {
+    if version < 5 && 5 <= tope {
         migrate_v5_normalized(conn)?;
     }
-    if version < 6 {
+    if version < 6 && 6 <= tope {
         migrate_v6_title_source(conn)?;
     }
     // Proveedor PCH (captura manual, sin Excel): idempotente para bases
@@ -131,25 +140,28 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         "INSERT OR IGNORE INTO suppliers (id, name) VALUES ('pch', 'PCH')",
         [],
     )?;
-    if version < 7 {
+    if version < 7 && 7 <= tope {
         migrate_v7_spec_options(conn)?;
     }
-    if version < 8 {
+    if version < 8 && 8 <= tope {
         migrate_v8_overrides(conn)?;
     }
-    if version < 9 {
+    if version < 9 && 9 <= tope {
         migrate_v9_offer_overrides(conn)?;
     }
-    if version < 10 {
+    if version < 10 && 10 <= tope {
         migrate_v10_offer_promos(conn)?;
     }
-    if version < 11 {
+    if version < 11 && 11 <= tope {
         migrate_v11_quote_data(conn)?;
     }
-    if version < 12 {
+    if version < 12 && 12 <= tope {
         migrate_v12_direct_quotes(conn)?;
     }
-    conn.pragma_update(None, "user_version", 12)?;
+    if version < 13 && 13 <= tope {
+        migrate_v13_integrity(conn)?;
+    }
+    conn.pragma_update(None, "user_version", target.unwrap_or(13))?;
     Ok(())
 }
 
@@ -200,6 +212,142 @@ fn migrate_v12_direct_quotes(conn: &Connection) -> rusqlite::Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// v13: integridad referencial.
+///
+/// - `assembly_items` gana la clave foránea `assembly_id → assemblies(id)`
+///   y `sale_note_lines` la de `note_number → sale_notes(number)`, ambas con
+///   borrado en cascada (las tablas se recrean porque SQLite no puede
+///   agregar FKs a una tabla existente).
+/// - El índice único de folios de cotización, creado en v3, se había perdido
+///   al recrear `assemblies` en v5: aquí vuelve (`quote_number` NULL excepto
+///   el registro más antiguo cuando hay duplicados).
+/// - Índices secundarios para las consultas frecuentes (catálogo, folios,
+///   notas por ensamble/cotización).
+///
+/// Las referencias a `products` quedan DIFERIDAS a propósito (decisión C):
+/// un producto manual/PCH dado de baja puede dejar partidas huérfanas y la
+/// migración corre al arrancar, sin poder preguntar. El resguardo está en la
+/// aplicación: `remove_manual_component` rechaza la baja de un producto usado
+/// en cotizaciones.
+fn migrate_v13_integrity(conn: &Connection) -> rusqlite::Result<()> {
+    // 1. Huérfanos fuera ANTES de recrear (son filas muertas: ese es el bug).
+    let huerfanas_items = conn.execute(
+        "DELETE FROM assembly_items WHERE assembly_id NOT IN (SELECT id FROM assemblies)",
+        [],
+    )?;
+    let huerfanas_renglones = conn.execute(
+        "DELETE FROM sale_note_lines WHERE note_number NOT IN (SELECT number FROM sale_notes)",
+        [],
+    )?;
+    if huerfanas_items + huerfanas_renglones > 0 {
+        eprintln!(
+            "Migración v13: se borraron {} partida(s) huérfana(s) de ensambles y {} renglón/ones huérfano(s) de notas de venta.",
+            huerfanas_items, huerfanas_renglones
+        );
+    }
+
+    // 2. Folios duplicados: conserva el folio en el registro más antiguo y
+    //    quítalo (NULL) en los demás, registrando cada caso.
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, quote_number FROM assemblies
+             WHERE quote_number IS NOT NULL
+             ORDER BY quote_number ASC, created_at ASC, rowid ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let mut primero_por_folio: BTreeMap<String, String> = BTreeMap::new();
+        let mut duplicados: Vec<(String, String)> = Vec::new();
+        for row in rows {
+            let (id, folio) = row?;
+            if primero_por_folio.contains_key(&folio) {
+                duplicados.push((id, folio));
+            } else {
+                primero_por_folio.insert(folio.clone(), id);
+            }
+        }
+        drop(stmt);
+        for (id, folio) in duplicados {
+            eprintln!(
+                "Migración v13: folio duplicado {}; se conserva en el registro más antiguo y se quita de la cotización {}.",
+                folio, id
+            );
+            conn.execute(
+                "UPDATE assemblies SET quote_number = NULL WHERE id = ?1",
+                params![id],
+            )?;
+        }
+    }
+
+    // 3. Recrear las dos tablas con sus claves foráneas (patrón de v5:
+    //    crear _v13, copiar, DROP, RENAME) y crear el resto de índices,
+    //    todo en una transacción.
+    conn.execute_batch(
+        "BEGIN;
+         CREATE TABLE assembly_items_v13 (
+             assembly_id     TEXT NOT NULL REFERENCES assemblies(id) ON DELETE CASCADE,
+             slot            TEXT NOT NULL,
+             component_id    TEXT NOT NULL,
+             quantity        INTEGER NOT NULL DEFAULT 1,
+             supplier        TEXT,
+             used            INTEGER NOT NULL DEFAULT 0,
+             PRIMARY KEY (assembly_id, slot, component_id)
+         );
+         INSERT INTO assembly_items_v13 (assembly_id, slot, component_id, quantity, supplier, used)
+             SELECT assembly_id, slot, component_id, quantity, supplier, used FROM assembly_items;
+         DROP TABLE assembly_items;
+         ALTER TABLE assembly_items_v13 RENAME TO assembly_items;
+
+         CREATE TABLE sale_note_lines_v13 (
+             note_number     TEXT NOT NULL REFERENCES sale_notes(number) ON DELETE CASCADE,
+             line_no         INTEGER NOT NULL,
+             component_id    TEXT,
+             sku             TEXT NOT NULL,
+             description     TEXT NOT NULL,
+             kind            TEXT NOT NULL,
+             serial          TEXT NOT NULL DEFAULT '',
+             price_amount    TEXT NOT NULL,
+             PRIMARY KEY (note_number, line_no)
+         );
+         INSERT INTO sale_note_lines_v13 (note_number, line_no, component_id, sku,
+             description, kind, serial, price_amount)
+             SELECT note_number, line_no, component_id, sku, description, kind,
+                 serial, price_amount FROM sale_note_lines;
+         DROP TABLE sale_note_lines;
+         ALTER TABLE sale_note_lines_v13 RENAME TO sale_note_lines;
+
+         CREATE UNIQUE INDEX IF NOT EXISTS idx_assemblies_quote_number_unique
+             ON assemblies(quote_number) WHERE quote_number IS NOT NULL;
+         CREATE INDEX IF NOT EXISTS idx_products_brand ON products(brand_id);
+         CREATE INDEX IF NOT EXISTS idx_products_department ON products(department_id);
+         CREATE INDEX IF NOT EXISTS idx_products_kind ON products(kind);
+         CREATE INDEX IF NOT EXISTS idx_products_title_source ON products(title_source);
+         CREATE INDEX IF NOT EXISTS idx_product_offers_supplier ON product_offers(supplier);
+         CREATE INDEX IF NOT EXISTS idx_assembly_items_component ON assembly_items(component_id);
+         CREATE INDEX IF NOT EXISTS idx_assembly_items_assembly ON assembly_items(assembly_id);
+         CREATE INDEX IF NOT EXISTS idx_direct_quote_items_component ON direct_quote_items(component_id);
+         CREATE INDEX IF NOT EXISTS idx_sale_notes_assembly ON sale_notes(assembly_id);
+         CREATE INDEX IF NOT EXISTS idx_sale_notes_direct_quote ON sale_notes(direct_quote_id);
+         CREATE INDEX IF NOT EXISTS idx_sale_notes_created_at ON sale_notes(created_at);
+         COMMIT;",
+    )?;
+    Ok(())
+}
+
+/// Cuántas cotizaciones (ensambles + individuales) usan un producto en sus
+/// partidas. Resguardo de la decisión C: sustituye a la clave foránea
+/// diferida hacia `products` al momento de dar de baja un producto manual.
+pub fn count_quote_usages(conn: &Connection, component_id: &str) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT
+            (SELECT COUNT(DISTINCT assembly_id) FROM assembly_items WHERE component_id = ?1) +
+            (SELECT COUNT(DISTINCT quote_id) FROM direct_quote_items WHERE component_id = ?1)",
+        params![component_id],
+        |r| r.get(0),
+    )
 }
 
 /// v11: datos de la hoja de cotización. `assemblies.client_name` es el
@@ -1839,8 +1987,9 @@ pub fn insert_sale_note_with_quote(
     quote: &DirectQuote,
 ) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
-    write_sale_note(&tx, n)?;
+    // La cotización va primero: la FK de sale_notes.direct_quote_id la exige.
     write_direct_quote(&tx, quote)?;
+    write_sale_note(&tx, n)?;
     tx.commit()
 }
 
@@ -1971,6 +2120,17 @@ mod tests {
 
     fn rate(n: rust_decimal::Decimal) -> ExchangeRate {
         ExchangeRate::new(n)
+    }
+
+    /// Conexión cruda a una base detenida en v12 (sin claves foráneas de
+    /// partidas, sin índice único de folios) para probar la migración v13.
+    fn conn_v12() -> Connection {
+        let dir = std::env::temp_dir().join(format!("genpresu-db-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = Connection::open(dir.join(DB_FILE)).unwrap();
+        migrate_to(&c, Some(12)).unwrap();
+        let _ = std::thread::spawn(move || drop(dir));
+        c
     }
 
     fn product(sku: &str, price: &str, desc: &str) -> Component {
@@ -2311,5 +2471,225 @@ mod tests {
         assert_eq!(load_counters(&c, "quote").unwrap()["2026-10-16"], 3);
         set_setting(&c, "list_rate", "18.52").unwrap();
         assert_eq!(get_setting(&c, "list_rate").as_deref(), Some("18.52"));
+    }
+
+    /// Migración v13 desde una base v12: la partida huérfana desaparece, el
+    /// resto sigue íntegro (incluida la columna `used`), `foreign_key_check`
+    /// queda vacío, y las claves foráneas nuevas aplican en cascada y
+    /// rechazan renglones sin nota.
+    #[test]
+    fn migration_v13_removes_orphans_and_enforces_integrity() {
+        let c = conn_v12();
+        c.execute_batch(
+            "INSERT INTO assemblies (id, name, created_at, updated_at, quote_type)
+             VALUES ('a-1', 'Bueno', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'personalizado'),
+                    ('a-2', 'Segundo', '2026-02-01T00:00:00Z', '2026-02-01T00:00:00Z', 'personalizado');
+             INSERT INTO assembly_items (assembly_id, slot, component_id, quantity, used)
+             VALUES ('a-1', 'psu', '11111111-1111-1111-1111-111111111111', 1, 0),
+                    ('a-2', 'ram', '22222222-2222-2222-2222-222222222222', 2, 1),
+                    ('fantasma', 'cpu', '33333333-3333-3333-3333-333333333333', 1, 0);
+             INSERT INTO sale_notes (number, created_at) VALUES ('N-1', '2026-03-01T00:00:00Z');
+             INSERT INTO sale_note_lines (note_number, line_no, sku, description, kind, price_amount)
+             VALUES ('N-1', 0, 'SKU-1', 'Monitor', 'Monitor', '100'),
+                    ('FANTASMA', 0, 'SKU-2', 'Cable', 'Other', '10');",
+        )
+        .unwrap();
+
+        migrate_to(&c, None).unwrap();
+
+        let items: i64 = c
+            .query_row("SELECT COUNT(*) FROM assembly_items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(items, 2, "solo quedan las partidas de ensambles reales");
+        let lineas: i64 = c
+            .query_row("SELECT COUNT(*) FROM sale_note_lines", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(lineas, 1, "el renglón huérfano desapareció");
+        let usadas: i64 = c
+            .query_row("SELECT COUNT(*) FROM assembly_items WHERE used = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(usadas, 1, "la columna `used` sobrevivió a la recreación");
+
+        let mut stmt = c.prepare("PRAGMA foreign_key_check").unwrap();
+        let violaciones = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<String>>>()
+            .unwrap();
+        drop(stmt);
+        assert!(violaciones.is_empty(), "violaciones: {violaciones:?}");
+
+        // Con las claves foráneas activas, borrar un ensamble arrastra sus
+        // partidas y un renglón sin nota se rechaza.
+        c.execute("PRAGMA foreign_keys=ON", []).unwrap();
+        c.execute("DELETE FROM assemblies WHERE id = 'a-2'", []).unwrap();
+        let items: i64 = c
+            .query_row("SELECT COUNT(*) FROM assembly_items", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(items, 1, "la cascada borra las partidas del ensamble");
+        let err = c.execute(
+            "INSERT INTO sale_note_lines (note_number, line_no, sku, description, kind, price_amount)
+             VALUES ('NO-EXISTE', 0, 'X', 'Y', 'Z', '1')",
+            [],
+        );
+        assert!(err.is_err(), "la FK de sale_note_lines debe rechazar renglones sin nota");
+    }
+
+    /// Dos ensambles con el mismo folio en v12: tras migrar solo conserva el
+    /// folio el más antiguo y el índice único impide duplicarlo otra vez.
+    #[test]
+    fn migration_v13_keeps_only_the_oldest_duplicate_folio() {
+        let c = conn_v12();
+        c.execute_batch(
+            "INSERT INTO assemblies (id, name, created_at, updated_at, quote_type, quote_number)
+             VALUES ('viejo', 'Viejo', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'preensamble', '010126-1'),
+                    ('nuevo', 'Nuevo', '2026-05-01T00:00:00Z', '2026-05-01T00:00:00Z', 'preensamble', '010126-1');",
+        )
+        .unwrap();
+
+        migrate_to(&c, None).unwrap();
+
+        let folio_viejo: Option<String> = c
+            .query_row("SELECT quote_number FROM assemblies WHERE id = 'viejo'", [], |r| r.get(0))
+            .unwrap();
+        let folio_nuevo: Option<String> = c
+            .query_row("SELECT quote_number FROM assemblies WHERE id = 'nuevo'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            folio_viejo.as_deref(),
+            Some("010126-1"),
+            "el más antiguo conserva el folio"
+        );
+        assert_eq!(folio_nuevo, None, "el duplicado lo pierde");
+        let err = c.execute(
+            "UPDATE assemblies SET quote_number = '010126-1' WHERE id = 'nuevo'",
+            [],
+        );
+        assert!(err.is_err(), "el índice único debe impedir duplicar el folio");
+    }
+
+    /// Migrar dos veces no cambia nada ni falla; en una base nueva
+    /// `user_version` termina en 13 y todos los índices nuevos existen.
+    #[test]
+    fn migration_v13_is_idempotent_and_creates_indexes() {
+        let c = conn_v12();
+        c.execute_batch(
+            "INSERT INTO assemblies (id, name, created_at, updated_at, quote_type, quote_number)
+             VALUES ('a-1', 'Uno', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'personalizado', '010126-1');",
+        )
+        .unwrap();
+
+        migrate_to(&c, None).unwrap();
+        migrate_to(&c, None).unwrap();
+
+        let version: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 13);
+        let ensambles: i64 = c
+            .query_row("SELECT COUNT(*) FROM assemblies", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ensambles, 1, "la segunda pasada no duplica ni borra");
+
+        for nombre in [
+            "idx_assemblies_quote_number_unique",
+            "idx_products_brand",
+            "idx_products_department",
+            "idx_products_kind",
+            "idx_products_title_source",
+            "idx_product_offers_supplier",
+            "idx_assembly_items_component",
+            "idx_assembly_items_assembly",
+            "idx_direct_quote_items_component",
+            "idx_sale_notes_assembly",
+            "idx_sale_notes_direct_quote",
+            "idx_sale_notes_created_at",
+        ] {
+            let n: i64 = c
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    params![nombre],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(n, 1, "falta el índice {nombre}");
+        }
+    }
+
+    /// Atomicidad de la nota ligada (cierre de la Tarea 2): si la segunda
+    /// escritura de la transacción falla (folio duplicado de la cotización),
+    /// la función devuelve error, la nota nueva no queda escrita y la nota
+    /// anterior sigue intacta con todos sus renglones.
+    #[test]
+    fn insert_sale_note_with_quote_rolls_back_on_mid_write_failure() {
+        use crate::domain::direct_quote::DirectQuote;
+        use crate::domain::sale::{SaleNoteLine, SaleNoteRecord};
+        let c = conn();
+        let monitor = product("SKU-AT-1", "3200.00", "Monitor");
+
+        // Nota previa, intacta tras el fallo.
+        let mut dq1 = DirectQuote::new(Some("Cliente 1".into()), None);
+        dq1.quote_number = Some("FOLIO-A".into());
+        let nota1 = SaleNoteRecord {
+            number: "N-1".into(),
+            quote_number: None,
+            assembly_id: None,
+            direct_quote_id: Some(dq1.id),
+            created_at: chrono::Utc::now(),
+            lines: vec![
+                SaleNoteLine {
+                    component_id: monitor.id,
+                    sku: "SKU-AT-1".into(),
+                    description: "Monitor".into(),
+                    kind: "Monitor".into(),
+                    serial: "SN-1".into(),
+                    price: rust_decimal_macros::dec!(100),
+                    line_no: 0,
+                },
+                SaleNoteLine {
+                    component_id: monitor.id,
+                    sku: "SKU-AT-1".into(),
+                    description: "Monitor".into(),
+                    kind: "Monitor".into(),
+                    serial: "SN-2".into(),
+                    price: rust_decimal_macros::dec!(100),
+                    line_no: 1,
+                },
+            ],
+        };
+        insert_sale_note_with_quote(&c, &nota1, &dq1).unwrap();
+
+        // Segunda nota cuya cotización repite el folio FOLIO-A: la escritura
+        // de la cotización falla a mitad de la transacción.
+        let mut dq2 = DirectQuote::new(Some("Cliente 2".into()), None);
+        dq2.quote_number = Some("FOLIO-A".into());
+        let nota2 = SaleNoteRecord {
+            number: "N-2".into(),
+            quote_number: None,
+            assembly_id: None,
+            direct_quote_id: Some(dq2.id),
+            created_at: chrono::Utc::now(),
+            lines: vec![SaleNoteLine {
+                component_id: monitor.id,
+                sku: "SKU-AT-1".into(),
+                description: "Monitor".into(),
+                kind: "Monitor".into(),
+                serial: "SN-3".into(),
+                price: rust_decimal_macros::dec!(100),
+                line_no: 0,
+            }],
+        };
+        assert!(
+            insert_sale_note_with_quote(&c, &nota2, &dq2).is_err(),
+            "el folio duplicado debe hacer fallar la escritura"
+        );
+
+        // Rollback completo: ni la nota N-2 ni sus renglones quedaron.
+        let notas = load_sale_notes(&c).unwrap();
+        assert_eq!(notas.len(), 1, "solo sobrevive la nota N-1");
+        assert_eq!(notas[0].number, "N-1");
+        assert_eq!(notas[0].lines.len(), 2, "la nota anterior conserva sus renglones");
+        let cotizaciones = load_direct_quotes(&c).unwrap();
+        assert_eq!(cotizaciones.len(), 1, "solo la cotización de la primera nota");
     }
 }

@@ -1588,6 +1588,16 @@ impl AppState {
     }
 
     pub fn remove_manual_component(&mut self, id: Uuid) -> Result<bool, String> {
+        // Resguardo (decisión C): las claves foráneas de partidas hacia
+        // `products` quedaron diferidas, así que la baja se rechaza aquí
+        // si alguna cotización todavía usa el producto.
+        let usos = db::count_quote_usages(&self.db, &id.to_string())
+            .map_err(|e| e.to_string())?;
+        if usos > 0 {
+            return Err(format!(
+                "Este producto está en {usos} cotización(es); quítalo de ellas antes de eliminarlo"
+            ));
+        }
         let removed = self.catalog.remove_manual(id);
         if removed {
             db::delete_product(&self.db, &id.to_string()).map_err(|e| e.to_string())?;
@@ -2205,6 +2215,70 @@ mod tests {
             })
             .unwrap();
         assert_eq!(manual.supplier, "manual");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Resguardo de la decisión C: un producto manual usado en una
+    /// cotización no se puede dar de baja (el error viaja como String) y
+    /// sigue en el catálogo; sin usos, la baja procede.
+    #[test]
+    fn remove_manual_component_rejects_products_used_in_quotes() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let usado = state
+            .add_manual_component(NewComponentInput {
+                description: "GPU MANUAL EN USO".into(),
+                sku: None,
+                brand: None,
+                kind: crate::domain::component::ComponentKind::Gpu,
+                price_amount: "500".into(),
+                price_currency: crate::domain::money::Currency::Mxp,
+                condition: crate::domain::component::Condition::Usado,
+                specs: crate::domain::component::Specs::default(),
+                supplier: None,
+                stock: Some(1),
+            })
+            .expect("alta manual");
+        let libre = state
+            .add_manual_component(NewComponentInput {
+                description: "GPU MANUAL LIBRE".into(),
+                sku: None,
+                brand: None,
+                kind: crate::domain::component::ComponentKind::Gpu,
+                price_amount: "600".into(),
+                price_currency: crate::domain::money::Currency::Mxp,
+                condition: crate::domain::component::Condition::Nuevo,
+                specs: crate::domain::component::Specs::default(),
+                supplier: None,
+                stock: Some(1),
+            })
+            .expect("alta manual");
+
+        let asm = state.create_assembly(
+            "Con manual".into(),
+            crate::domain::assembly::QuoteType::Personalizado,
+        );
+        let asm = state
+            .set_assembly_item(asm.id, Slot::Gpu, usado.id, 1, Some("manual".into()))
+            .expect("partida con el producto manual");
+        assert_eq!(asm.total_quantity(Slot::Gpu), 1);
+
+        let err = state
+            .remove_manual_component(usado.id)
+            .expect_err("debe rechazar la baja");
+        assert!(
+            err.contains("cotización"),
+            "el mensaje debe señalar las cotizaciones: {err}"
+        );
+        assert!(
+            state.find_by_sku(&usado.sku).is_some(),
+            "el producto sigue en el catálogo"
+        );
+
+        assert!(
+            state.remove_manual_component(libre.id).expect("baja sin usos"),
+            "sin usos en cotizaciones sí se puede dar de baja"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
