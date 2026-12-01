@@ -110,7 +110,6 @@ pub fn run() {
             commands::list_spec_options,
             commands::add_spec_option,
             commands::add_brand,
-            commands::get_zai_key,
             commands::set_zai_key,
             commands::ai_normalize_titles,
             commands::get_component_by_sku,

@@ -223,7 +223,8 @@ export interface RateInfo {
   source_file: string;
   list_date: string;
   is_overridden: boolean;
-  zai_key: string;
+  /** ¿Hay clave API de Z.ai guardada? La clave nunca viaja al frontend. */
+  zai_configured: boolean;
 }
 
 export interface AssemblyItem {

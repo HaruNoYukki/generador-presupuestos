@@ -850,7 +850,7 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
         source_file: seedFile().source_file,
         list_date: seedFile().list_date,
         is_overridden: state.rateOverridden,
-        zai_key: '',
+        zai_configured: false,
       } satisfies RateInfo;
     }
     case 'create_assembly': {
@@ -1029,8 +1029,6 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       throw new Error('La normalización con IA solo está disponible en la aplicación de escritorio.');
     case 'set_zai_key':
       return null;
-    case 'get_zai_key':
-      return '';
     case 'get_component_by_sku': {
       const found = state.components.find((c) => c.sku === String(args.sku));
       return found ? asDto(found) : null;

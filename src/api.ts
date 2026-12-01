@@ -93,8 +93,6 @@ export const api = {
   addBrand: (name: string) =>
     call<void>('add_brand', { name }).then(() => clearCatalogFiltersCache()),
 
-  getZaiKey: () => call<string>('get_zai_key'),
-
   setZaiKey: (key: string) => call<void>('set_zai_key', { key }),
 
   aiNormalizeTitles: (limit: number) =>

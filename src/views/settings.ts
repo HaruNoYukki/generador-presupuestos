@@ -662,19 +662,35 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
   // Títulos con IA (Z.ai): clave API + normalización por lotes
   // ------------------------------------------------------------------
   function sectionTitulosIA(info: RateInfo): HTMLElement {
+    // La clave nunca llega al frontend: aquí solo se sabe SI hay clave
+    // guardada; se reemplaza escribiendo otra y se borra con su botón.
     const zaiKey = el('input', {
       class: 'input',
       type: 'password',
-      placeholder: 'Clave API de Z.ai',
-      value: info.zai_key ?? '',
+      placeholder: info.zai_configured ? 'Clave guardada' : 'Pega tu clave',
+      value: '',
     }) as HTMLInputElement;
     const zaiMsg = el('p', { class: 'form-error' });
-    const zaiSave = el('button', { class: 'btn btn-outline' }, 'Guardar clave');
+    const zaiSave = el('button', { class: 'btn btn-outline' }, 'Guardar');
     zaiSave.addEventListener('click', async () => {
       zaiMsg.textContent = '';
+      const valor = zaiKey.value.trim();
+      if (!valor) return; // Borrar la clave es una acción aparte, no un guardado vacío.
       try {
-        await api.setZaiKey(zaiKey.value.trim());
-        // Se repinta para que la clave guardada quede resumida.
+        await api.setZaiKey(valor);
+        zaiKey.value = '';
+        // Se repinta para que el placeholder y «Borrar clave» reflejen el estado.
+        await render();
+      } catch (e) {
+        zaiMsg.textContent = String(e);
+      }
+    });
+    const zaiClear = el('button', { class: 'btn btn-outline' }, 'Borrar clave');
+    zaiClear.addEventListener('click', async () => {
+      zaiMsg.textContent = '';
+      try {
+        await api.setZaiKey('');
+        zaiKey.value = '';
         await render();
       } catch (e) {
         zaiMsg.textContent = String(e);
@@ -702,11 +718,13 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
       el('div', { class: 'card' },
         el('h3', {}, 'Títulos con IA (Z.ai)'),
         el('p', { class: 'muted small' }, 'Normaliza los títulos del catálogo en lotes de 100.'),
-        setOnce(info.zai_key ? `Clave guardada ••••${info.zai_key.slice(-4)}` : null,
-          el('div', {},
-            el('div', { class: 'form-row' }, el('label', {}, 'Clave API', zaiKey)),
-            el('div', { class: 'form-actions' }, zaiSave),
-          )),
+        el('div', {},
+          el('div', { class: 'form-row' }, el('label', {}, 'Clave API', zaiKey)),
+          el('div', { class: 'form-actions' },
+            zaiSave,
+            ...(info.zai_configured ? [zaiClear] : []),
+          ),
+        ),
         zaiMsg,
         el('div', { class: 'form-actions' }, zaiImprove),
         help('Cada corrida procesa solo los pendientes; los ya normalizados y los editados a mano quedan excluidos. Vuelve a ejecutarlo para el siguiente lote.'),

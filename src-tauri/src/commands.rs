@@ -231,23 +231,30 @@ pub struct RateInfo {
     pub source_file: String,
     pub list_date: String,
     pub is_overridden: bool,
-    /// Clave API de Z.ai guardada (para el formateo de títulos).
-    pub zai_key: String,
+    /// ¿Hay clave API de Z.ai guardada? La clave NUNCA viaja al frontend;
+    /// se reemplaza con `set_zai_key` y se borra enviando una cadena vacía.
+    pub zai_configured: bool,
 }
 
-#[tauri::command(async)]
-pub fn get_rate(state: State<'_, SharedState>) -> CmdResult<RateInfo> {
-    let s = state.0.lock().unwrap();
-    Ok(RateInfo {
+/// Arma el `RateInfo` que ven `get_rate` y `set_rate`. Único punto por si
+/// algún día se agregan campos: aquí se decide lo que sale hacia el frontend.
+fn build_rate_info(s: &crate::store::AppState, is_overridden: bool) -> RateInfo {
+    RateInfo {
         rate: s.rate(),
         effective_rate: ExchangeRate::new(s.rate().effective()),
         list_rate: s.list_rate(),
         exchange_rule: s.catalog().exchange_rule.clone(),
         source_file: s.catalog().source_file.clone(),
         list_date: s.catalog().list_date.clone(),
-        is_overridden: s.rate_is_overridden(),
-        zai_key: s.db_query_zai(),
-    })
+        is_overridden,
+        zai_configured: !s.db_query_zai().is_empty(),
+    }
+}
+
+#[tauri::command(async)]
+pub fn get_rate(state: State<'_, SharedState>) -> CmdResult<RateInfo> {
+    let s = state.0.lock().unwrap();
+    Ok(build_rate_info(&s, s.rate_is_overridden()))
 }
 
 #[tauri::command(async)]
@@ -259,16 +266,7 @@ pub fn set_rate(state: State<'_, SharedState>, rate: String) -> CmdResult<RateIn
         return Err("El tipo de cambio debe ser mayor que cero".into());
     }
     s.set_rate(ExchangeRate::new(parsed));
-    Ok(RateInfo {
-        rate: s.rate(),
-        effective_rate: ExchangeRate::new(s.rate().effective()),
-        list_rate: s.list_rate(),
-        exchange_rule: s.catalog().exchange_rule.clone(),
-        source_file: s.catalog().source_file.clone(),
-        list_date: s.catalog().list_date.clone(),
-        is_overridden: true,
-        zai_key: s.db_query_zai(),
-    })
+    Ok(build_rate_info(&s, true))
 }
 
 #[derive(Serialize)]
@@ -565,17 +563,13 @@ pub fn catalog_filters(state: State<'_, SharedState>) -> CmdResult<CatalogFilter
     })
 }
 
-/// Guarda/lee la clave API de Z.ai (para el formateo asistido de títulos).
+/// Guarda la clave API de Z.ai (para el formateo asistido de títulos).
+/// La cadena vacía la borra. La clave nunca se devuelve al frontend:
+/// `RateInfo.zai_configured` solo informa de que existe.
 #[tauri::command(async)]
 pub fn set_zai_key(state: State<'_, SharedState>, key: String) -> CmdResult<()> {
     let s = state.0.lock().unwrap();
     crate::db::set_setting(&s.db(), "zai_api_key", &key).map_err(|e| e.to_string())
-}
-
-#[tauri::command(async)]
-pub fn get_zai_key(state: State<'_, SharedState>) -> CmdResult<String> {
-    let s = state.0.lock().unwrap();
-    Ok(s.db_query_zai())
 }
 
 /// Normaliza los títulos de los productos con Z.ai (usa la clave guardada).
@@ -1051,4 +1045,32 @@ pub fn convert_money(
         other => return Err(format!("Moneda no soportada: {other}")),
     };
     Ok(Money::new(amount, currency).to_mxp(&s.rate()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// La clave de Z.ai guardada no viaja al frontend: el JSON de RateInfo
+    /// solo informa de que existe (`zai_configured`), sin el texto ni el
+    /// nombre de campo de la clave.
+    #[test]
+    fn rate_info_never_leaks_the_zai_key() {
+        let dir = std::env::temp_dir().join(format!(
+            "genpresu-cmd-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let s = crate::store::AppState::load(None, dir.clone());
+        crate::db::set_setting(s.db(), "zai_api_key", "sk-secreto-1234").unwrap();
+
+        let info = build_rate_info(&s, s.rate_is_overridden());
+        let json = serde_json::to_string(&info).unwrap();
+        assert!(
+            json.contains("\"zai_configured\":true"),
+            "debe reportar que hay clave configurada: {json}"
+        );
+        assert!(!json.contains("zai_key"), "el campo con la clave no debe existir: {json}");
+        assert!(!json.contains("sk-secreto-1234"), "el texto de la clave no debe aparecer: {json}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
