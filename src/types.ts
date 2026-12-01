@@ -385,6 +385,8 @@ export interface QuoteSettings {
   trato: Trato;
   razon_social: string;
   rfc: string;
+  /** Quién atiende por defecto en las cotizaciones individuales. */
+  attended_by: string;
 }
 
 /** Pagos iguales de un plazo sin intereses. */

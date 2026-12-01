@@ -442,6 +442,13 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
       el('option', { value: 'tu', selected: cfg.trato === 'tu' }, 'tú'),
       el('option', { value: 'usted', selected: cfg.trato === 'usted' }, 'usted'),
     ) as HTMLSelectElement;
+    // Quién atiende por defecto en las cotizaciones individuales (flujo de
+    // ventas); vacío = la hoja lo deja en blanco hasta capturarlo.
+    const atiende = el('input', {
+      class: 'input',
+      value: cfg.attended_by,
+      placeholder: 'Nombre de quien atiende (opcional)',
+    }) as HTMLInputElement;
 
     /** Ajustes tal como están capturados en el formulario. */
     const leer = (): QuoteSettings => ({
@@ -453,6 +460,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
       trato: trato.value as Trato,
       razon_social: razon.value,
       rfc: rfc.value,
+      attended_by: atiende.value,
     });
 
     // Vista previa sobre un precio base de ejemplo. Se recalcula al teclear
@@ -503,6 +511,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
         // Lo guardado manda: plazos ordenados, RFC en mayúsculas, sin espacios.
         razon.value = guardado.razon_social;
         rfc.value = guardado.rfc;
+        atiende.value = guardado.attended_by;
         vista.replaceChildren(...filasDeVista(guardado.vista_previa));
         msg.className = 'ok-note';
         msg.textContent = 'Ajustes guardados. La hoja del paso 3 los usa desde ahora.';
@@ -548,6 +557,8 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
         el('div', { class: 'form-row' }, el('label', {}, 'Razón social', razon)),
         el('div', { class: 'form-row' }, el('label', {}, 'RFC', rfc)),
         el('div', { class: 'form-row' }, el('label', {}, 'Trato al cliente', trato)),
+        el('div', { class: 'form-row' },
+          el('label', {}, 'Atiende por defecto (cotizaciones individuales)', atiende)),
       ),
       msg,
       el('div', { class: 'form-actions' }, save),

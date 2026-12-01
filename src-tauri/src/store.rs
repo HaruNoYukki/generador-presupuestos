@@ -995,14 +995,20 @@ impl AppState {
         list
     }
 
-    /// Alta de una cotización individual. El cliente y quién atiende son
-    /// opcionales aquí (la hoja los pide antes de exportar).
+    /// Alta de una cotización individual. El cliente es opcional aquí (la
+    /// hoja lo pide antes de exportar); si no se pasa quién atiende, se
+    /// usa el «Atiende por defecto» de Ajustes → Cotización.
     pub fn create_direct_quote(
         &mut self,
         client_name: Option<String>,
         attended_by: Option<String>,
     ) -> DirectQuote {
-        let quote = DirectQuote::new(client_name, attended_by);
+        let atendente = crate::domain::direct_quote::texto_opcional(attended_by)
+            .or_else(|| {
+                let d = self.quote_settings();
+                crate::domain::direct_quote::texto_opcional(Some(d.attended_by))
+            });
+        let quote = DirectQuote::new(client_name, atendente);
         self.direct_quotes.insert(quote.id, quote.clone());
         self.persist_direct_quote(&quote);
         quote
@@ -2839,6 +2845,19 @@ mod tests {
         let otra = reloaded.create_direct_quote(None, None);
         assert!(reloaded.delete_direct_quote(otra.id).unwrap());
         assert_eq!(reloaded.direct_quotes().len(), 1);
+
+        // El «Atiende por defecto» de Ajustes cae en las altas sin atendente.
+        reloaded
+            .set_quote_settings(crate::domain::quote::QuoteSettings {
+                attended_by: " Ana Torres ".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let con_default = reloaded.create_direct_quote(Some("Otro cliente".into()), None);
+        assert_eq!(con_default.attended_by.as_deref(), Some("Ana Torres"));
+        // Un atendente explícito manda sobre el default.
+        let explicito = reloaded.create_direct_quote(None, Some("Beto".into()));
+        assert_eq!(explicito.attended_by.as_deref(), Some("Beto"));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

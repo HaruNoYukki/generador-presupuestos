@@ -45,6 +45,7 @@ pub const KEY_MESES: &str = "quote_meses";
 pub const KEY_TRATO: &str = "quote_trato";
 pub const KEY_RAZON_SOCIAL: &str = "empresa_razon_social";
 pub const KEY_RFC: &str = "empresa_rfc";
+pub const KEY_ATIENDE: &str = "empresa_atiende";
 
 /// Ajustes de la cotización (tabla `settings`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,6 +57,10 @@ pub struct QuoteSettings {
     pub trato: Trato,
     pub razon_social: String,
     pub rfc: String,
+    /// Quién atiende por defecto en las cotizaciones individuales (vacío =
+    /// sin valor; se captura en la hoja).
+    #[serde(default)]
+    pub attended_by: String,
 }
 
 impl Default for QuoteSettings {
@@ -66,6 +71,7 @@ impl Default for QuoteSettings {
             trato: Trato::Tu,
             razon_social: DEFAULT_RAZON_SOCIAL.to_string(),
             rfc: DEFAULT_RFC.to_string(),
+            attended_by: String::new(),
         }
     }
 }
@@ -125,11 +131,14 @@ impl QuoteSettings {
                 .map(|v| v.trim().to_uppercase())
                 .filter(|s| !s.is_empty())
                 .unwrap_or(d.rfc),
+            attended_by: get(KEY_ATIENDE)
+                .map(|v| v.trim().to_string())
+                .unwrap_or(d.attended_by),
         }
     }
 
     /// Pares (llave, valor) para guardar. `validate` debe haber pasado.
-    pub fn to_settings(&self) -> [(&'static str, String); 5] {
+    pub fn to_settings(&self) -> [(&'static str, String); 6] {
         [
             (KEY_TASA, self.tasa_mensual.to_string()),
             (KEY_MESES, fmt_meses(&self.meses)),
@@ -142,6 +151,7 @@ impl QuoteSettings {
             ),
             (KEY_RAZON_SOCIAL, self.razon_social.trim().to_string()),
             (KEY_RFC, self.rfc.trim().to_uppercase()),
+            (KEY_ATIENDE, self.attended_by.trim().to_string()),
         ]
     }
 
@@ -151,6 +161,7 @@ impl QuoteSettings {
             meses: self.plazos(),
             razon_social: self.razon_social.trim().to_string(),
             rfc: self.rfc.trim().to_uppercase(),
+            attended_by: self.attended_by.trim().to_string(),
             ..self.clone()
         }
     }
@@ -478,13 +489,14 @@ mod tests {
         assert_eq!(QuoteSettings::load(|_| None), QuoteSettings::default());
 
         // Guardados: se leen tal cual; plazos repetidos y fuera de orden se
-        // ordenan, y el RFC se guarda en mayúsculas.
+        // ordenan, el RFC se guarda en mayúsculas y el texto sin espacios.
         let guardados = QuoteSettings {
             tasa_mensual: dec!(1.5),
             meses: vec![18, 3, 3],
             trato: Trato::Usted,
             razon_social: "RAZON PRUEBA SA DE CV".into(),
             rfc: "pwc120228q54".into(),
+            attended_by: "  Ana Torres ".into(),
         };
         let pares: Vec<(String, String)> = guardados
             .normalized()
@@ -497,6 +509,7 @@ mod tests {
         assert_eq!(leidos, guardados.normalized());
         assert_eq!(leidos.meses, vec![3, 18]);
         assert_eq!(leidos.rfc, "PWC120228Q54");
+        assert_eq!(leidos.attended_by, "Ana Torres");
 
         // Una llave ilegible cae en el valor de fábrica de ese campo.
         let mezcla = QuoteSettings::load(|k| match k {

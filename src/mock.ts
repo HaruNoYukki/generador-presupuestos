@@ -126,6 +126,7 @@ const AJUSTES_DE_FABRICA: QuoteSettings = {
   trato: 'tu',
   razon_social: 'Distribuidora, Comercializadora y Fabricante de Hardware y Software Nykniu',
   rfc: 'DCF260701TR0',
+  attended_by: '',
 };
 
 const MESES_DISPONIBLES = [3, 6, 9, 12, 18];
@@ -144,6 +145,7 @@ function ajustesDesde(raw: unknown): QuoteSettings {
     trato: r.trato === 'usted' ? 'usted' : 'tu',
     razon_social: String(r.razon_social ?? ''),
     rfc: String(r.rfc ?? ''),
+    attended_by: String(r.attended_by ?? ''),
   };
 }
 
@@ -825,6 +827,7 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       s.meses = [...new Set(s.meses)].sort((a, b) => a - b);
       s.razon_social = s.razon_social.trim();
       s.rfc = s.rfc.trim().toUpperCase();
+      s.attended_by = s.attended_by.trim();
       mockQuoteSettings = s;
       return quoteSettingsDto(s);
     }
@@ -1104,7 +1107,10 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
     // Cotizaciones individuales (flujo de ventas)
     // -----------------------------------------------------------------
     case 'create_direct_quote': {
-      const dq = newDirectQuote(args.clientName, args.attendedBy);
+      // Sin atendente explícito cae el «Atiende por defecto» de Ajustes.
+      const atendente = textoOp(args.attendedBy)
+        ?? textoOp((mockQuoteSettings ?? AJUSTES_DE_FABRICA).attended_by);
+      const dq = newDirectQuote(args.clientName, atendente);
       state.directQuotes.set(dq.id, dq);
       return dq;
     }
