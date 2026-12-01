@@ -673,6 +673,9 @@ impl AppState {
         self.assemblies.get(&id)
     }
 
+    /// Alta sin cliente: la usan las pruebas; los comandos van por
+    /// `create_assembly_for`.
+    #[allow(dead_code)]
     pub fn create_assembly(&mut self, name: String, quote_type: QuoteType) -> Assembly {
         self.create_assembly_for(name, quote_type, None)
     }
