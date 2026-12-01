@@ -19,6 +19,7 @@ use crate::db;
 use crate::domain::assembly::{self, Assembly, ComponentLookup, QuoteType, Slot};
 use crate::domain::component::{Component, ComponentKind};
 use crate::domain::money::{Currency, ExchangeRate, Money};
+use crate::domain::quote::QuoteSettings;
 
 /// Resultado de importar un Excel de proveedor.
 #[derive(Debug, Clone, Serialize)]
@@ -275,6 +276,23 @@ impl AppState {
         self.catalog.set_exchange_rate(rate);
         db::set_setting(&self.db, "rate_override", &rate.rate.to_string())
             .expect("persistir T.C");
+    }
+
+    /// Ajustes de la cotización guardados en `settings` (con valores de
+    /// fábrica para lo que nunca se ha capturado).
+    pub fn quote_settings(&self) -> QuoteSettings {
+        QuoteSettings::load(|key| db::get_setting(&self.db, key))
+    }
+
+    /// Guarda los ajustes tras validarlos. Devuelve lo guardado, ya
+    /// normalizado (plazos ordenados, RFC en mayúsculas, sin espacios).
+    pub fn set_quote_settings(&mut self, settings: QuoteSettings) -> Result<QuoteSettings, String> {
+        let settings = settings.normalized();
+        settings.validate()?;
+        for (key, value) in settings.to_settings() {
+            db::set_setting(&self.db, key, &value).map_err(|e| e.to_string())?;
+        }
+        Ok(settings)
     }
 
     pub fn find_by_sku(&self, sku: &str) -> Option<Component> {

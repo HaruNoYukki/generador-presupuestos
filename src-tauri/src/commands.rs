@@ -7,6 +7,7 @@
 //! Con el atributo cada handler corre en un hilo del runtime y la UI
 //! sigue respondiendo; el Mutex de `SharedState` mantiene la exclusión.
 
+use rust_decimal::Decimal;
 use serde::Serialize;
 use tauri::State;
 use uuid::Uuid;
@@ -15,6 +16,7 @@ use crate::catalog::{NewComponentInput, UpdateComponentInput};
 use crate::domain::assembly::{Assembly, ComponentLookup, Slot, ValidationReport};
 use crate::domain::component::{Component, ComponentKind};
 use crate::domain::money::{Currency, ExchangeRate, Money};
+use crate::domain::quote::{MESES_DISPONIBLES, PrecioLista, QuoteSettings, precio_lista};
 use crate::store::{parse_uuid, AppState, CmdResult, OutOfStockHit, SharedState};
 
 /// Componente + precio convertido a pesos (regla: T.C redondeado hacia arriba).
@@ -763,12 +765,24 @@ pub fn assembly_profit(
 ) -> CmdResult<crate::domain::profit::ProfitReport> {
     let s = state.0.lock().unwrap();
     let assembly_id = parse_uuid(&assembly_id)?;
+    profit_report(&s, assembly_id, &percent, target.as_deref())
+}
+
+/// Reporte de ganancias de un ensamble. Lo comparten la vista de Ganancias
+/// y la hoja de cotización (allí es el precio base, antes de cargarle la
+/// comisión de los meses sin intereses).
+fn profit_report(
+    s: &AppState,
+    assembly_id: Uuid,
+    percent: &str,
+    target: Option<&str>,
+) -> CmdResult<crate::domain::profit::ProfitReport> {
     let asm = s
         .assembly(assembly_id)
         .ok_or_else(|| "Ensamble no encontrado".to_string())?;
     let rate = s.rate();
 
-    let percent = rust_decimal::Decimal::from_str_exact(&percent)
+    let percent = rust_decimal::Decimal::from_str_exact(percent)
         .map_err(|_| format!("Porcentaje inválido: {percent}"))?;
     if percent < rust_decimal::Decimal::ZERO {
         return Err("El porcentaje de ganancia no puede ser negativo".into());
@@ -776,7 +790,7 @@ pub fn assembly_profit(
 
     let mut report = crate::domain::profit::compute_profit(asm, s.catalog(), &rate, percent);
     if let Some(t) = target {
-        let t = rust_decimal::Decimal::from_str_exact(&t)
+        let t = rust_decimal::Decimal::from_str_exact(t)
             .map_err(|_| format!("Precio objetivo inválido: {t}"))?;
         if t < rust_decimal::Decimal::ZERO {
             return Err("El precio objetivo no puede ser negativo".into());
@@ -784,6 +798,74 @@ pub fn assembly_profit(
         crate::domain::profit::apply_target(&mut report, t);
     }
     Ok(report)
+}
+
+/// Ajustes de la cotización tal como los usa la interfaz: los valores
+/// guardados (o de fábrica), los plazos que se ofrecen y una vista previa
+/// sobre un precio base de ejemplo.
+#[derive(Serialize)]
+pub struct QuoteSettingsDto {
+    #[serde(flatten)]
+    pub settings: QuoteSettings,
+    pub meses_disponibles: Vec<u32>,
+    pub vista_previa: PrecioLista,
+}
+
+/// Precio base de la vista previa de Ajustes.
+const VISTA_PREVIA_BASE: Decimal = rust_decimal_macros::dec!(10000);
+
+fn quote_settings_dto(settings: &QuoteSettings) -> CmdResult<QuoteSettingsDto> {
+    Ok(QuoteSettingsDto {
+        settings: settings.clone(),
+        meses_disponibles: MESES_DISPONIBLES.to_vec(),
+        vista_previa: precio_lista(&[VISTA_PREVIA_BASE], settings)?,
+    })
+}
+
+#[tauri::command(async)]
+pub fn get_quote_settings(state: State<'_, SharedState>) -> CmdResult<QuoteSettingsDto> {
+    let s = state.0.lock().unwrap();
+    quote_settings_dto(&s.quote_settings())
+}
+
+#[tauri::command(async)]
+pub fn set_quote_settings(
+    state: State<'_, SharedState>,
+    settings: QuoteSettings,
+) -> CmdResult<QuoteSettingsDto> {
+    let mut s = state.0.lock().unwrap();
+    let guardados = s.set_quote_settings(settings)?;
+    quote_settings_dto(&guardados)
+}
+
+/// Todo lo que necesita la hoja de cotización, en una sola ida y vuelta.
+#[derive(Serialize)]
+pub struct QuoteData {
+    /// Ganancias: aquí el precio de cada renglón es el precio base (de contado).
+    pub report: crate::domain::profit::ProfitReport,
+    pub settings: QuoteSettings,
+    /// Precio de la hoja con la comisión cargada y su plan de pagos.
+    pub precio: PrecioLista,
+}
+
+#[tauri::command(async)]
+pub fn quote_data(
+    state: State<'_, SharedState>,
+    assembly_id: String,
+    percent: String,
+    target: Option<String>,
+) -> CmdResult<QuoteData> {
+    let s = state.0.lock().unwrap();
+    let assembly_id = parse_uuid(&assembly_id)?;
+    let report = profit_report(&s, assembly_id, &percent, target.as_deref())?;
+    let settings = s.quote_settings();
+    let base: Vec<Decimal> = report.lines.iter().map(|l| l.price).collect();
+    let precio = precio_lista(&base, &settings)?;
+    Ok(QuoteData {
+        report,
+        settings,
+        precio,
+    })
 }
 
 /// Convierte un monto con la regla de la casa (T.C redondeado hacia arriba).
