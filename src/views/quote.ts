@@ -89,10 +89,11 @@ function unidadesDe(sheet: HTMLElement): Unidad[] {
   for (const hijo of Array.from(sheet.children)) {
     const nodo = hijo as HTMLElement;
     if (nodo.classList.contains('q-components')) {
-      const filas = Array.from(nodo.tBodies[0]?.rows ?? []) as HTMLTableRowElement[];
+      const tabla = nodo as HTMLTableElement;
+      const filas = Array.from(tabla.tBodies[0]?.rows ?? []) as HTMLTableRowElement[];
       const primera = filas[0];
-      const tabla = caja(nodo);
-      unidades.push(primera ? { top: tabla.top, bottom: caja(primera).bottom } : tabla);
+      const cajaTabla = caja(nodo);
+      unidades.push(primera ? { top: cajaTabla.top, bottom: caja(primera).bottom } : cajaTabla);
       for (const fila of filas.slice(1)) unidades.push(caja(fila));
     } else if (nodo.classList.contains(CORTE) || unidades.length === 0) {
       unidades.push(caja(nodo));
@@ -404,7 +405,6 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
       const { jsPDF } = await import('jspdf');
       const pdf = new jsPDF({ orientation: 'p', unit: 'pt', format: 'letter' });
       const pw = pdf.internal.pageSize.getWidth();
-      const ph = pdf.internal.pageSize.getHeight();
       const margin = 36;
       const w = pw - margin * 2;
 
