@@ -265,12 +265,18 @@ impl AppState {
         }
     }
 
-    fn persist_assembly(&self, asm: &Assembly) {
-        db::upsert_assembly(&self.db, asm).expect("persistir ensamble");
+    /// Persiste el ensamble; `Err` en español para que las rutas que ya
+    /// devuelven `Result` lo muestren en la GUI.
+    fn persist_assembly(&self, asm: &Assembly) -> Result<(), String> {
+        db::upsert_assembly(&self.db, asm)
+            .map_err(|e| format!("No se pudo guardar el ensamble: {e}"))
     }
 
-    fn persist_direct_quote(&self, quote: &DirectQuote) {
-        db::upsert_direct_quote(&self.db, quote).expect("persistir cotización individual");
+    /// Persiste la cotización individual; `Err` en español para que las
+    /// rutas que ya devuelven `Result` lo muestren en la GUI.
+    fn persist_direct_quote(&self, quote: &DirectQuote) -> Result<(), String> {
+        db::upsert_direct_quote(&self.db, quote)
+            .map_err(|e| format!("No se pudo guardar la cotización individual: {e}"))
     }
 
     fn set_counter_db(&self, scope: &str, day: &str, value: u32) {
@@ -726,7 +732,7 @@ impl AppState {
         let mut asm = Assembly::new(name, quote_type);
         asm.set_client_name(client_name);
         self.assemblies.insert(asm.id, asm.clone());
-        self.persist_assembly(&asm);
+        self.persist_assembly(&asm).expect("persistir ensamble");
         asm
     }
 
@@ -752,7 +758,7 @@ impl AppState {
             None => source.name.clone(),
         });
         self.assemblies.insert(copy.id, copy.clone());
-        self.persist_assembly(&copy);
+        self.persist_assembly(&copy)?;
         Ok(copy)
     }
 
@@ -764,7 +770,7 @@ impl AppState {
         asm.in_fabrication = in_fabrication;
         asm.updated_at = chrono::Utc::now();
         let clone = asm.clone();
-        self.persist_assembly(&clone);
+        self.persist_assembly(&clone)?;
         Ok(clone)
     }
 
@@ -788,7 +794,7 @@ impl AppState {
         asm.confirmed_at = None;
         asm.updated_at = chrono::Utc::now();
         let clone = asm.clone();
-        self.persist_assembly(&clone);
+        self.persist_assembly(&clone)?;
         Ok(clone)
     }
 
@@ -938,7 +944,7 @@ impl AppState {
             .ok_or_else(|| "Ensamble no encontrado".to_string())?;
         asm.quote_number = Some(number.clone());
         let clone = asm.clone();
-        self.persist_assembly(&clone);
+        self.persist_assembly(&clone)?;
         Ok(number)
     }
 
@@ -946,7 +952,7 @@ impl AppState {
         let asm = self.assemblies.get_mut(&id)?;
         asm.name = name;
         let clone = asm.clone();
-        self.persist_assembly(&clone);
+        self.persist_assembly(&clone).expect("persistir ensamble");
         Some(clone)
     }
 
@@ -962,7 +968,7 @@ impl AppState {
             .ok_or_else(|| "Ensamble no encontrado".to_string())?;
         asm.set_client_name(client_name);
         let clone = asm.clone();
-        self.persist_assembly(&clone);
+        self.persist_assembly(&clone)?;
         Ok(clone)
     }
 
@@ -1016,7 +1022,8 @@ impl AppState {
             });
         let quote = DirectQuote::new(client_name, atendente);
         self.direct_quotes.insert(quote.id, quote.clone());
-        self.persist_direct_quote(&quote);
+        self.persist_direct_quote(&quote)
+            .expect("persistir cotización individual");
         quote
     }
 
@@ -1056,7 +1063,7 @@ impl AppState {
             quote.set_item_used(component_id, true);
         }
         let clone = quote.clone();
-        self.persist_direct_quote(&clone);
+        self.persist_direct_quote(&clone)?;
         Ok(clone)
     }
 
@@ -1075,7 +1082,7 @@ impl AppState {
             return Err("El producto no está en este carrito.".into());
         }
         let clone = quote.clone();
-        self.persist_direct_quote(&clone);
+        self.persist_direct_quote(&clone)?;
         Ok(clone)
     }
 
@@ -1091,7 +1098,7 @@ impl AppState {
             .ok_or_else(|| "Cotización individual no encontrada".to_string())?;
         quote.set_client_name(client_name);
         let clone = quote.clone();
-        self.persist_direct_quote(&clone);
+        self.persist_direct_quote(&clone)?;
         Ok(clone)
     }
 
@@ -1107,7 +1114,7 @@ impl AppState {
             .ok_or_else(|| "Cotización individual no encontrada".to_string())?;
         quote.set_attended_by(attended_by);
         let clone = quote.clone();
-        self.persist_direct_quote(&clone);
+        self.persist_direct_quote(&clone)?;
         Ok(clone)
     }
 
@@ -1121,7 +1128,7 @@ impl AppState {
             .ok_or_else(|| "Cotización individual no encontrada".to_string())?;
         quote.quote_number = Some(number.clone());
         let clone = quote.clone();
-        self.persist_direct_quote(&clone);
+        self.persist_direct_quote(&clone)?;
         Ok(number)
     }
 
@@ -1198,6 +1205,7 @@ impl AppState {
         }
         // Nota de una cotización individual: se liga a su folio y la
         // cotización recuerda la nota, que a partir de ahí no se borra.
+        let mut ligada = None;
         if let Some(id) = record.direct_quote_id {
             let quote = self
                 .direct_quotes
@@ -1206,13 +1214,20 @@ impl AppState {
             if record.quote_number.is_none() {
                 record.quote_number = quote.quote_number.clone();
             }
+            let mut copia = quote.clone();
+            copia.note_number = Some(record.number.clone());
+            ligada = Some(copia);
         }
-        db::insert_sale_note(&self.db, &record).map_err(|e| e.to_string())?;
+        // Nota + note_number de la cotización se escriben juntos en una
+        // sola transacción: sin nota huérfana ni vínculo roto.
+        match ligada {
+            Some(quote) => db::insert_sale_note_with_quote(&self.db, &record, &quote)
+                .map_err(|e| e.to_string())?,
+            None => db::insert_sale_note(&self.db, &record).map_err(|e| e.to_string())?,
+        }
         if let Some(id) = record.direct_quote_id {
             if let Some(quote) = self.direct_quotes.get_mut(&id) {
                 quote.note_number = Some(record.number.clone());
-                let clone = quote.clone();
-                self.persist_direct_quote(&clone);
             }
         }
         self.sale_notes.push(record.clone());
@@ -1250,7 +1265,7 @@ impl AppState {
             .ok_or_else(|| "Ensamble no encontrado".to_string())?;
         asm.confirmed_at = Some(chrono::Utc::now());
         let clone = asm.clone();
-        self.persist_assembly(&clone);
+        self.persist_assembly(&clone)?;
         Ok(clone)
     }
 
@@ -1297,7 +1312,7 @@ impl AppState {
             asm.set_item_used(slot, component_id, true);
         }
         let clone = asm.clone();
-        self.persist_assembly(&clone);
+        self.persist_assembly(&clone)?;
         Ok(clone)
     }
 
@@ -1317,7 +1332,7 @@ impl AppState {
             return Err("El componente no está en ese slot del ensamble.".into());
         }
         let clone = asm.clone();
-        self.persist_assembly(&clone);
+        self.persist_assembly(&clone)?;
         Ok(clone)
     }
 
@@ -1328,7 +1343,7 @@ impl AppState {
             .ok_or_else(|| "Ensamble no encontrado".to_string())?;
         asm.clear_slot(slot);
         let clone = asm.clone();
-        self.persist_assembly(&clone);
+        self.persist_assembly(&clone)?;
         Ok(clone)
     }
 
@@ -1853,6 +1868,54 @@ mod tests {
         assert_eq!(reloaded.sale_notes()[0].quote_number.as_deref(), Some("151026-1"));
         // El contador de la nota de venta también continúa
         assert_eq!(sufijo(&reloaded.next_sale_note_number()), "3");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// La nota de una cotización individual y su vínculo (`note_number`)
+    /// se escriben en una sola transacción: ambas quedan ligadas tras
+    /// recargar, y la nota conserva sus renglones.
+    #[test]
+    fn record_sale_note_links_direct_quote_atomically() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let comp = state.find_by_sku("EV-1015").expect("producto de la semilla");
+        let quote = state.create_direct_quote(Some("Cliente".into()), None);
+        state
+            .set_direct_quote_item(quote.id, comp.id, 1)
+            .expect("agregar al carrito");
+        let number = state.next_sale_note_number();
+        state
+            .record_sale_note(crate::domain::sale::SaleNoteRecord {
+                number: number.clone(),
+                quote_number: None,
+                assembly_id: None,
+                direct_quote_id: Some(quote.id),
+                created_at: chrono::Utc::now(),
+                lines: vec![crate::domain::sale::SaleNoteLine {
+                    component_id: comp.id,
+                    sku: comp.sku.clone(),
+                    description: comp.description.clone(),
+                    kind: "Prueba".into(),
+                    serial: "SN-9".into(),
+                    price: comp.price.amount,
+                    line_no: 0,
+                }],
+            })
+            .expect("la cotización individual permite vender");
+
+        let reloaded = AppState::load(Some(SEED), dir.clone());
+        let dq = reloaded
+            .direct_quote(quote.id)
+            .expect("cotización individual persistida");
+        assert_eq!(
+            dq.note_number.as_deref(),
+            Some(number.as_str()),
+            "la cotización recuerda su nota"
+        );
+        assert_eq!(reloaded.sale_notes().len(), 1);
+        assert_eq!(reloaded.sale_notes()[0].number, number);
+        assert_eq!(reloaded.sale_notes()[0].lines.len(), 1, "la nota trae sus renglones");
+        assert_eq!(reloaded.sale_notes()[0].lines[0].sku, comp.sku);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2562,7 +2625,7 @@ mod tests {
             a.created_at = chrono::Utc::now() - chrono::Duration::days(30);
             a.confirmed_at = Some(chrono::Utc::now());
             let clone = a.clone();
-            state.persist_assembly(&clone);
+            state.persist_assembly(&clone).expect("persistir ensamble");
             clone
         };
         assert_eq!(asm.status(chrono::Local::now().date_naive()), assembly::QuoteStatus::Caducada);

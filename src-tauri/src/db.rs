@@ -1524,54 +1524,58 @@ pub fn count_raw_title_candidates(conn: &Connection) -> i64 {
 // ---------------------------------------------------------------------
 
 pub fn upsert_assembly(conn: &Connection, a: &Assembly) -> rusqlite::Result<()> {
-    let mut up = conn.prepare_cached(
-        "INSERT INTO assemblies (id, name, created_at, updated_at, confirmed_at,
-            quote_type, in_fabrication, quote_number, based_on, client_name)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
-         ON CONFLICT(id) DO UPDATE SET
-            name = excluded.name,
-            created_at = excluded.created_at,
-            updated_at = excluded.updated_at,
-            confirmed_at = excluded.confirmed_at,
-            quote_type = excluded.quote_type,
-            in_fabrication = excluded.in_fabrication,
-            quote_number = excluded.quote_number,
-            based_on = excluded.based_on,
-            client_name = excluded.client_name",
-    )?;
-    up.execute(params![
-        a.id.to_string(),
-        a.name,
-        a.created_at.to_rfc3339(),
-        a.updated_at.to_rfc3339(),
-        a.confirmed_at.map(|d| d.to_rfc3339()),
-        serde_json::to_value(a.quote_type).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
-        a.in_fabrication as i64,
-        a.quote_number,
-        a.based_on,
-        a.client_name,
-    ])?;
-    let mut del = conn.prepare_cached(
-        "DELETE FROM assembly_items WHERE assembly_id = ?1",
-    )?;
-    del.execute(params![a.id.to_string()])?;
-    let mut ins = conn.prepare_cached(
-        "INSERT INTO assembly_items (assembly_id, slot, component_id, quantity, supplier, used)
-         VALUES (?1,?2,?3,?4,?5,?6)",
-    )?;
-    for (slot, items) in &a.slots {
-        for item in items {
-            ins.execute(params![
-                a.id.to_string(),
-                serde_json::to_value(slot).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
-                item.component_id.to_string(),
-                item.quantity as i64,
-                item.supplier,
-                item.used as i64,
-            ])?;
+    // Una sola transacción: un fallo a medias no deja el ensamble sin partidas.
+    let tx = conn.unchecked_transaction()?;
+    {
+        let mut up = tx.prepare_cached(
+            "INSERT INTO assemblies (id, name, created_at, updated_at, confirmed_at,
+                quote_type, in_fabrication, quote_number, based_on, client_name)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+             ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                created_at = excluded.created_at,
+                updated_at = excluded.updated_at,
+                confirmed_at = excluded.confirmed_at,
+                quote_type = excluded.quote_type,
+                in_fabrication = excluded.in_fabrication,
+                quote_number = excluded.quote_number,
+                based_on = excluded.based_on,
+                client_name = excluded.client_name",
+        )?;
+        up.execute(params![
+            a.id.to_string(),
+            a.name,
+            a.created_at.to_rfc3339(),
+            a.updated_at.to_rfc3339(),
+            a.confirmed_at.map(|d| d.to_rfc3339()),
+            serde_json::to_value(a.quote_type).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
+            a.in_fabrication as i64,
+            a.quote_number,
+            a.based_on,
+            a.client_name,
+        ])?;
+        let mut del = tx.prepare_cached(
+            "DELETE FROM assembly_items WHERE assembly_id = ?1",
+        )?;
+        del.execute(params![a.id.to_string()])?;
+        let mut ins = tx.prepare_cached(
+            "INSERT INTO assembly_items (assembly_id, slot, component_id, quantity, supplier, used)
+             VALUES (?1,?2,?3,?4,?5,?6)",
+        )?;
+        for (slot, items) in &a.slots {
+            for item in items {
+                ins.execute(params![
+                    a.id.to_string(),
+                    serde_json::to_value(slot).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
+                    item.component_id.to_string(),
+                    item.quantity as i64,
+                    item.supplier,
+                    item.used as i64,
+                ])?;
+            }
         }
     }
-    Ok(())
+    tx.commit()
 }
 
 pub fn delete_assembly(conn: &Connection, id: &str) -> rusqlite::Result<usize> {
@@ -1657,7 +1661,10 @@ pub fn load_assemblies(conn: &Connection) -> rusqlite::Result<Vec<Assembly>> {
 // Cotizaciones individuales (carrito de ventas)
 // ---------------------------------------------------------------------
 
-pub fn upsert_direct_quote(conn: &Connection, q: &DirectQuote) -> rusqlite::Result<()> {
+/// Escritura cruda de la cotización individual, sin transacción propia:
+/// la usan `upsert_direct_quote` (transacción propia) y
+/// `insert_sale_note_with_quote` (transacción compartida con la nota).
+fn write_direct_quote(conn: &Connection, q: &DirectQuote) -> rusqlite::Result<()> {
     let mut up = conn.prepare_cached(
         "INSERT INTO direct_quotes (id, quote_number, client_name, attended_by,
             note_number, created_at, updated_at)
@@ -1696,6 +1703,13 @@ pub fn upsert_direct_quote(conn: &Connection, q: &DirectQuote) -> rusqlite::Resu
         ])?;
     }
     Ok(())
+}
+
+pub fn upsert_direct_quote(conn: &Connection, q: &DirectQuote) -> rusqlite::Result<()> {
+    // Una sola transacción: un fallo a medias no deja la cotización sin partidas.
+    let tx = conn.unchecked_transaction()?;
+    write_direct_quote(&tx, q)?;
+    tx.commit()
 }
 
 pub fn delete_direct_quote(conn: &Connection, id: &str) -> rusqlite::Result<usize> {
@@ -1769,7 +1783,10 @@ pub fn load_direct_quotes(conn: &Connection) -> rusqlite::Result<Vec<DirectQuote
 // Notas de venta
 // ---------------------------------------------------------------------
 
-pub fn insert_sale_note(conn: &Connection, n: &SaleNoteRecord) -> rusqlite::Result<()> {
+/// Escritura cruda de la nota y sus renglones, sin transacción propia:
+/// la usan `insert_sale_note` (transacción propia) y
+/// `insert_sale_note_with_quote` (transacción compartida).
+fn write_sale_note(conn: &Connection, n: &SaleNoteRecord) -> rusqlite::Result<()> {
     conn.execute(
         "INSERT OR REPLACE INTO sale_notes (number, quote_number, assembly_id,
             direct_quote_id, created_at)
@@ -1804,6 +1821,27 @@ pub fn insert_sale_note(conn: &Connection, n: &SaleNoteRecord) -> rusqlite::Resu
         )?;
     }
     Ok(())
+}
+
+pub fn insert_sale_note(conn: &Connection, n: &SaleNoteRecord) -> rusqlite::Result<()> {
+    // Una sola transacción: un fallo a medias no deja la nota sin renglones.
+    let tx = conn.unchecked_transaction()?;
+    write_sale_note(&tx, n)?;
+    tx.commit()
+}
+
+/// Nota de venta y el vínculo con su cotización individual en UNA
+/// transacción: la nota y el `note_number` de la cotización se escriben
+/// juntos o no se escriben.
+pub fn insert_sale_note_with_quote(
+    conn: &Connection,
+    n: &SaleNoteRecord,
+    quote: &DirectQuote,
+) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    write_sale_note(&tx, n)?;
+    write_direct_quote(&tx, quote)?;
+    tx.commit()
 }
 
 pub fn load_sale_notes(conn: &Connection) -> rusqlite::Result<Vec<SaleNoteRecord>> {
@@ -2171,6 +2209,33 @@ mod tests {
         let viejo = loaded.iter().find(|a| a.name == "Sin datos nuevos").unwrap();
         assert_eq!(viejo.client_name, None);
         assert!(!viejo.items(Slot::Psu)[0].used);
+    }
+
+    /// El ensamble se escribe completo en UNA transacción: las 3 partidas,
+    /// en slots distintos, sobreviven a la recarga.
+    #[test]
+    fn upsert_assembly_writes_all_items_in_one_transaction() {
+        use crate::domain::assembly::{Assembly, QuoteType, Slot};
+        let c = conn();
+        let mut asm = Assembly::new("Equipo de 3", QuoteType::Personalizado);
+        let psu = product("SKU-TX-1", "54.00", "Fuente");
+        let mut ram = product("SKU-TX-2", "80.00", "Memoria");
+        ram.kind = crate::domain::component::ComponentKind::Ram;
+        ram.list_kind = ram.kind;
+        let mut cpu = product("SKU-TX-3", "200.00", "Procesador");
+        cpu.kind = crate::domain::component::ComponentKind::Cpu;
+        cpu.list_kind = cpu.kind;
+        asm.set_quantity(Slot::Psu, &psu, 1, None).unwrap();
+        asm.set_quantity(Slot::Ram, &ram, 2, None).unwrap();
+        asm.set_quantity(Slot::Cpu, &cpu, 1, None).unwrap();
+        upsert_assembly(&c, &asm).unwrap();
+
+        let loaded = load_assemblies(&c).unwrap();
+        assert_eq!(loaded.len(), 1);
+        let cargado = &loaded[0];
+        assert_eq!(cargado.total_quantity(Slot::Psu), 1);
+        assert_eq!(cargado.total_quantity(Slot::Ram), 2);
+        assert_eq!(cargado.total_quantity(Slot::Cpu), 1);
     }
 
     #[test]
