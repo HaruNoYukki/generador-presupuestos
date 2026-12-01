@@ -309,30 +309,16 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-/** Exporta la hoja a PDF: una página por bloque que quepa completo, con el
- *  pie de identidad fiscal y numeración. Requiere la hoja en el DOM (se mide).
- *  Devuelve el aviso para la vista, o null si el usuario canceló. */
-export async function exportarHojaPdf(
-  sheet: HTMLElement,
-  rfc: string,
-  archivo: string,
-): Promise<string | null> {
-  const canvas = await captureSheet(sheet);
-  const { jsPDF } = await import('jspdf');
-  const pdf = new jsPDF({ orientation: 'p', unit: 'pt', format: 'letter' });
-  const pw = pdf.internal.pageSize.getWidth();
-  const margin = 36;
-  const w = pw - margin * 2;
-
-  // Geometría: todo se mide en px de hoja; `escala` lo pasa al canvas
-  // (x2) y `pt` a puntos del PDF (540 pt de ancho para la hoja completa).
+/** Compone la hoja ya capturada en canvases de una página carta cada uno,
+ *  cortando por límites de bloque (la misma paginación del PDF, sin pie).
+ *  Requiere la hoja en el DOM (se mide). */
+function componerPaginas(sheet: HTMLElement, canvas: HTMLCanvasElement): HTMLCanvasElement[] {
   const anchoHoja = sheet.getBoundingClientRect().width;
   const escala = canvas.width / anchoHoja;
-  const pt = w / anchoHoja;
   const pagina = altoPagina(sheet);
   const inicios = iniciosDePagina(sheet, pagina - AIRE_SUPERIOR - BANDA_PIE);
   const cortes = [...inicios, sheet.getBoundingClientRect().height];
-
+  const paginas: HTMLCanvasElement[] = [];
   for (let n = 0; n < inicios.length; n++) {
     const inset = n === 0 ? 0 : AIRE_SUPERIOR;
     const desde = cortes[n];
@@ -349,6 +335,36 @@ export async function exportarHojaPdf(
       0, Math.round(desde * escala), canvas.width, Math.round(alto * escala),
       0, Math.round(inset * escala), canvas.width, Math.round(alto * escala),
     );
+    paginas.push(page);
+  }
+  return paginas;
+}
+
+/** Exporta la hoja a PDF: una página por bloque que quepa completo, con el
+ *  pie de identidad fiscal y numeración. Requiere la hoja en el DOM (se mide).
+ *  Devuelve el aviso para la vista, o null si el usuario canceló. */
+export async function exportarHojaPdf(
+  sheet: HTMLElement,
+  rfc: string,
+  archivo: string,
+): Promise<string | null> {
+  const canvas = await captureSheet(sheet);
+  const { jsPDF } = await import('jspdf');
+  const pdf = new jsPDF({ orientation: 'p', unit: 'pt', format: 'letter' });
+  const pw = pdf.internal.pageSize.getWidth();
+  const margin = 36;
+  const w = pw - margin * 2;
+
+  // Geometría para el pie: todo se mide en px de hoja; `escala` lo pasa al
+  // canvas (x2) y `pt` a puntos del PDF (540 pt de ancho por página).
+  const anchoHoja = sheet.getBoundingClientRect().width;
+  const escala = canvas.width / anchoHoja;
+  const pt = w / anchoHoja;
+  const pagina = altoPagina(sheet);
+  const paginas = componerPaginas(sheet, canvas);
+
+  for (const [n, page] of paginas.entries()) {
+    const ctx = page.getContext('2d')!;
     // Pie: línea y datos fiscales con numeración, con la misma fuente de
     // la hoja (se dibuja aquí, sin capturar otro elemento).
     ctx.fillStyle = '#000000';
@@ -359,7 +375,7 @@ export async function exportarHojaPdf(
     ctx.font = `${11 * escala}px 'Courier New', Courier, monospace`;
     ctx.textBaseline = 'alphabetic';
     ctx.fillText(
-      piePagina(rfc, n + 1, inicios.length),
+      piePagina(rfc, n + 1, paginas.length),
       Math.round(28 * escala), Math.round((pagina - 25) * escala),
     );
     if (n > 0) pdf.addPage();
@@ -368,10 +384,44 @@ export async function exportarHojaPdf(
   return guardarBlob(pdf.output('blob'), archivo);
 }
 
-/** Exporta la hoja a PNG (una imagen larga, sin pie de página). */
+function canvasABlob(canvas: HTMLCanvasElement): Promise<Blob> {
+  return new Promise((res, rej) =>
+    canvas.toBlob((b) => (b ? res(b) : rej(new Error('No se pudo generar la imagen'))), 'image/png'));
+}
+
+/** Exporta la hoja a PNG, UNA IMAGEN POR PÁGINA (sin pie de página). Una
+ *  imagen larga aplastada por Messenger se vuelve ilegible al comprimirla;
+ *  cada página carta separada sobrevive a la compresión. Si la hoja cabe en
+ *  una página se genera un solo archivo con el nombre pedido; si necesita
+ *  varias, un solo diálogo define la carpeta y el prefijo y se guardan como
+ *  «…-pagina1.png», «…-pagina2.png»… */
 export async function exportarHojaPng(sheet: HTMLElement, archivo: string): Promise<string | null> {
   const canvas = await captureSheet(sheet);
-  const blob: Blob | null = await new Promise((res) => canvas.toBlob(res, 'image/png'));
-  if (!blob) throw new Error('No se pudo generar la imagen');
-  return guardarBlob(blob, archivo);
+  const paginas = componerPaginas(sheet, canvas);
+  if (paginas.length === 1) {
+    return guardarBlob(await canvasABlob(paginas[0]), archivo);
+  }
+  const base = archivo.replace(/\.png$/i, '');
+  const isTauri = '__TAURI_INTERNALS__' in window;
+  if (isTauri) {
+    const { save } = await import('@tauri-apps/plugin-dialog');
+    const path = await save({ defaultPath: `${base}-pagina1.png` });
+    if (!path) return null;
+    // El nombre elegido define carpeta y prefijo (se ignora si traía -paginaN).
+    const prefijo = path.replace(/\.png$/i, '').replace(/-pagina\d+$/, '');
+    for (const [i, page] of paginas.entries()) {
+      await api.saveExport(
+        `${prefijo}-pagina${i + 1}.png`,
+        await blobToBase64(await canvasABlob(page)),
+      );
+    }
+    return `Guardado en ${prefijo}-pagina1.png … -pagina${paginas.length}.png`;
+  }
+  // Navegador: una descarga por página.
+  const avisos: string[] = [];
+  for (const [i, page] of paginas.entries()) {
+    const aviso = await guardarBlob(await canvasABlob(page), `${base}-pagina${i + 1}.png`);
+    if (aviso) avisos.push(aviso);
+  }
+  return avisos.join(' · ') || null;
 }
