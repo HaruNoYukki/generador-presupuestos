@@ -198,9 +198,9 @@ flowchart LR
         direction LR
         A["Ensamble"] --> B["Ganancias<br/>10/20/30% · objetivo"] --> C["Cotización<br/>DDMMAA-NC"] --> D["Nota de venta<br/>DDMMAAAA-NC · PDF/PNG"]
     end
-    subgraph individual ["🛒 Flujo individuales"]
+    subgraph individual ["🛒 Flujo ventas individuales"]
         direction LR
-        E["Carrito con<br/>cualquier producto"] --> F["Nota directa<br/>N/S opcionales"]
+        E["Carrito<br/>cotización individual"] --> C2["Cotización<br/>meses sin intereses"] --> F["Nota de venta<br/>contado o a meses"]
     end
 ```
 
@@ -238,7 +238,16 @@ flowchart LR
   página. Piezas usadas: marca por partida con garantía de 6 meses.
 - **Notas de venta**: número propio DDMMAAAA-NC, ligadas a su cotización
   con precios coincidentes; un renglón por unidad con su número de serie;
-  exportación a PDF y PNG con tipografía única monospace.
+  exportación a PDF y PNG con tipografía única monospace. El **importe se
+  elige al emitir**: de contado (el precio de Ganancias) o a meses (el
+  cargado en la hoja, con la comisión de los meses sin intereses).
+- **Flujo de ventas individuales** 🛒: Carrito → Cotización → Nota de venta.
+  El carrito vive en una **cotización individual guardada** (cliente + folio
+  DDMMAA-N del mismo contador que los ensambles, para que no se repita entre
+  flujos); su hoja es la de **productos**: sin bloques de armado, garantía
+  de 365 días y «Atiende» propio (con valor por defecto configurable en
+  Ajustes). Al emitir la nota queda ligada a la cotización, que a partir de
+  ahí no se puede borrar.
 - **Títulos con IA** (opcional): guarda tu clave API de Z.ai en Ajustes y
   normaliza los títulos del catálogo en lotes de 100. Los ya normalizados
   quedan excluidos de las corridas siguientes.
@@ -257,13 +266,15 @@ flowchart LR
 
 ```
 src-tauri/src/
-├── db.rs           SQLite (v11): maestro + ofertas + existencias 3FN/BCNF,
+├── db.rs           SQLite (v12): maestro + ofertas + existencias 3FN/BCNF,
 │                   overrides manuales y promos protegidos del import,
 │                   datos de la hoja (cliente y marca de usado por partida)
+│                   y cotizaciones individuales con su carrito
 ├── cva_feed.rs     Consultas e importación al feed XML de CVA
 ├── domain/         Dominio puro: componente, dinero, ensamble, costo,
-│                   ganancias, carrito, notas de venta y precio de la
+│                   ganancias, carrito, notas de venta, precio de la
 │                   cotización (comisión cargada y meses sin intereses)
+│                   y cotizaciones individuales
 ├── suppliers.rs    Importación de Excel por proveedor (calamine)
 ├── catalog/        Catálogo en memoria (mejor oferta por SKU)
 ├── store.rs        Estado de la app y persistencia

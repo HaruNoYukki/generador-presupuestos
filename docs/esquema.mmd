@@ -1,4 +1,4 @@
-# Esquema de la base de datos (SQLite) — versión 11
+# Esquema de la base de datos (SQLite) — versión 12
 
 ```mermaid
 erDiagram
@@ -80,7 +80,26 @@ erDiagram
         TEXT number PK "DDMMAAAA-NC"
         TEXT quote_number "Cotizacion ligada"
         TEXT assembly_id FK "NULL = venta individual"
+        TEXT direct_quote_id FK "v12: cotizacion individual de origen"
         TEXT created_at
+    }
+
+    DIRECT_QUOTES {
+        TEXT id PK "v12: cotizacion individual (carrito de ventas)"
+        TEXT quote_number UK "DDMMAA-NC, contador compartido con ensambles"
+        TEXT client_name
+        TEXT attended_by
+        TEXT note_number "Ultima nota emitida (bloquea el borrado)"
+        TEXT created_at
+        TEXT updated_at
+    }
+
+    DIRECT_QUOTE_ITEMS {
+        TEXT quote_id PK,FK "ON DELETE CASCADE"
+        TEXT component_id PK "products.id"
+        INTEGER quantity
+        INTEGER used "Marca de usado en esta partida"
+        INTEGER position "Orden de alta"
     }
 
     SALE_NOTE_LINES {
@@ -101,7 +120,7 @@ erDiagram
     }
 
     SETTINGS {
-        TEXT key PK "list_rate | rate_override | zai_api_key | list_date | source_file | quote_tasa_mensual | quote_meses | quote_trato | empresa_razon_social | empresa_rfc"
+        TEXT key PK "list_rate | rate_override | zai_api_key | list_date | source_file | quote_tasa_mensual | quote_meses | quote_trato | empresa_razon_social | empresa_rfc | empresa_atiende"
         TEXT value
     }
 
@@ -114,6 +133,9 @@ erDiagram
     ASSEMBLIES ||--o{ ASSEMBLY_ITEMS : "partidas (3FN)"
     PRODUCTS ||--o{ ASSEMBLY_ITEMS : ""
     ASSEMBLIES ||--o{ SALE_NOTES : "flujo 1: ensambles"
+    DIRECT_QUOTES ||--o{ DIRECT_QUOTE_ITEMS : "carrito (v12)"
+    PRODUCTS ||--o{ DIRECT_QUOTE_ITEMS : ""
+    DIRECT_QUOTES ||--o{ SALE_NOTES : "flujo 2: ventas individuales"
     SALE_NOTES ||--o{ SALE_NOTE_LINES : "renglones (3FN, snapshot)"
 ```
 
@@ -138,3 +160,8 @@ erDiagram
   proveedor de pagos, plazos de meses sin intereses, trato y datos fiscales)
   viven en `settings` con una llave por campo y valores de fábrica en el
   dominio, así que la base puede no tenerlos.
+- **Cotizaciones individuales (v12)**: `direct_quotes` guarda el carrito del
+  flujo de ventas con cliente, folio y su nota emitida (que bloquea el
+  borrado). El folio sale del MISMO contador que los ensambles para no
+  repetirse entre flujos; `sale_notes.direct_quote_id` liga la nota a su
+  cotización de origen, espejo de `assembly_id`.
