@@ -9,6 +9,7 @@ import type {
   CatalogOverview,
   ComponentDto,
   CostBreakdown,
+  DirectQuote,
   PrecioLista,
   ProfitLine,
   ProfitReport,
@@ -102,6 +103,8 @@ interface MockState {
   rate: string;
   rateOverridden: boolean;
   assemblies: Map<string, Assembly>;
+  /** Cotizaciones individuales (flujo de ventas). */
+  directQuotes: Map<string, DirectQuote>;
   quoteCounters: Map<string, number>;
   saleNoteCounters: Map<string, number>;
   saleNotes: unknown[];
@@ -218,7 +221,94 @@ const state: MockState = {
   rate: '19',
   rateOverridden: false,
   assemblies: new Map(),
+  directQuotes: new Map(),
 };
+
+/** Folio DDMMAA-NC del día. Es el MISMO contador para las cotizaciones de
+ *  ensamble y las individuales: no se repite entre flujos. */
+function siguienteFolioCotizacion(): string {
+  const now = new Date();
+  const key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const n = (state.quoteCounters.get(key) ?? 0) + 1;
+  state.quoteCounters.set(key, n);
+  const dd = String(now.getDate()).padStart(2, '0');
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const yy = String(now.getFullYear()).slice(-2);
+  return `${dd}${mm}${yy}-${n}`;
+}
+
+// ---------------------------------------------------------------------
+// Cotizaciones individuales (flujo de ventas)
+// ---------------------------------------------------------------------
+
+function textoOp(texto: unknown): string | null {
+  const s = String(texto ?? '').trim();
+  return s === '' ? null : s;
+}
+
+function newDirectQuote(clientName: unknown, attendedBy: unknown): DirectQuote {
+  const now = new Date().toISOString();
+  return {
+    id: crypto.randomUUID(),
+    quote_number: null,
+    client_name: textoOp(clientName),
+    attended_by: textoOp(attendedBy),
+    created_at: now,
+    updated_at: now,
+    items: [],
+    note_number: null,
+  };
+}
+
+function directQuoteSummary(q: DirectQuote) {
+  return {
+    id: q.id,
+    quote_number: q.quote_number,
+    client_name: q.client_name,
+    item_count: q.items.length,
+    total_quantity: q.items.reduce((n, i) => n + i.quantity, 0),
+    note_number: q.note_number,
+    updated_at: q.updated_at,
+  };
+}
+
+/** Ganancia del carrito con objetivo (misma regla que los ensambles: el
+ *  ajuste reparte sobre el subtotal y el IVA se recalcula). */
+function cartReportMock(
+  items: CartItem[],
+  percent: number,
+  target: string | null | undefined,
+): ProfitReport {
+  const report = computeCartProfit(items, percent);
+  const t = target != null && target !== '' ? parseFloat(target) : null;
+  if (t != null && !isNaN(t) && report.lines.length > 0) {
+    const current = report.totals.price;
+    const difference = r2(t - parseFloat(current));
+    const deltaSubtotal = r2(difference / 1.16);
+    const per = r2(deltaSubtotal / report.lines.length);
+    report.lines.forEach((l, i) => {
+      const adj = i === report.lines.length - 1
+        ? r2(deltaSubtotal - per * (report.lines.length - 1))
+        : per;
+      l.adjustment = adj.toFixed(2);
+      l.final_profit = r2(parseFloat(l.base_profit) + adj).toFixed(2);
+      l.iva = r2((parseFloat(l.cost) + parseFloat(l.final_profit)) * 0.16).toFixed(2);
+      l.price = r2(parseFloat(l.cost) + parseFloat(l.final_profit) + parseFloat(l.iva)).toFixed(2);
+    });
+    const totalNow = r2(report.lines.reduce((n, l) => n + parseFloat(l.price), 0));
+    const residual = r2(t - totalNow);
+    if (residual !== 0) {
+      const last = report.lines[report.lines.length - 1];
+      last.iva = r2(parseFloat(last.iva) + residual).toFixed(2);
+      last.price = r2(parseFloat(last.cost) + parseFloat(last.final_profit) + parseFloat(last.iva)).toFixed(2);
+    }
+    report.target = t.toFixed(2);
+    report.difference = difference.toFixed(2);
+    report.adjustment_per_line = per.toFixed(2);
+    recomputeTotals(report);
+  }
+  return report;
+}
 
 function asDto(c: SeedComponent): ComponentDto {
   const stock = {
@@ -800,14 +890,7 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
     case 'assign_quote_number': {
       const asm = state.assemblies.get(String(args.id));
       if (!asm) throw new Error('Ensamble no encontrado');
-      const now = new Date();
-      const key = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-      const n = (state.quoteCounters.get(key) ?? 0) + 1;
-      state.quoteCounters.set(key, n);
-      const dd = String(now.getDate()).padStart(2, '0');
-      const mm = String(now.getMonth() + 1).padStart(2, '0');
-      const yy = String(now.getFullYear()).slice(-2);
-      asm.quote_number = `${dd}${mm}${yy}-${n}`;
+      asm.quote_number = siguienteFolioCotizacion();
       return asm.quote_number;
     }
     case 'list_assemblies':
@@ -984,54 +1067,126 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
         }
         asm.confirmed_at = new Date().toISOString();
       }
+      // Nota de una cotización individual: hereda su folio y la cotización
+      // recuerda la nota (que a partir de ahí no deja borrarla).
+      const dqId = args.directQuoteId ?? args.direct_quote_id ?? null;
+      let quoteNumber = (args.quote_number as string | null) ?? null;
+      if (dqId) {
+        const dq = state.directQuotes.get(String(dqId));
+        if (!dq) throw new Error('Cotización individual no encontrada');
+        if (!quoteNumber) quoteNumber = dq.quote_number;
+      }
       const record = {
         number: String(args.number),
-        quote_number: (args.quote_number as string | null) ?? null,
+        quote_number: quoteNumber,
         assembly_id: asmId ? String(asmId) : null,
+        direct_quote_id: dqId ? String(dqId) : null,
         created_at: new Date().toISOString(),
         lines: (args.lines ?? []) as unknown[],
       };
       state.saleNotes.push(record);
+      if (dqId) {
+        const dq = state.directQuotes.get(String(dqId))!;
+        dq.note_number = record.number;
+        dq.updated_at = new Date().toISOString();
+      }
       return record;
     }
     case 'cart_profit': {
       const items = (args.items ?? []) as CartItem[];
       const percent = parseFloat(String(args.percent));
       if (isNaN(percent) || percent < 0) throw new Error('Porcentaje inválido');
-      const report = computeCartProfit(items, percent);
-      const target = args.target as string | null;
-      if (target != null && target !== '' && report.lines.length > 0) {
-        // mismas reglas que assembly: reparto sobre el subtotal y IVA recalculado
-        const t = parseFloat(target);
-        const current = report.totals.price;
-        const difference = r2(t - parseFloat(current));
-        const deltaSubtotal = r2(difference / 1.16);
-        const per = r2(deltaSubtotal / report.lines.length);
-        report.lines.forEach((l, i) => {
-          const adj = i === report.lines.length - 1
-            ? r2(deltaSubtotal - per * (report.lines.length - 1))
-            : per;
-          l.adjustment = adj.toFixed(2);
-          l.final_profit = r2(parseFloat(l.base_profit) + adj).toFixed(2);
-          l.iva = r2((parseFloat(l.cost) + parseFloat(l.final_profit)) * 0.16).toFixed(2);
-          l.price = r2(parseFloat(l.cost) + parseFloat(l.final_profit) + parseFloat(l.iva)).toFixed(2);
-        });
-        const totalNow = r2(report.lines.reduce((n, l) => n + parseFloat(l.price), 0));
-        const residual = r2(t - totalNow);
-        if (residual !== 0) {
-          const last = report.lines[report.lines.length - 1];
-          last.iva = r2(parseFloat(last.iva) + residual).toFixed(2);
-          last.price = r2(parseFloat(last.cost) + parseFloat(last.final_profit) + parseFloat(last.iva)).toFixed(2);
-        }
-        report.target = t.toFixed(2);
-        report.difference = difference.toFixed(2);
-        report.adjustment_per_line = per.toFixed(2);
-        recomputeTotals(report);
-      }
-      return report;
+      return cartReportMock(items, percent, args.target as string | null);
     }
     case 'list_sale_notes':
       return state.saleNotes;
+    // -----------------------------------------------------------------
+    // Cotizaciones individuales (flujo de ventas)
+    // -----------------------------------------------------------------
+    case 'create_direct_quote': {
+      const dq = newDirectQuote(args.clientName, args.attendedBy);
+      state.directQuotes.set(dq.id, dq);
+      return dq;
+    }
+    case 'list_direct_quotes':
+      return [...state.directQuotes.values()]
+        .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+        .map(directQuoteSummary);
+    case 'get_direct_quote':
+      return state.directQuotes.get(String(args.id)) ?? null;
+    case 'set_direct_quote_item': {
+      const dq = state.directQuotes.get(String(args.directQuoteId));
+      if (!dq) throw new Error('Cotización individual no encontrada');
+      const compId = String(args.componentId);
+      const c = state.components.find((x) => x.id === compId);
+      if (!c) throw new Error('Componente no encontrado en el catálogo');
+      const quantity = Number(args.quantity);
+      const existing = dq.items.find((i) => i.component_id === compId);
+      // No se pide más de lo vendible; reducir o quitar siempre se permite.
+      if (quantity > (existing?.quantity ?? 0) && quantity > sellableOf(c)) {
+        throw new Error(
+          `Sin inventario suficiente: ${c.sku} (pedido ${quantity}, disponible ${sellableOf(c)}).`,
+        );
+      }
+      // La partida se reconstruye conservando la marca de usado; una nueva
+      // partida de un producto USADO nace marcada.
+      const used = existing?.used ?? (quantity > 0 && c.condition === 'usado');
+      dq.items = dq.items.filter((i) => i.component_id !== compId);
+      if (quantity > 0) dq.items.push({ component_id: compId, quantity, used });
+      dq.updated_at = new Date().toISOString();
+      state.directQuotes.set(dq.id, dq);
+      return dq;
+    }
+    case 'set_direct_quote_item_used': {
+      const dq = state.directQuotes.get(String(args.directQuoteId));
+      if (!dq) throw new Error('Cotización individual no encontrada');
+      const item = dq.items.find((i) => i.component_id === String(args.componentId));
+      if (!item) throw new Error('El producto no está en este carrito.');
+      item.used = !!args.used;
+      dq.updated_at = new Date().toISOString();
+      return dq;
+    }
+    case 'set_direct_quote_client': {
+      const dq = state.directQuotes.get(String(args.id));
+      if (!dq) throw new Error('Cotización individual no encontrada');
+      dq.client_name = textoOp(args.clientName);
+      dq.updated_at = new Date().toISOString();
+      return dq;
+    }
+    case 'set_direct_quote_attended_by': {
+      const dq = state.directQuotes.get(String(args.id));
+      if (!dq) throw new Error('Cotización individual no encontrada');
+      dq.attended_by = textoOp(args.attendedBy);
+      dq.updated_at = new Date().toISOString();
+      return dq;
+    }
+    case 'assign_direct_quote_number': {
+      const dq = state.directQuotes.get(String(args.id));
+      if (!dq) throw new Error('Cotización individual no encontrada');
+      dq.quote_number = siguienteFolioCotizacion();
+      dq.updated_at = new Date().toISOString();
+      state.directQuotes.set(dq.id, dq);
+      return dq.quote_number;
+    }
+    case 'delete_direct_quote': {
+      const dq = state.directQuotes.get(String(args.id));
+      if (!dq) throw new Error('Cotización individual no encontrada');
+      if (dq.note_number) {
+        throw new Error('Esta cotización ya tiene nota de venta emitida y no se puede borrar.');
+      }
+      return state.directQuotes.delete(String(args.id));
+    }
+    case 'direct_quote_data': {
+      const dq = state.directQuotes.get(String(args.directQuoteId));
+      if (!dq) throw new Error('Cotización individual no encontrada');
+      const percent = parseFloat(String(args.percent));
+      if (isNaN(percent) || percent < 0) throw new Error('Porcentaje inválido');
+      const items = dq.items.map((i) => ({ component_id: i.component_id, quantity: i.quantity }));
+      const report = cartReportMock(items, percent, args.target as string | null);
+      const ajustes = mockQuoteSettings ?? AJUSTES_DE_FABRICA;
+      const base = report.lines.map((l) => Math.round(parseFloat(l.price) * 100));
+      return { report, settings: ajustes, precio: precioLista(base, ajustes) };
+    }
     case 'save_export':
       // En navegador la descarga la maneja el <a download>; no hay disco.
       return String(args.path);

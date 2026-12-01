@@ -11,6 +11,8 @@ import type {
   CostBreakdown,
   CvaFeedConfig,
   CvaImportSummary,
+  DirectQuote,
+  DirectQuoteSummary,
   PrecioLista,
   ProfitReport,
   QuoteData,
@@ -261,6 +263,7 @@ export const api = {
     number: string;
     quote_number: string | null;
     assembly_id: string | null;
+    direct_quote_id?: string | null;
     lines: {
       component_id: string;
       sku: string;
@@ -272,6 +275,52 @@ export const api = {
   }) => call<unknown>('record_sale_note', { ...note }),
 
   listSaleNotes: () => call<unknown[]>('list_sale_notes'),
+
+  // -----------------------------------------------------------------
+  // Cotizaciones individuales (flujo de ventas: Carrito → Cotización → Nota)
+  // -----------------------------------------------------------------
+
+  /** Alta de una cotización individual. El cliente se pide desde el alta;
+   *  quién atiende queda editable en la hoja. */
+  createDirectQuote: (clientName: string, attendedBy?: string | null) =>
+    call<DirectQuote>('create_direct_quote', {
+      clientName: clientName.trim() || null,
+      attendedBy: attendedBy?.trim() || null,
+    }),
+
+  listDirectQuotes: () => call<DirectQuoteSummary[]>('list_direct_quotes'),
+
+  getDirectQuote: (id: string) => call<DirectQuote>('get_direct_quote', { id }),
+
+  /** Fija la cantidad de un producto en el carrito (0 lo quita). */
+  setDirectQuoteItem: (directQuoteId: string, componentId: string, quantity: number) =>
+    call<DirectQuote>('set_direct_quote_item', { directQuoteId, componentId, quantity }),
+
+  /** Marca (o desmarca) una partida del carrito como usada / reacondicionada. */
+  setDirectQuoteItemUsed: (directQuoteId: string, componentId: string, used: boolean) =>
+    call<DirectQuote>('set_direct_quote_item_used', { directQuoteId, componentId, used }),
+
+  /** Cliente al que va dirigida la hoja; vacío lo quita. */
+  setDirectQuoteClient: (id: string, clientName: string) =>
+    call<DirectQuote>('set_direct_quote_client', { id, clientName: clientName.trim() || null }),
+
+  /** Quién atiende la cotización; vacío lo quita. */
+  setDirectQuoteAttendedBy: (id: string, attendedBy: string) =>
+    call<DirectQuote>('set_direct_quote_attended_by', { id, attendedBy: attendedBy.trim() || null }),
+
+  /** Folio DDMMYY-N con el contador compartido de cotizaciones. */
+  assignDirectQuoteNumber: (id: string) => call<string>('assign_direct_quote_number', { id }),
+
+  /** Borra la cotización y su carrito (no si ya tiene nota de venta). */
+  deleteDirectQuote: (id: string) => call<boolean>('delete_direct_quote', { id }),
+
+  /** Ganancias + ajustes + precio cargado de la hoja, en una llamada. */
+  directQuoteData: (directQuoteId: string, percent: string, target?: string | null) =>
+    call<QuoteData>('direct_quote_data', {
+      directQuoteId,
+      percent,
+      target: target ?? null,
+    }),
 
   saveExport: (path: string, bytesBase64: string) =>
     call<string>('save_export', { path, bytesBase64 }),

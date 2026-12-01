@@ -1,22 +1,28 @@
 // Punto de entrada de la interfaz gráfica.
 import { api, clearCatalogFiltersCache } from './api';
-import { Assembly } from './types';
+import { Assembly, DirectQuote } from './types';
 import { createAssemblyView } from './views/assembly';
 import { createCatalogView } from './views/catalog';
+import { createDirectCartView } from './views/direct_cart';
+import { createDirectNoteView } from './views/direct_note';
+import { createDirectQuoteView } from './views/direct_quote_view';
 import { createProfitView } from './views/profit';
 import { createQuoteView } from './views/quote';
 import { createSaleView } from './views/sale';
-import { createSaleDirectView } from './views/sale_direct';
 import { createSettingsView } from './views/settings';
 import { el } from './ui';
 import { ChevronLeft, ChevronRight, icon } from './icons';
 import markUrl from './assets/nykniu-mark.png';
-import type { CartItem, CatalogOverview, ComponentDto } from './types';
+import type { CatalogOverview, ComponentDto } from './types';
 
-type Tab = 'ensamble' | 'ganancias' | 'cotizacion' | 'venta' | 'directa' | 'catalogo' | 'ajustes';
+type Tab =
+  | 'ensamble' | 'ganancias' | 'cotizacion' | 'venta'
+  | 'carrito' | 'cotDirecta' | 'notaDirecta'
+  | 'catalogo' | 'ajustes';
 type TabDef = { id: Tab; label: string };
 
-// Flujo de cotización: pasos en orden, recorridos con la barra de pasos.
+// Flujo de cotización de ensambles: pasos en orden, recorridos con la barra
+// de pasos.
 const FLOW: TabDef[] = [
   { id: 'ensamble', label: 'Ensamble' },
   { id: 'ganancias', label: 'Ganancias' },
@@ -24,11 +30,18 @@ const FLOW: TabDef[] = [
   { id: 'venta', label: 'Nota de venta' },
 ];
 
-// Secciones de la barra lateral. Los dos flujos de venta van separados:
-// ensambles (cotización → nota de venta) y venta individual (carrito → nota).
-const SECTIONS: { title: string; tabs: TabDef[]; flow?: boolean }[] = [
-  { title: 'Flujo de cotización', tabs: FLOW, flow: true },
-  { title: 'Ventas', tabs: [{ id: 'directa', label: 'Venta individual' }] },
+// Flujo de ventas: carrito individual → cotización → nota de venta.
+const VENTAS: TabDef[] = [
+  { id: 'carrito', label: 'Carrito' },
+  { id: 'cotDirecta', label: 'Cotización' },
+  { id: 'notaDirecta', label: 'Nota de venta' },
+];
+
+// Secciones de la barra lateral. Los dos flujos (ensambles y venta
+// individual) llevan barra de pasos.
+const SECTIONS: { title: string; tabs: TabDef[]; flow?: TabDef[] }[] = [
+  { title: 'Flujo de cotización', tabs: FLOW, flow: FLOW },
+  { title: 'Ventas', tabs: VENTAS, flow: VENTAS },
   {
     title: 'Administración',
     tabs: [
@@ -42,16 +55,17 @@ const state = {
   overview: null as CatalogOverview | null,
   components: [] as ComponentDto[],
   selectedAssembly: null as Assembly | null,
-  // Parámetros compartidos entre Ganancias y Cotización.
+  /** Cotización individual seleccionada (flujo de ventas). */
+  selectedDirectQuote: null as DirectQuote | null,
+  // Parámetros de ganancia compartidos: Ganancias (ensambles), Carrito y
+  // las dos hojas de cotización.
   quoteParams: { percent: '20', target: '' },
-  // Carrito de la venta individual (sobrevive cambios de sección).
-  cart: [] as CartItem[],
   tab: 'ensamble' as Tab,
 };
 
 const root = document.getElementById('app')!;
-// Cotización en curso dentro de la barra de pasos; se repinta en su lugar
-// cuando cambia la selección en Ensamble, sin recrear la vista.
+// Contexto de la barra de pasos; se repinta en su lugar cuando cambia la
+// selección del flujo activo, sin recrear la vista.
 let stepContext: HTMLElement | null = null;
 
 function renderShell() {
@@ -61,8 +75,8 @@ function renderShell() {
   );
 }
 
-/** Barra lateral: lockup de marca, secciones (flujo de cotización numerado,
- * ventas y administración) y, al pie, el tipo de cambio vigente. */
+/** Barra lateral: lockup de marca, secciones (los dos flujos numerados y
+ * administración) y, al pie, el tipo de cambio vigente. */
 function renderSidebar(): HTMLElement {
   const overview = state.overview;
   return el('aside', { class: 'sidebar' },
@@ -99,17 +113,17 @@ function renderSidebar(): HTMLElement {
   );
 }
 
-/** Barra de pasos del flujo: ‹ paso anterior · Paso N de 4 · siguiente ›.
- * Solo en los pasos del flujo; cada vista conserva su propio aviso cuando
- * falta confirmar la cotización. */
+/** Barra de pasos del flujo activo: ‹ paso anterior · Paso N de M · siguiente ›.
+ * Solo en los pasos de un flujo; cada vista conserva su propio aviso. */
 function renderStepBar(): HTMLElement | null {
-  const i = FLOW.findIndex((s) => s.id === state.tab);
-  if (i < 0) {
+  const flow = SECTIONS.find((s) => s.flow?.some((t) => t.id === state.tab))?.flow;
+  if (!flow) {
     stepContext = null;
     return null;
   }
-  const prev = FLOW[i - 1];
-  const next = FLOW[i + 1];
+  const i = flow.findIndex((s) => s.id === state.tab);
+  const prev = flow[i - 1];
+  const next = flow[i + 1];
   stepContext = el('span', { class: 'step-ctx' });
   paintStepContext();
   return el('div', { class: 'step-bar' },
@@ -121,8 +135,8 @@ function renderStepBar(): HTMLElement | null {
       },
     }, icon(ChevronLeft), prev ? prev.label : 'Anterior'),
     el('div', { class: 'step-info' },
-      el('span', { class: 'step-count' }, `Paso ${i + 1} de ${FLOW.length}`),
-      el('strong', {}, FLOW[i].label),
+      el('span', { class: 'step-count' }, `Paso ${i + 1} de ${flow.length}`),
+      el('strong', {}, flow[i].label),
       stepContext,
     ),
     el('button', {
@@ -137,6 +151,14 @@ function renderStepBar(): HTMLElement | null {
 
 function paintStepContext() {
   if (!stepContext) return;
+  if (state.tab === 'carrito' || state.tab === 'cotDirecta' || state.tab === 'notaDirecta') {
+    const q = state.selectedDirectQuote;
+    stepContext.textContent = q
+      ? `${q.quote_number ? `#${q.quote_number} · ` : ''}${q.client_name ?? 'sin cliente'}` +
+        (q.note_number ? ` · nota #${q.note_number}` : '')
+      : 'Sin cotización seleccionada';
+    return;
+  }
   const asm = state.selectedAssembly;
   stepContext.textContent = asm
     ? `${asm.quote_number ? `#${asm.quote_number} · ` : ''}${asm.name}` +
@@ -191,17 +213,52 @@ function renderContent(): HTMLElement {
         getParams: () => state.quoteParams,
       }),
     );
-  } else if (state.tab === 'directa') {
+  } else if (state.tab === 'carrito') {
     content.append(
-      createSaleDirectView({
-        components: () => state.components,
-        cart: () => state.cart,
-        setCart: (items) => {
-          state.cart = items;
-        },
+      createDirectCartView({
+        components: state.components,
         getParams: () => state.quoteParams,
         setParams: (p) => {
           state.quoteParams = p;
+        },
+        initialId: state.selectedDirectQuote?.id,
+        onSelected: (quote) => {
+          state.selectedDirectQuote = quote;
+          paintStepContext();
+        },
+        onChanged: async () => {
+          const id = state.selectedDirectQuote?.id;
+          if (!id) return;
+          state.selectedDirectQuote = await api.getDirectQuote(id);
+          paintStepContext();
+        },
+      }),
+    );
+  } else if (state.tab === 'cotDirecta') {
+    content.append(
+      createDirectQuoteView({
+        getSelected: () => state.selectedDirectQuote,
+        components: () => state.components,
+        getParams: () => state.quoteParams,
+        onChanged: async () => {
+          const id = state.selectedDirectQuote?.id;
+          if (!id) return;
+          state.selectedDirectQuote = await api.getDirectQuote(id);
+          paintStepContext();
+        },
+      }),
+    );
+  } else if (state.tab === 'notaDirecta') {
+    content.append(
+      createDirectNoteView({
+        getSelected: () => state.selectedDirectQuote,
+        components: () => state.components,
+        getParams: () => state.quoteParams,
+        onChanged: async () => {
+          const id = state.selectedDirectQuote?.id;
+          if (!id) return;
+          state.selectedDirectQuote = await api.getDirectQuote(id);
+          paintStepContext();
         },
       }),
     );

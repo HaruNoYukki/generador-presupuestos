@@ -54,6 +54,26 @@ export const ROTULOS = {
   soDesc: 'Windows 11 Pro (licencia original, instalado y activado)',
 } as const;
 
+/** Etiquetas de tipo para la venta de productos (la columna «Tipo» y la
+ *  nota de venta). «Otro» se muestra como «Producto». */
+export const TIPOS_PRODUCTO: Record<string, string> = {
+  cpu: 'Procesador',
+  motherboard: 'Motherboard',
+  ram: 'RAM',
+  storage: 'Almacenamiento',
+  psu: 'PSU',
+  case: 'Gabinete',
+  cooling: 'Enfriamiento',
+  gpu: 'GPU',
+  monitor: 'Monitor',
+  keyboard: 'Teclado',
+  mouse: 'Mouse',
+  keyboard_mouse_kit: 'Kit teclado + mouse',
+  expansion_card: 'Tarjeta de expansión',
+  software: 'Software',
+  other: 'Producto',
+};
+
 export interface QuoteTexts {
   factura: string;
   notaIva: (descuento: string) => string;

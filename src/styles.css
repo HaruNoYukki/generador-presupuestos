@@ -1092,7 +1092,7 @@ details.card-fold[open] > summary { margin-bottom: 10px; }
 
 /* Hojas cortas (p. ej. solo un monitor): menos aire entre bloques para que
    quepan en una sola página. Lo decide la vista midiendo la hoja ya armada. */
-.quote-sheet.q-compact .q-header { margin-bottom: 16px; }
+.quote-sheet.q-compact .q-header { margin-bottom: 14px; }
 .quote-sheet.q-compact .q-topline { margin-bottom: 10px; }
 .quote-sheet.q-compact .q-brand { margin-bottom: 8px; }
 .quote-sheet.q-compact .q-title { margin-bottom: 10px; }
@@ -1101,8 +1101,10 @@ details.card-fold[open] > summary { margin-bottom: 10px; }
 .quote-sheet.q-compact .q-table th, .quote-sheet.q-compact .q-table td { padding: 4px 8px; }
 .quote-sheet.q-compact .q-block { margin-top: 14px; }
 .quote-sheet.q-compact .q-block-title { margin-bottom: 6px; }
-.quote-sheet.q-compact .q-block p { margin-bottom: 6px; }
-.quote-sheet.q-compact .q-signoff { margin-top: 16px; }
+.quote-sheet.q-compact .q-block p { margin-bottom: 5px; }
+.quote-sheet.q-compact .q-list li { margin-bottom: 1px; }
+.quote-sheet.q-compact .q-pay-note { margin-top: 2px; }
+.quote-sheet.q-compact .q-signoff { margin-top: 12px; }
 .quote-sheet.q-compact .q-signoff p { margin-bottom: 6px; }
 
 /* ---------- Nota de venta ---------- */

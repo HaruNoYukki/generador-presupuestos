@@ -238,6 +238,44 @@ export interface AssemblyItem {
 export type QuoteType = 'preensamble' | 'personalizado';
 export type QuoteStatus = 'vigente' | 'en_fabricacion' | 'caducada';
 
+/** Partida del carrito de una cotización individual. */
+export interface DirectQuoteItem {
+  component_id: string;
+  quantity: number;
+  /** Pieza usada o reacondicionada: la hoja imprime su marca. */
+  used?: boolean;
+}
+
+/** Cotización individual (flujo de ventas): un carrito de cualquier
+ *  producto con cliente y folio propios. No caduca. */
+export interface DirectQuote {
+  id: string;
+  /** Folio DDMMYY-N del contador compartido de cotizaciones. */
+  quote_number: string | null;
+  client_name: string | null;
+  /** Quién atiende (los ensambles usan su nombre; aquí no lo hay). */
+  attended_by: string | null;
+  created_at: string;
+  updated_at: string;
+  /** Partidas en el orden en que se agregaron. */
+  items: DirectQuoteItem[];
+  /** Última nota de venta emitida a partir de esta cotización. */
+  note_number: string | null;
+}
+
+/** Resumen para el selector de la vista de Carrito. */
+export interface DirectQuoteSummary {
+  id: string;
+  quote_number: string | null;
+  client_name: string | null;
+  /** Productos distintos en el carrito. */
+  item_count: number;
+  /** Unidades en total. */
+  total_quantity: number;
+  note_number: string | null;
+  updated_at: string;
+}
+
 export interface Assembly {
   id: string;
   name: string;
@@ -407,8 +445,10 @@ export interface SaleNoteLine {
 export interface SaleNoteRecord {
   number: string;
   quote_number: string | null;
-  /** NULL en ventas individuales. */
+  /** NULL en ventas individuales de ensambles y en notas de ensamble. */
   assembly_id: string | null;
+  /** Cotización individual de origen (flujo de ventas). */
+  direct_quote_id: string | null;
   created_at: string;
   lines: SaleNoteLine[];
 }

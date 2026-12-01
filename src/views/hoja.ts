@@ -49,8 +49,10 @@ const CORTE = 'q-cut';
 const AIRE_SUPERIOR = 24;
 /** Banda inferior reservada al pie (línea + texto). */
 const BANDA_PIE = 46;
-/** Lo que ahorra el modo compacto (ver `.q-compact` en styles.css). */
-const GANANCIA_COMPACTO = 124;
+/** Lo que ahorra el modo compacto (ver `.q-compact` en styles.css). Una hoja
+ *  corta de productos (p. ej. dos renglones) queda a ~140 px del corte: con
+ *  este margen entra en una sola página en vez de mandar la firma sola. */
+const GANANCIA_COMPACTO = 145;
 /** El PDF lleva la hoja en JPEG: jsPDF incrusta los JPEG tal cual
  *  (DCTDecode), mientras que un PNG lo descomprime y lo vuelve a guardar
  *  como píxeles crudos — PDFs de ~11 MB. Calidad 0.97 a escala 2: texto
