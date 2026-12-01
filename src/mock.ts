@@ -9,9 +9,12 @@ import type {
   CatalogOverview,
   ComponentDto,
   CostBreakdown,
+  PrecioLista,
   ProfitLine,
   ProfitReport,
   ProfitTotals,
+  QuoteSettings,
+  QuoteSettingsDto,
   RateInfo,
   ValidationIssue,
   ValidationReport,
@@ -110,6 +113,101 @@ let mockFeedConfig: { cliente: string; configured: boolean } = {
   cliente: '',
   configured: false,
 };
+
+// Ajustes de la cotización (mock en memoria; sin guardar = los de fábrica).
+let mockQuoteSettings: QuoteSettings | null = null;
+
+const AJUSTES_DE_FABRICA: QuoteSettings = {
+  tasa_mensual: '1',
+  meses: [3, 6],
+  trato: 'tu',
+  razon_social: 'Distribuidora, Comercializadora y Fabricante de Hardware y Software Nykniu',
+  rfc: 'DCF260701TR0',
+};
+
+const MESES_DISPONIBLES = [3, 6, 9, 12, 18];
+
+/** Precio base de la vista previa de Ajustes ($10,000.00, en centavos). */
+const VISTA_PREVIA_BASE = 1000000;
+
+/** Ajustes tal como llegan en los argumentos del comando. */
+function ajustesDesde(raw: unknown): QuoteSettings {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  return {
+    tasa_mensual: String(r.tasa_mensual ?? '').trim(),
+    meses: Array.isArray(r.meses)
+      ? r.meses.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+      : [],
+    trato: r.trato === 'usted' ? 'usted' : 'tu',
+    razon_social: String(r.razon_social ?? ''),
+    rfc: String(r.rfc ?? ''),
+  };
+}
+
+/** Mismas reglas de captura que QuoteSettings::validate del dominio. */
+function validarAjustes(s: QuoteSettings): void {
+  const tasa = Number(s.tasa_mensual);
+  if (s.tasa_mensual === '' || Number.isNaN(tasa) || tasa < 0 || tasa > 20) {
+    throw new Error('La comisión mensual debe estar entre 0 y 20%.');
+  }
+  if (Math.round(tasa * 100) !== tasa * 100) {
+    throw new Error('La comisión mensual admite hasta 2 decimales.');
+  }
+  const meses = [...new Set(s.meses)].sort((a, b) => a - b);
+  if (meses.length === 0) throw new Error('Activa al menos un plazo de meses sin intereses.');
+  if (meses.some((n) => n < 1 || n > 48)) throw new Error('Los plazos deben ir de 1 a 48 meses.');
+  if (s.razon_social.trim() === '') throw new Error('Captura la razón social.');
+  const rfc = s.rfc.trim().toUpperCase();
+  if ((rfc.length !== 12 && rfc.length !== 13) || !/^[A-Z0-9]+$/.test(rfc)) {
+    throw new Error('El RFC debe tener 12 o 13 letras y números.');
+  }
+}
+
+/** Misma regla que precio_lista del dominio: cada renglón se carga
+ *  DIVIDIENDO entre (1 − c) con c = tasa × plazo más largo, el total es la
+ *  suma de los renglones cargados y el descuento regresa al precio base.
+ *  Los importes van en centavos enteros. */
+function precioLista(base: number[], ajustes: QuoteSettings): PrecioLista {
+  const meses = [...new Set(ajustes.meses)].sort((a, b) => a - b);
+  const masLargo = meses[meses.length - 1] ?? 0;
+  const cBp = Math.round(Number(ajustes.tasa_mensual) * masLargo * 100);
+  if (!(cBp >= 0) || cBp >= 10000) {
+    throw new Error(meses.length === 0
+      ? 'Activa al menos un plazo de meses sin intereses.'
+      : 'La comisión cargada debe ser menor al 100%.');
+  }
+  const lineas = base.map((c) => Math.round((c * 10000) / (10000 - cBp)));
+  const totalBase = base.reduce((n, c) => n + c, 0);
+  const totalLista = lineas.reduce((n, c) => n + c, 0);
+  const pagos = meses.map((n) => {
+    const pago = Math.round(totalLista / n);
+    const ultimo = totalLista - pago * (n - 1);
+    return {
+      meses: n,
+      pago: (pago / 100).toFixed(2),
+      ultimo_pago: ultimo === pago ? null : (ultimo / 100).toFixed(2),
+      total: (totalLista / 100).toFixed(2),
+    };
+  });
+  return {
+    comision_pct: String(cBp / 100),
+    recargo_pct: String((cBp / (10000 - cBp)) * 100),
+    plazo_referencia: masLargo,
+    lineas: lineas.map((c) => (c / 100).toFixed(2)),
+    total_base: (totalBase / 100).toFixed(2),
+    total_lista: (totalLista / 100).toFixed(2),
+    descuento: ((totalLista - totalBase) / 100).toFixed(2),
+    pagos,
+  };
+}
+
+function quoteSettingsDto(s: QuoteSettings): QuoteSettingsDto {
+  return {
+    ...s,
+    meses_disponibles: MESES_DISPONIBLES,
+    vista_previa: precioLista([VISTA_PREVIA_BASE], s),
+  };
+}
 
 const state: MockState = {
   saleNoteCounters: new Map(),
@@ -625,6 +723,20 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       return;
     case 'cva_feed_query':
       return [];
+    case 'get_quote_settings':
+      return quoteSettingsDto(mockQuoteSettings ?? AJUSTES_DE_FABRICA);
+    case 'quote_preview':
+      return precioLista([VISTA_PREVIA_BASE], ajustesDesde(args.settings));
+    case 'set_quote_settings': {
+      const s = ajustesDesde(args.settings);
+      validarAjustes(s);
+      // Lo guardado manda: plazos ordenados y sin repetir, texto sin espacios.
+      s.meses = [...new Set(s.meses)].sort((a, b) => a - b);
+      s.razon_social = s.razon_social.trim();
+      s.rfc = s.rfc.trim().toUpperCase();
+      mockQuoteSettings = s;
+      return quoteSettingsDto(s);
+    }
     case 'import_catalog_cva':
       throw new Error('Importar del feed CVA solo está disponible en la aplicación de escritorio.');
     case 'remove_manual_component':
@@ -928,6 +1040,18 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       const percent = parseFloat(String(args.percent));
       if (isNaN(percent) || percent < 0) throw new Error('Porcentaje inválido');
       return computeProfit(asm, percent, args.target as string | null);
+    }
+    // La hoja en una sola llamada: ganancias (precio base) + ajustes + el
+    // precio cargado con su plan de pagos.
+    case 'quote_data': {
+      const asm = state.assemblies.get(String(args.assemblyId));
+      if (!asm) throw new Error('Ensamble no encontrado');
+      const percent = parseFloat(String(args.percent));
+      if (isNaN(percent) || percent < 0) throw new Error('Porcentaje inválido');
+      const report = computeProfit(asm, percent, args.target as string | null);
+      const ajustes = mockQuoteSettings ?? AJUSTES_DE_FABRICA;
+      const base = report.lines.map((l) => Math.round(parseFloat(l.price) * 100));
+      return { report, settings: ajustes, precio: precioLista(base, ajustes) };
     }
     case 'convert_money': {
       const eff = ceilRate(state.rate);

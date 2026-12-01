@@ -1,9 +1,11 @@
 // Vista de ajustes, una sección a la vez: listas de precios (importación),
-// tipo de cambio, catálogos de atributos y títulos con IA.
+// tipo de cambio, cotización (pagos a meses y datos de la hoja), catálogos
+// de atributos y títulos con IA.
 import { api } from '../api';
 import { kindLabel } from '../meta';
-import { OutOfStockHit, RateInfo, XlsxImportSummary } from '../types';
-import { el } from '../ui';
+import { OutOfStockHit, PrecioLista, QuoteSettings, QuoteSettingsDto, RateInfo, Trato, XlsxImportSummary } from '../types';
+import { el, mxn } from '../ui';
+import { pct } from './quote_text';
 import { Check, Download, Info, Sparkles, TriangleExclamationPoint, Upload, icon } from '../icons';
 
 // El último informe de importación vive fuera de la vista: la vista se
@@ -12,10 +14,11 @@ import { Check, Download, Info, Sparkles, TriangleExclamationPoint, Upload, icon
 let lastXlsx: { summary: XlsxImportSummary; at: Date } | null = null;
 let lastCva: { hits: OutOfStockHit[]; at: Date; resumen: string } | null = null;
 
-type SectionId = 'listas' | 'tipo_cambio' | 'atributos' | 'titulos_ia';
+type SectionId = 'listas' | 'tipo_cambio' | 'cotizacion' | 'atributos' | 'titulos_ia';
 const SECTIONS: { id: SectionId; label: string }[] = [
   { id: 'listas', label: 'Listas de precios' },
   { id: 'tipo_cambio', label: 'Tipo de cambio' },
+  { id: 'cotizacion', label: 'Cotización' },
   { id: 'atributos', label: 'Atributos' },
   { id: 'titulos_ia', label: 'Títulos con IA' },
 ];
@@ -96,9 +99,14 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
   async function render() {
     const info: RateInfo = await api.getRate();
     const feedCfg = await api.getCvaFeedConfig().catch(() => null);
+    const quoteCfg = await api.getQuoteSettings().catch(() => null);
     const panels: Record<SectionId, HTMLElement> = {
       listas: sectionListas(info, feedCfg?.cliente ?? ''),
       tipo_cambio: sectionTipoCambio(info),
+      cotizacion: quoteCfg
+        ? sectionCotizacion(quoteCfg)
+        : el('div', { class: 'settings-panel' },
+            el('p', { class: 'form-error' }, 'No se pudieron cargar los ajustes de la cotización.')),
       atributos: await sectionAtributos(),
       titulos_ia: sectionTitulosIA(info),
     };
@@ -387,6 +395,162 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
         msg,
         el('div', { class: 'form-actions' }, save),
       ),
+    );
+  }
+
+  // ------------------------------------------------------------------
+  // Cotización: pagos a meses (comisión y plazos) y datos de la hoja
+  // ------------------------------------------------------------------
+  function sectionCotizacion(cfg: QuoteSettingsDto): HTMLElement {
+    // Pagos a meses: la comisión mensual del proveedor y los plazos activos.
+    const tasa = el('input', {
+      class: 'input',
+      type: 'number',
+      inputmode: 'decimal',
+      step: '0.01',
+      min: '0',
+      max: '20',
+      value: cfg.tasa_mensual,
+    }) as HTMLInputElement;
+    // Plazos que ofrece la hoja: 3 y 6 encendidos de fábrica, 9, 12 y 18
+    // listos para activarse.
+    const mesesBoxes = cfg.meses_disponibles.map((n) => {
+      const box = el('input', { type: 'checkbox', checked: cfg.meses.includes(n) }) as HTMLInputElement;
+      return { n, box };
+    });
+    const mesesCount = el('span', { class: 'muted' });
+    const paintMeses = () => {
+      const activos = mesesBoxes.filter((m) => m.box.checked).length;
+      mesesCount.textContent = activos === 0
+        ? ' (ninguno activo)'
+        : ` (${activos} activo${activos === 1 ? '' : 's'})`;
+    };
+    paintMeses();
+
+    // Datos que salen en la hoja.
+    const razon = el('input', { class: 'input', value: cfg.razon_social }) as HTMLInputElement;
+    const rfc = el('input', {
+      class: 'input',
+      value: cfg.rfc,
+      maxlength: '13',
+      placeholder: '12 o 13 letras y números',
+    }) as HTMLInputElement;
+    rfc.addEventListener('input', () => {
+      rfc.value = rfc.value.toUpperCase();
+    });
+    const trato = el('select', { class: 'input' },
+      el('option', { value: 'tu', selected: cfg.trato === 'tu' }, 'tú'),
+      el('option', { value: 'usted', selected: cfg.trato === 'usted' }, 'usted'),
+    ) as HTMLSelectElement;
+
+    /** Ajustes tal como están capturados en el formulario. */
+    const leer = (): QuoteSettings => ({
+      tasa_mensual: tasa.value.trim(),
+      meses: mesesBoxes
+        .filter((m) => m.box.checked)
+        .map((m) => m.n)
+        .sort((a, b) => a - b),
+      trato: trato.value as Trato,
+      razon_social: razon.value,
+      rfc: rfc.value,
+    });
+
+    // Vista previa sobre un precio base de ejemplo. Se recalcula al teclear
+    // la comisión o al activar un plazo, antes de guardar; el cálculo vive
+    // en el backend (misma regla que la hoja).
+    const filasDeVista = (p: PrecioLista): HTMLElement[] => [
+      row('Comisión cargada', `${pct(p.comision_pct)} (plazo de ${p.plazo_referencia} meses)`),
+      row('Recargo sobre el precio base', `+${pct(p.recargo_pct)}`),
+      row('Precio en la cotización', mxn(p.total_lista)),
+      row('Descuento de contado', `${pct(p.comision_pct)} = -${mxn(p.descuento)} · se paga ${mxn(p.total_base)}`),
+      ...p.pagos.map((x) =>
+        row(`${x.meses} meses sin intereses`,
+          `${x.meses} × ${mxn(x.pago)}${x.ultimo_pago ? ` (último ${mxn(x.ultimo_pago)})` : ''} = ${mxn(x.total)}`)),
+    ];
+    const vista = el('div', { class: 'rate-rows' }, ...filasDeVista(cfg.vista_previa));
+    // Debounce corto, y solo pinta la última respuesta: una respuesta
+    // atrasada no debe pisar lo que el usuario acaba de teclear.
+    let vistaMarca = 0;
+    let vistaTimer = 0;
+    const repintarVista = () => {
+      const marca = ++vistaMarca;
+      window.clearTimeout(vistaTimer);
+      vistaTimer = window.setTimeout(async () => {
+        try {
+          const p = await api.quotePreview(leer());
+          if (marca === vistaMarca) vista.replaceChildren(...filasDeVista(p));
+        } catch (e) {
+          if (marca === vistaMarca) vista.replaceChildren(el('p', { class: 'form-error' }, String(e)));
+        }
+      }, 150);
+    };
+    for (const control of [tasa, razon, rfc, trato]) control.addEventListener('input', repintarVista);
+    for (const { box } of mesesBoxes) {
+      box.addEventListener('change', () => {
+        paintMeses();
+        repintarVista();
+      });
+    }
+
+    const msg = el('p', { class: 'form-error' });
+    const save = el('button', { class: 'btn btn-primary' }, 'Guardar');
+    save.addEventListener('click', async () => {
+      msg.textContent = '';
+      msg.className = 'form-error';
+      save.disabled = true;
+      try {
+        const guardado = await api.setQuoteSettings(leer());
+        // Lo guardado manda: plazos ordenados, RFC en mayúsculas, sin espacios.
+        razon.value = guardado.razon_social;
+        rfc.value = guardado.rfc;
+        vista.replaceChildren(...filasDeVista(guardado.vista_previa));
+        msg.className = 'ok-note';
+        msg.textContent = 'Ajustes guardados. La hoja del paso 3 los usa desde ahora.';
+      } catch (e) {
+        msg.textContent = String(e);
+      } finally {
+        save.disabled = false;
+      }
+    });
+
+    const hoy = cfg.meses.length > 0
+      ? `${Math.max(...cfg.meses)} × ${pct(cfg.tasa_mensual)} = ${pct(cfg.vista_previa.comision_pct)}`
+      : 'sin plazos activos';
+
+    return el('div', { class: 'settings-panel' },
+      el('div', { class: 'card' },
+        el('h3', {}, 'Pagos a meses'),
+        el('p', { class: 'muted small' },
+          'Comisión que cobra el proveedor de pagos por cada mes de diferimiento y plazos que ofrece la hoja.'),
+        el('div', { class: 'form-row' },
+          el('label', {}, 'Comisión mensual del proveedor (%)', tasa),
+        ),
+        el('details', { class: 'group-details', open: true },
+          el('summary', {}, 'Meses sin intereses', mesesCount),
+          el('div', { class: 'group-checks' },
+            ...mesesBoxes.map(({ n, box }) =>
+              el('label', { class: 'filter-check' }, box, ` ${n} meses`)),
+          ),
+        ),
+        el('p', { class: 'muted small' }, 'Vista previa con un precio base de ', el('strong', {}, '$10,000.00'), ':'),
+        vista,
+        help(
+          'El precio de la cotización trae cargada la comisión del proveedor para el plazo más largo que tengas activo ' +
+          `(hoy ${hoy}). A meses se paga ese precio en partes iguales, sin intereses; de contado se descuenta ese mismo ` +
+          'porcentaje y queda el precio base de Ganancias. Para que el descuento regrese exacto al precio base, el precio ' +
+          'se carga dividiendo entre (1 − comisión): sumar y restar el mismo porcentaje no regresa al original.',
+        ),
+      ),
+      el('div', { class: 'card' },
+        el('h3', {}, 'Datos que salen en la cotización'),
+        el('p', { class: 'muted small' },
+          'Van en el encabezado y el pie de la hoja, y deciden el trato de todos sus textos.'),
+        el('div', { class: 'form-row' }, el('label', {}, 'Razón social', razon)),
+        el('div', { class: 'form-row' }, el('label', {}, 'RFC', rfc)),
+        el('div', { class: 'form-row' }, el('label', {}, 'Trato al cliente', trato)),
+      ),
+      msg,
+      el('div', { class: 'form-actions' }, save),
     );
   }
 

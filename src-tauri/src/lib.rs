@@ -91,6 +91,7 @@ pub fn run() {
             commands::assembly_profit,
             commands::get_quote_settings,
             commands::set_quote_settings,
+            commands::quote_preview,
             commands::quote_data,
             commands::cart_profit,
             commands::import_catalog,

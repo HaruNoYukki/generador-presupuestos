@@ -814,12 +814,24 @@ pub struct QuoteSettingsDto {
 /// Precio base de la vista previa de Ajustes.
 const VISTA_PREVIA_BASE: Decimal = rust_decimal_macros::dec!(10000);
 
+/// Vista previa de unos ajustes: lo que vería la hoja con un precio base de
+/// ejemplo. Puro: no toca la base.
+fn vista_previa(settings: &QuoteSettings) -> CmdResult<PrecioLista> {
+    precio_lista(&[VISTA_PREVIA_BASE], settings)
+}
+
 fn quote_settings_dto(settings: &QuoteSettings) -> CmdResult<QuoteSettingsDto> {
     Ok(QuoteSettingsDto {
         settings: settings.clone(),
         meses_disponibles: MESES_DISPONIBLES.to_vec(),
-        vista_previa: precio_lista(&[VISTA_PREVIA_BASE], settings)?,
+        vista_previa: vista_previa(settings)?,
     })
+}
+
+/// Vista previa de unos ajustes SIN guardarlos (la usa Ajustes al teclear).
+#[tauri::command(async)]
+pub fn quote_preview(settings: QuoteSettings) -> CmdResult<PrecioLista> {
+    vista_previa(&settings)
 }
 
 #[tauri::command(async)]

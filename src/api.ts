@@ -11,6 +11,7 @@ import type {
   CostBreakdown,
   CvaFeedConfig,
   CvaImportSummary,
+  PrecioLista,
   ProfitReport,
   QuoteData,
   QuoteSettings,
@@ -224,6 +225,10 @@ export const api = {
 
   setQuoteSettings: (settings: QuoteSettings) =>
     call<QuoteSettingsDto>('set_quote_settings', { settings }),
+
+  /** Vista previa de unos ajustes sin guardarlos (precio base de ejemplo). */
+  quotePreview: (settings: QuoteSettings) =>
+    call<PrecioLista>('quote_preview', { settings }),
 
   /** Reporte de ganancias + ajustes + precio cargado de la hoja, en una
    *  sola ida y vuelta. */
