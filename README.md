@@ -217,11 +217,25 @@ flowchart LR
   del gabinete se marca advertencia para revisión manual). SODIMM
   excluida de ensambles. Renglones con más cantidad que la existencia
   disponible: error `out_of_stock` (bloquea confirmar y nota de venta).
+- **Software en el ensamble**: slot opcional para licencias y add-ons
+  (Windows, Office…), con tipo de producto «software» propio; en equipo
+  completo la hoja añade la fila fija de Windows 11 Pro «Incluido».
 - **Cotizaciones**: número DDMMAA-NC consecutivo por día; tipos
   **preensamble** (caduca el día 1 del mes siguiente; si se genera el
   último día del mes, 15 días naturales) y **personalizado** (15 días
   naturales). Estados: vigente, en fabricación (no caduca) y caducada (no
   genera nota de venta).
+- **Hoja de cotización**: muestra UN precio que ya trae cargada la comisión
+  del proveedor de pagos para el plazo más largo activo de meses sin
+  intereses (`c = comisión mensual × plazo`). A meses se paga en partes
+  iguales, sin intereses; de contado se descuenta ese mismo `c` y queda el
+  precio base de Ganancias. Para que el descuento regrese exacto al precio
+  base, este se carga **dividiendo** entre `1 − c` (con 6%: recargo de
+  +6.38% y descuento de 6%). Se configura en **Ajustes → Cotización**:
+  comisión mensual, plazos (3, 6, 9, 12 y 18 meses; 3 y 6 encendidos de
+  fábrica), razón social, RFC y trato (tú/usted). El PDF pagina por bloques
+  con pie y numeración; las hojas cortas se compactan para caber en una
+  página. Piezas usadas: marca por partida con garantía de 6 meses.
 - **Notas de venta**: número propio DDMMAAAA-NC, ligadas a su cotización
   con precios coincidentes; un renglón por unidad con su número de serie;
   exportación a PDF y PNG con tipografía única monospace.
@@ -243,11 +257,13 @@ flowchart LR
 
 ```
 src-tauri/src/
-├── db.rs           SQLite (v10): maestro + ofertas + existencias 3FN/BCNF,
-│                   overrides manuales y promos protegidos del import
+├── db.rs           SQLite (v11): maestro + ofertas + existencias 3FN/BCNF,
+│                   overrides manuales y promos protegidos del import,
+│                   datos de la hoja (cliente y marca de usado por partida)
 ├── cva_feed.rs     Consultas e importación al feed XML de CVA
 ├── domain/         Dominio puro: componente, dinero, ensamble, costo,
-│                   ganancias, carrito, notas de venta
+│                   ganancias, carrito, notas de venta y precio de la
+│                   cotización (comisión cargada y meses sin intereses)
 ├── suppliers.rs    Importación de Excel por proveedor (calamine)
 ├── catalog/        Catálogo en memoria (mejor oferta por SKU)
 ├── store.rs        Estado de la app y persistencia
@@ -257,6 +273,7 @@ src-tauri/src/
 
 src/                GUI (TypeScript + Vite, sin framework)
 docs/esquema.mmd    Diagrama de la base (Mermaid)
+docs/propuestas/    Maqueta de la hoja de cotización (HTML autocontenido)
 scripts/            extract_catalog.py (semilla JSON opcional)
 ```
 

@@ -1,4 +1,4 @@
-# Esquema de la base de datos (SQLite) — versión 8
+# Esquema de la base de datos (SQLite) — versión 11
 
 ```mermaid
 erDiagram
@@ -9,7 +9,7 @@ erDiagram
         TEXT description "Titulo unico normalizado"
         INTEGER brand_id FK "Catalogo de marcas"
         INTEGER department_id FK "Catalogo de departamentos"
-        TEXT kind "cpu | motherboard | ram | storage | psu | case | cooler_air | cooler_liquid | gpu | monitor | keyboard | mouse | keyboard_mouse_kit | expansion_card | other"
+        TEXT kind "cpu | motherboard | ram | storage | psu | case | cooler_air | cooler_liquid | gpu | monitor | keyboard | mouse | keyboard_mouse_kit | expansion_card | software | other"
         TEXT condition "nuevo | usado"
         TEXT specs "JSON (diseno acordado): socket, ddr, form_factor, wattage, includes_psu, includes_cooler, ram_form, capacity..."
         TEXT overrides "JSON (v8): correcciones manuales de kind/specs protegidas del import"
@@ -63,15 +63,17 @@ erDiagram
         INTEGER in_fabrication "1 = no caduca, puede vender"
         TEXT quote_number UK "DDMMAA-NC"
         TEXT based_on "Origen de personalizados"
+        TEXT client_name "v11: cliente al que va dirigida la hoja (NULL = sin capturar)"
         TEXT confirmed_at
     }
 
     ASSEMBLY_ITEMS {
         TEXT assembly_id PK,FK
-        TEXT slot PK "cpu | motherboard | ram..."
+        TEXT slot PK "cpu | motherboard | ram | ... | expansion_card | software"
         TEXT component_id PK,FK "products.id"
         INTEGER quantity
         TEXT supplier "Proveedor elegido (null = mejor precio)"
+        INTEGER used "v11: 1 = pieza usada o reacondicionada en esta partida"
     }
 
     SALE_NOTES {
@@ -99,7 +101,7 @@ erDiagram
     }
 
     SETTINGS {
-        TEXT key PK "list_rate | rate_override | zai_api_key | list_date | source_file"
+        TEXT key PK "list_rate | rate_override | zai_api_key | list_date | source_file | quote_tasa_mensual | quote_meses | quote_trato | empresa_razon_social | empresa_rfc"
         TEXT value
     }
 
@@ -129,3 +131,10 @@ erDiagram
 - **Stock por flujo**: `offer_stock.stock_ensamble` (arroba: CEN+AVE-2+CEDIS;
   CVA: Disp) y `offer_stock.stock_individual` (arroba: igual; CVA:
   Disp + Disp CD).
+- **Hoja de cotización (v11)**: `assemblies.client_name` y
+  `assembly_items.used` son datos de la hoja, no del catálogo: la misma
+  pieza puede ir nueva en un ensamble y usada en otro, y la marca sobrevive
+  a los cambios de cantidad. Los ajustes de la hoja (comisión mensual del
+  proveedor de pagos, plazos de meses sin intereses, trato y datos fiscales)
+  viven en `settings` con una llave por campo y valores de fábrica en el
+  dominio, así que la base puede no tenerlos.
