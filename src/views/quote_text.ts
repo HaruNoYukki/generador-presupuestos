@@ -14,6 +14,10 @@ export const EMPRESA = {
 /** Días naturales de vigencia que imprime la hoja, desde la emisión. */
 export const VIGENCIA_DIAS = 15;
 
+/** Dos hojas con el mismo formato: la de un equipo armado (con sus bloques
+ *  y su garantía de 2 años) y la de una venta individual de productos. */
+export type VarianteHoja = 'ensamble' | 'productos';
+
 /** Rótulos de la hoja que no dependen del trato. */
 export const ROTULOS = {
   titulo: 'Cotización',
@@ -68,8 +72,9 @@ export interface QuoteTexts {
   despedida: string;
 }
 
-/** Todos los textos de la hoja en el trato elegido. */
-export function quoteTexts(trato: Trato): QuoteTexts {
+/** Todos los textos de la hoja en el trato elegido. La garantía cambia con
+ *  la variante: 2 años sobre el ensamble o 365 días sobre los productos. */
+export function quoteTexts(trato: Trato, variante: VarianteHoja = 'ensamble'): QuoteTexts {
   const t = trato === 'usted';
   return {
     factura: t ? 'Facturamos a su nombre: ' : 'Facturamos a tu nombre: ',
@@ -112,11 +117,18 @@ export function quoteTexts(trato: Trato): QuoteTexts {
       'Los precios se mantienen fijos durante los 15 días naturales de vigencia.',
       'Las piezas están sujetas a la existencia de nuestros proveedores.',
     ],
-    garantia: t
-      ? 'Su equipo está cubierto por 2 años (730 días naturales) de garantía por Nykniu sobre el ensamble, además de la garantía del fabricante de cada componente. No cubre daños físicos, software no original, malware ni ransomware. Para un reclamo se necesita la nota o factura y se hace una revisión previa.'
-      : 'Tu equipo está cubierto por 2 años (730 días naturales) de garantía por Nykniu sobre el ensamble, además de la garantía del fabricante de cada componente. No cubre daños físicos, software no original, malware ni ransomware. Para un reclamo se necesita la nota o factura y se hace una revisión previa.',
+    garantia:
+      variante === 'productos'
+        ? t
+          ? 'Sus productos están cubiertos por 365 días naturales de garantía por Nykniu, además de la garantía del fabricante de cada uno. No cubre daños físicos, software no original, malware ni ransomware. Para un reclamo se necesita la nota o factura y se hace una revisión previa.'
+          : 'Tus productos están cubiertos por 365 días naturales de garantía por Nykniu, además de la garantía del fabricante de cada uno. No cubre daños físicos, software no original, malware ni ransomware. Para un reclamo se necesita la nota o factura y se hace una revisión previa.'
+        : t
+          ? 'Su equipo está cubierto por 2 años (730 días naturales) de garantía por Nykniu sobre el ensamble, además de la garantía del fabricante de cada componente. No cubre daños físicos, software no original, malware ni ransomware. Para un reclamo se necesita la nota o factura y se hace una revisión previa.'
+          : 'Tu equipo está cubierto por 2 años (730 días naturales) de garantía por Nykniu sobre el ensamble, además de la garantía del fabricante de cada componente. No cubre daños físicos, software no original, malware ni ransomware. Para un reclamo se necesita la nota o factura y se hace una revisión previa.',
     garantiaUsado:
-      'Las piezas marcadas como usadas o reacondicionadas tienen 6 meses de garantía sobre esa pieza; el resto del equipo conserva sus 2 años.',
+      variante === 'productos'
+        ? 'Las piezas marcadas como usadas o reacondicionadas tienen 6 meses de garantía sobre esa pieza; el resto conserva sus 365 días.'
+        : 'Las piezas marcadas como usadas o reacondicionadas tienen 6 meses de garantía sobre esa pieza; el resto del equipo conserva sus 2 años.',
     despedida: t
       ? 'Gracias por su preferencia. Si tiene alguna duda sobre esta cotización, escríbanos por Messenger o Instagram.'
       : 'Gracias por tu preferencia. Si tienes alguna duda sobre esta cotización, escríbenos por Messenger o Instagram.',
