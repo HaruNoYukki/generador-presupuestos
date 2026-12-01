@@ -15,9 +15,10 @@ use uuid::Uuid;
 use crate::catalog::{NewComponentInput, UpdateComponentInput};
 use crate::domain::assembly::{Assembly, ComponentLookup, Slot, ValidationReport};
 use crate::domain::component::{Component, ComponentKind};
+use crate::domain::direct_quote::DirectQuote;
 use crate::domain::money::{Currency, ExchangeRate, Money};
 use crate::domain::quote::{MESES_DISPONIBLES, PrecioLista, QuoteSettings, precio_lista};
-use crate::store::{parse_uuid, AppState, CmdResult, OutOfStockHit, SharedState};
+use crate::store::{parse_uuid, AppState, CmdResult, DirectQuoteSummary, OutOfStockHit, SharedState};
 
 /// Componente + precio convertido a pesos (regla: T.C redondeado hacia arriba).
 #[derive(Serialize)]
@@ -649,14 +650,23 @@ pub fn next_sale_note_number(state: State<'_, SharedState>) -> CmdResult<String>
     Ok(s.next_sale_note_number())
 }
 
-/// Registra la nota de venta emitida con sus números de serie. El ensamble
-/// es opcional: NULL en ventas individuales.
+/// Id opcional que llega como texto (vacío o ausente = None).
+fn id_opcional(valor: Option<String>) -> CmdResult<Option<Uuid>> {
+    match valor {
+        Some(id) if !id.is_empty() => Ok(Some(parse_uuid(&id)?)),
+        _ => Ok(None),
+    }
+}
+
+/// Registra la nota de venta emitida con sus números de serie. El ensamble y
+/// la cotización individual son opcionales: NULL cuando no aplican.
 #[tauri::command(async)]
 pub fn record_sale_note(
     state: State<'_, SharedState>,
     number: String,
     quote_number: Option<String>,
     assembly_id: Option<String>,
+    direct_quote_id: Option<String>,
     lines: Vec<crate::domain::sale::SaleNoteLine>,
 ) -> CmdResult<crate::domain::sale::SaleNoteRecord> {
     use crate::domain::sale::SaleNoteRecord;
@@ -664,22 +674,52 @@ pub fn record_sale_note(
     if lines.is_empty() {
         return Err("La nota de venta no tiene renglones".into());
     }
-    let assembly_id = match assembly_id {
-        Some(id) if !id.is_empty() => Some(parse_uuid(&id)?),
-        _ => None,
-    };
+    let assembly_id = id_opcional(assembly_id)?;
+    let direct_quote_id = id_opcional(direct_quote_id)?;
     let record = SaleNoteRecord {
         number,
         quote_number,
         assembly_id,
+        direct_quote_id,
         created_at: chrono::Utc::now(),
         lines,
     };
     s.record_sale_note(record)
 }
 
-/// Ganancia del carrito de venta individual: mismas reglas que ensambles
-/// (presets, IVA recalculado con el objetivo).
+/// Ganancias de un carrito: mismas reglas que los ensambles (presets, IVA
+/// recalculado con el objetivo). Lo comparten la vista de Carrito y la hoja
+/// de la cotización individual.
+fn cart_report(
+    s: &AppState,
+    items: &[crate::domain::cart::CartItem],
+    percent: &str,
+    target: Option<&str>,
+) -> CmdResult<crate::domain::profit::ProfitReport> {
+    let percent = rust_decimal::Decimal::from_str_exact(percent)
+        .map_err(|_| format!("Porcentaje inválido: {percent}"))?;
+    if percent < rust_decimal::Decimal::ZERO {
+        return Err("El porcentaje de ganancia no puede ser negativo".into());
+    }
+    let rate = s.rate();
+    let mut report = crate::domain::cart::compute_cart_profit(
+        items,
+        &|id| s.find_component(id),
+        &rate,
+        percent,
+    );
+    if let Some(t) = target {
+        let t = rust_decimal::Decimal::from_str_exact(t)
+            .map_err(|_| format!("Precio objetivo inválido: {t}"))?;
+        if t < rust_decimal::Decimal::ZERO {
+            return Err("El precio objetivo no puede ser negativo".into());
+        }
+        crate::domain::profit::apply_target(&mut report, t);
+    }
+    Ok(report)
+}
+
+/// Ganancia del carrito de venta individual.
 #[tauri::command(async)]
 pub fn cart_profit(
     state: State<'_, SharedState>,
@@ -688,27 +728,142 @@ pub fn cart_profit(
     target: Option<String>,
 ) -> CmdResult<crate::domain::profit::ProfitReport> {
     let s = state.0.lock().unwrap();
-    let percent = rust_decimal::Decimal::from_str_exact(&percent)
-        .map_err(|_| format!("Porcentaje inválido: {percent}"))?;
-    if percent < rust_decimal::Decimal::ZERO {
-        return Err("El porcentaje de ganancia no puede ser negativo".into());
-    }
-    let rate = s.rate();
-    let mut report = crate::domain::cart::compute_cart_profit(
-        &items,
-        &|id| s.find_component(id),
-        &rate,
-        percent,
-    );
-    if let Some(t) = target {
-        let t = rust_decimal::Decimal::from_str_exact(&t)
-            .map_err(|_| format!("Precio objetivo inválido: {t}"))?;
-        if t < rust_decimal::Decimal::ZERO {
-            return Err("El precio objetivo no puede ser negativo".into());
-        }
-        crate::domain::profit::apply_target(&mut report, t);
-    }
-    Ok(report)
+    cart_report(&s, &items, &percent, target.as_deref())
+}
+
+// ---------------------------------------------------------------------
+// Cotizaciones individuales (flujo de ventas)
+// ---------------------------------------------------------------------
+
+/// Alta de una cotización individual. El cliente y quién atiende pueden
+/// capturarse después en la hoja.
+#[tauri::command(async)]
+pub fn create_direct_quote(
+    state: State<'_, SharedState>,
+    client_name: Option<String>,
+    attended_by: Option<String>,
+) -> CmdResult<DirectQuote> {
+    let mut s = state.0.lock().unwrap();
+    Ok(s.create_direct_quote(client_name, attended_by))
+}
+
+/// Lista para el selector de la vista de Carrito, de la más reciente.
+#[tauri::command(async)]
+pub fn list_direct_quotes(state: State<'_, SharedState>) -> CmdResult<Vec<DirectQuoteSummary>> {
+    let s = state.0.lock().unwrap();
+    Ok(s.direct_quotes())
+}
+
+#[tauri::command(async)]
+pub fn get_direct_quote(state: State<'_, SharedState>, id: String) -> CmdResult<DirectQuote> {
+    let s = state.0.lock().unwrap();
+    let id = parse_uuid(&id)?;
+    s.direct_quote(id)
+        .cloned()
+        .ok_or_else(|| "Cotización individual no encontrada".to_string())
+}
+
+/// Fija la cantidad de un producto en el carrito (0 lo quita).
+#[tauri::command(async)]
+pub fn set_direct_quote_item(
+    state: State<'_, SharedState>,
+    direct_quote_id: String,
+    component_id: String,
+    quantity: u32,
+) -> CmdResult<DirectQuote> {
+    let mut s = state.0.lock().unwrap();
+    let quote_id = parse_uuid(&direct_quote_id)?;
+    let component_id = parse_uuid(&component_id)?;
+    s.set_direct_quote_item(quote_id, component_id, quantity)
+}
+
+/// Marca (o desmarca) una partida del carrito como usada / reacondicionada.
+#[tauri::command(async)]
+pub fn set_direct_quote_item_used(
+    state: State<'_, SharedState>,
+    direct_quote_id: String,
+    component_id: String,
+    used: bool,
+) -> CmdResult<DirectQuote> {
+    let mut s = state.0.lock().unwrap();
+    let quote_id = parse_uuid(&direct_quote_id)?;
+    let component_id = parse_uuid(&component_id)?;
+    s.set_direct_quote_item_used(quote_id, component_id, used)
+}
+
+/// Cliente al que va dirigida la hoja (vacío lo quita).
+#[tauri::command(async)]
+pub fn set_direct_quote_client(
+    state: State<'_, SharedState>,
+    id: String,
+    client_name: Option<String>,
+) -> CmdResult<DirectQuote> {
+    let mut s = state.0.lock().unwrap();
+    let id = parse_uuid(&id)?;
+    s.set_direct_quote_client(id, client_name)
+}
+
+/// Quién atiende la cotización (vacío lo quita).
+#[tauri::command(async)]
+pub fn set_direct_quote_attended_by(
+    state: State<'_, SharedState>,
+    id: String,
+    attended_by: Option<String>,
+) -> CmdResult<DirectQuote> {
+    let mut s = state.0.lock().unwrap();
+    let id = parse_uuid(&id)?;
+    s.set_direct_quote_attended_by(id, attended_by)
+}
+
+/// Asigna el folio del día (DDMMYY-N) con el contador compartido de
+/// cotizaciones.
+#[tauri::command(async)]
+pub fn assign_direct_quote_number(state: State<'_, SharedState>, id: String) -> CmdResult<String> {
+    let mut s = state.0.lock().unwrap();
+    let id = parse_uuid(&id)?;
+    s.assign_direct_quote_number(id)
+}
+
+/// Borra la cotización y su carrito (no si ya tiene nota de venta).
+#[tauri::command(async)]
+pub fn delete_direct_quote(state: State<'_, SharedState>, id: String) -> CmdResult<bool> {
+    let mut s = state.0.lock().unwrap();
+    let id = parse_uuid(&id)?;
+    s.delete_direct_quote(id)
+}
+
+/// Todo lo que necesita la hoja de una cotización individual, en una sola
+/// ida y vuelta: ganancias (precio base) + ajustes + precio cargado con su
+/// plan de pagos.
+#[tauri::command(async)]
+pub fn direct_quote_data(
+    state: State<'_, SharedState>,
+    direct_quote_id: String,
+    percent: String,
+    target: Option<String>,
+) -> CmdResult<QuoteData> {
+    let s = state.0.lock().unwrap();
+    let id = parse_uuid(&direct_quote_id)?;
+    let quote = s
+        .direct_quote(id)
+        .ok_or_else(|| "Cotización individual no encontrada".to_string())?;
+    let items: Vec<crate::domain::cart::CartItem> = quote
+        .items
+        .iter()
+        .map(|i| crate::domain::cart::CartItem {
+            component_id: i.component_id,
+            quantity: i.quantity,
+        })
+        .collect();
+    let report = cart_report(&s, &items, &percent, target.as_deref())?;
+    let settings = s.quote_settings();
+    let base: Vec<Decimal> = report.lines.iter().map(|l| l.price).collect();
+    let precio = precio_lista(&base, &settings)?;
+    Ok(QuoteData {
+        report,
+        settings,
+        precio,
+    })
 }
 
 /// Lista las notas de venta emitidas.

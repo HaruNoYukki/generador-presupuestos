@@ -30,6 +30,9 @@ pub struct SaleNoteRecord {
     pub quote_number: Option<String>,
     /// Ensamble de origen; NULL en ventas individuales.
     pub assembly_id: Option<Uuid>,
+    /// Cotización individual de origen (flujo de ventas); NULL en ensambles.
+    #[serde(default)]
+    pub direct_quote_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub lines: Vec<SaleNoteLine>,
 }

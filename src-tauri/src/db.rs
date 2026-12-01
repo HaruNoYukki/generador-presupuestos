@@ -24,6 +24,7 @@ use crate::domain::assembly::{Assembly, AssemblyItem, Slot};
 use crate::domain::component::{
     Component, ComponentKind, ComponentSource, Condition, Offer, Overrides, Specs,
 };
+use crate::domain::direct_quote::{DirectQuote, DirectQuoteItem};
 use crate::domain::money::{Currency, Money};
 use crate::domain::sale::SaleNoteRecord;
 
@@ -145,7 +146,59 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     if version < 11 {
         migrate_v11_quote_data(conn)?;
     }
-    conn.pragma_update(None, "user_version", 11)?;
+    if version < 12 {
+        migrate_v12_direct_quotes(conn)?;
+    }
+    conn.pragma_update(None, "user_version", 12)?;
+    Ok(())
+}
+
+/// v12: cotizaciones individuales (flujo de ventas). Un carrito de cualquier
+/// producto con cliente y folio; se guarda para reabrirla y para ligar su
+/// nota de venta (`sale_notes.direct_quote_id`). A diferencia de
+/// `assembly_items`, aquí las partidas sí llevan llave foránea con borrado en
+/// cascada.
+fn migrate_v12_direct_quotes(conn: &Connection) -> rusqlite::Result<()> {
+    let has: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='direct_quotes'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if has == 0 {
+        conn.execute_batch(
+            "CREATE TABLE direct_quotes (
+                id              TEXT PRIMARY KEY,
+                quote_number    TEXT UNIQUE,
+                client_name     TEXT,
+                attended_by     TEXT,
+                note_number     TEXT,
+                created_at      TEXT NOT NULL,
+                updated_at      TEXT NOT NULL
+            );
+            CREATE TABLE direct_quote_items (
+                quote_id        TEXT NOT NULL REFERENCES direct_quotes(id) ON DELETE CASCADE,
+                component_id    TEXT NOT NULL,
+                quantity        INTEGER NOT NULL DEFAULT 1,
+                used            INTEGER NOT NULL DEFAULT 0,
+                position        INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (quote_id, component_id)
+            );",
+        )?;
+    }
+    let columna: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('sale_notes') WHERE name = 'direct_quote_id'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if columna == 0 {
+        conn.execute_batch(
+            "ALTER TABLE sale_notes ADD COLUMN direct_quote_id TEXT REFERENCES direct_quotes(id);",
+        )?;
+    }
     Ok(())
 }
 
@@ -1589,17 +1642,129 @@ pub fn load_assemblies(conn: &Connection) -> rusqlite::Result<Vec<Assembly>> {
 }
 
 // ---------------------------------------------------------------------
+// Cotizaciones individuales (carrito de ventas)
+// ---------------------------------------------------------------------
+
+pub fn upsert_direct_quote(conn: &Connection, q: &DirectQuote) -> rusqlite::Result<()> {
+    let mut up = conn.prepare_cached(
+        "INSERT INTO direct_quotes (id, quote_number, client_name, attended_by,
+            note_number, created_at, updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7)
+         ON CONFLICT(id) DO UPDATE SET
+            quote_number = excluded.quote_number,
+            client_name = excluded.client_name,
+            attended_by = excluded.attended_by,
+            note_number = excluded.note_number,
+            created_at = excluded.created_at,
+            updated_at = excluded.updated_at",
+    )?;
+    up.execute(params![
+        q.id.to_string(),
+        q.quote_number,
+        q.client_name,
+        q.attended_by,
+        q.note_number,
+        q.created_at.to_rfc3339(),
+        q.updated_at.to_rfc3339(),
+    ])?;
+    let mut del = conn.prepare_cached("DELETE FROM direct_quote_items WHERE quote_id = ?1")?;
+    del.execute(params![q.id.to_string()])?;
+    let mut ins = conn.prepare_cached(
+        "INSERT INTO direct_quote_items (quote_id, component_id, quantity, used, position)
+         VALUES (?1,?2,?3,?4,?5)",
+    )?;
+    // `position` conserva el orden en que se agregó cada producto.
+    for (pos, item) in q.items.iter().enumerate() {
+        ins.execute(params![
+            q.id.to_string(),
+            item.component_id.to_string(),
+            item.quantity as i64,
+            item.used as i64,
+            pos as i64,
+        ])?;
+    }
+    Ok(())
+}
+
+pub fn delete_direct_quote(conn: &Connection, id: &str) -> rusqlite::Result<usize> {
+    // Las partidas se van en cascada.
+    conn.execute("DELETE FROM direct_quotes WHERE id = ?1", params![id])
+}
+
+pub fn load_direct_quotes(conn: &Connection) -> rusqlite::Result<Vec<DirectQuote>> {
+    let mut quotes = BTreeMap::new();
+    let mut stmt = conn.prepare(
+        "SELECT id, quote_number, client_name, attended_by, note_number,
+                created_at, updated_at
+         FROM direct_quotes ORDER BY updated_at DESC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let created: String = row.get("created_at")?;
+        let updated: String = row.get("updated_at")?;
+        let id = uuid::Uuid::parse_str(&row.get::<_, String>("id")?).unwrap_or_default();
+        Ok((
+            id,
+            DirectQuote {
+                id,
+                quote_number: row.get("quote_number")?,
+                client_name: row.get("client_name")?,
+                attended_by: row.get("attended_by")?,
+                note_number: row.get("note_number")?,
+                created_at: chrono::DateTime::parse_from_rfc3339(&created)
+                    .map(|d| d.with_timezone(&chrono::Utc))
+                    .unwrap_or_default(),
+                updated_at: chrono::DateTime::parse_from_rfc3339(&updated)
+                    .map(|d| d.with_timezone(&chrono::Utc))
+                    .unwrap_or_default(),
+                items: Vec::new(),
+            },
+        ))
+    })?;
+    for row in rows {
+        let (id, quote) = row?;
+        quotes.insert(id, quote);
+    }
+    drop(stmt);
+
+    let mut stmt = conn.prepare(
+        "SELECT quote_id, component_id, quantity, used
+         FROM direct_quote_items ORDER BY quote_id, position",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            DirectQuoteItem {
+                component_id: uuid::Uuid::parse_str(&row.get::<_, String>(1)?).unwrap_or_default(),
+                quantity: row.get::<_, i64>(2)?.max(0) as u32,
+                used: row.get::<_, i64>(3)? != 0,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (quote_id, item) = row?;
+        if let Some(quote) = quotes.get_mut(&quote_id) {
+            quote.items.push(item);
+        }
+    }
+    drop(stmt);
+
+    Ok(quotes.into_values().collect())
+}
+
+// ---------------------------------------------------------------------
 // Notas de venta
 // ---------------------------------------------------------------------
 
 pub fn insert_sale_note(conn: &Connection, n: &SaleNoteRecord) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT OR REPLACE INTO sale_notes (number, quote_number, assembly_id, created_at)
-         VALUES (?1,?2,?3,?4)",
+        "INSERT OR REPLACE INTO sale_notes (number, quote_number, assembly_id,
+            direct_quote_id, created_at)
+         VALUES (?1,?2,?3,?4,?5)",
         params![
             n.number,
             n.quote_number,
             n.assembly_id.map(|id| id.to_string()),
+            n.direct_quote_id.map(|id| id.to_string()),
             n.created_at.to_rfc3339(),
         ],
     )?;
@@ -1630,18 +1795,21 @@ pub fn insert_sale_note(conn: &Connection, n: &SaleNoteRecord) -> rusqlite::Resu
 pub fn load_sale_notes(conn: &Connection) -> rusqlite::Result<Vec<SaleNoteRecord>> {
     let mut notes = BTreeMap::new();
     let mut stmt = conn.prepare(
-        "SELECT number, quote_number, assembly_id, created_at
+        "SELECT number, quote_number, assembly_id, direct_quote_id, created_at
          FROM sale_notes ORDER BY created_at DESC",
     )?;
     let rows = stmt.query_map([], |row| {
         let created: String = row.get("created_at")?;
         let assembly_id: Option<String> = row.get("assembly_id")?;
+        let direct_quote_id: Option<String> = row.get("direct_quote_id")?;
         Ok((
             row.get::<_, String>("number")?,
             SaleNoteRecord {
                 number: row.get("number")?,
                 quote_number: row.get("quote_number")?,
                 assembly_id: assembly_id.and_then(|s| uuid::Uuid::parse_str(&s).ok()),
+                direct_quote_id: direct_quote_id
+                    .and_then(|s| uuid::Uuid::parse_str(&s).ok()),
                 created_at: chrono::DateTime::parse_from_rfc3339(&created)
                     .map(|d| d.with_timezone(&chrono::Utc))
                     .unwrap_or_default(),
@@ -1947,6 +2115,71 @@ mod tests {
         let viejo = loaded.iter().find(|a| a.name == "Sin datos nuevos").unwrap();
         assert_eq!(viejo.client_name, None);
         assert!(!viejo.items(Slot::Psu)[0].used);
+    }
+
+    #[test]
+    fn direct_quotes_and_their_sale_notes_roundtrip() {
+        use crate::domain::direct_quote::DirectQuote;
+        use crate::domain::sale::{SaleNoteLine, SaleNoteRecord};
+        let c = conn();
+        let monitor = product("SKU-DQ-1", "3200.00", "Monitor");
+        let cable = product("SKU-DQ-2", "150.00", "Cable");
+        let mut dq = DirectQuote::new(Some("María López".into()), Some("Ana".into()));
+        dq.set_quantity(monitor.id, 2);
+        dq.set_quantity(cable.id, 1);
+        dq.set_item_used(monitor.id, true);
+        dq.quote_number = Some("011226-2".into());
+        upsert_direct_quote(&c, &dq).unwrap();
+        // Otra sin folio, para ver que las partidas no se mezclan.
+        let mut otra = DirectQuote::new(None, None);
+        otra.set_quantity(cable.id, 3);
+        upsert_direct_quote(&c, &otra).unwrap();
+
+        let loaded = load_direct_quotes(&c).unwrap();
+        assert_eq!(loaded.len(), 2);
+        let guardada = loaded.iter().find(|q| q.id == dq.id).unwrap();
+        assert_eq!(guardada.quote_number.as_deref(), Some("011226-2"));
+        assert_eq!(guardada.client_name.as_deref(), Some("María López"));
+        assert_eq!(guardada.attended_by.as_deref(), Some("Ana"));
+        // Las partidas conservan el orden en que se agregaron.
+        assert_eq!(guardada.items.len(), 2);
+        assert_eq!(guardada.items[0].component_id, monitor.id);
+        assert_eq!(guardada.items[0].quantity, 2);
+        assert!(guardada.items[0].used);
+        assert_eq!(guardada.items[1].component_id, cable.id);
+        let sin_folio = loaded.iter().find(|q| q.id == otra.id).unwrap();
+        assert_eq!(sin_folio.quote_number, None);
+        assert_eq!(sin_folio.items.len(), 1);
+        assert_eq!(sin_folio.items[0].quantity, 3);
+        assert!(!sin_folio.items[0].used);
+
+        // La nota ligada conserva la cotización individual de origen.
+        let nota = SaleNoteRecord {
+            number: "01122026-1".into(),
+            quote_number: Some("011226-2".into()),
+            assembly_id: None,
+            direct_quote_id: Some(dq.id),
+            created_at: chrono::Utc::now(),
+            lines: vec![SaleNoteLine {
+                component_id: monitor.id,
+                sku: "SKU-DQ-1".into(),
+                description: "Monitor".into(),
+                kind: "Monitor".into(),
+                serial: "SN-1".into(),
+                price: rust_decimal_macros::dec!(62.64),
+                line_no: 0,
+            }],
+        };
+        insert_sale_note(&c, &nota).unwrap();
+        let notas = load_sale_notes(&c).unwrap();
+        assert_eq!(notas.len(), 1);
+        assert_eq!(notas[0].direct_quote_id, Some(dq.id));
+        assert_eq!(notas[0].quote_number.as_deref(), Some("011226-2"));
+
+        // Borrar una cotización arrastra sus partidas y no toca las notas.
+        assert_eq!(delete_direct_quote(&c, &otra.id.to_string()).unwrap(), 1);
+        assert_eq!(load_direct_quotes(&c).unwrap().len(), 1);
+        assert_eq!(load_sale_notes(&c).unwrap().len(), 1);
     }
 
     #[test]

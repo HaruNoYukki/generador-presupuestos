@@ -18,6 +18,7 @@ use crate::catalog::{Catalog, NewComponentInput, UpdateComponentInput};
 use crate::db;
 use crate::domain::assembly::{self, Assembly, ComponentLookup, QuoteType, Slot};
 use crate::domain::component::{Component, ComponentKind};
+use crate::domain::direct_quote::DirectQuote;
 use crate::domain::money::{Currency, ExchangeRate, Money};
 use crate::domain::quote::QuoteSettings;
 
@@ -125,11 +126,28 @@ pub struct AppState {
     db: rusqlite::Connection,
     catalog: Catalog,
     assemblies: HashMap<Uuid, Assembly>,
+    /// Cotizaciones individuales (flujo de ventas), por id.
+    direct_quotes: HashMap<Uuid, DirectQuote>,
     list_rate: ExchangeRate,
     rate_override: Option<ExchangeRate>,
     quote_counters: BTreeMap<String, u32>,
     sale_note_counters: BTreeMap<String, u32>,
     sale_notes: Vec<crate::domain::sale::SaleNoteRecord>,
+}
+
+/// Cotización individual resumida, para el selector de la vista de Carrito.
+#[derive(Debug, Clone, Serialize)]
+pub struct DirectQuoteSummary {
+    pub id: Uuid,
+    pub quote_number: Option<String>,
+    pub client_name: Option<String>,
+    /// Productos distintos en el carrito.
+    pub item_count: usize,
+    /// Unidades en total.
+    pub total_quantity: u32,
+    /// Última nota de venta emitida a partir de esta cotización.
+    pub note_number: Option<String>,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
 }
 
 impl AppState {
@@ -225,11 +243,17 @@ impl AppState {
         let sale_notes = db::load_sale_notes(&conn).expect("leer notas de venta");
         let quote_counters = db::load_counters(&conn, "quote").unwrap_or_default();
         let sale_note_counters = db::load_counters(&conn, "sale_note").unwrap_or_default();
+        let direct_quotes = db::load_direct_quotes(&conn)
+            .expect("leer cotizaciones individuales")
+            .into_iter()
+            .map(|q| (q.id, q))
+            .collect();
 
         Self {
             db: conn,
             catalog,
             assemblies,
+            direct_quotes,
             list_rate,
             rate_override,
             quote_counters,
@@ -240,6 +264,10 @@ impl AppState {
 
     fn persist_assembly(&self, asm: &Assembly) {
         db::upsert_assembly(&self.db, asm).expect("persistir ensamble");
+    }
+
+    fn persist_direct_quote(&self, quote: &DirectQuote) {
+        db::upsert_direct_quote(&self.db, quote).expect("persistir cotización individual");
     }
 
     fn set_counter_db(&self, scope: &str, day: &str, value: u32) {
@@ -940,6 +968,167 @@ impl AppState {
         existed
     }
 
+    // -----------------------------------------------------------------
+    // Cotizaciones individuales (flujo de ventas)
+    // -----------------------------------------------------------------
+
+    pub fn direct_quote(&self, id: Uuid) -> Option<&DirectQuote> {
+        self.direct_quotes.get(&id)
+    }
+
+    /// Lista para el selector, de la más reciente a la más antigua.
+    pub fn direct_quotes(&self) -> Vec<DirectQuoteSummary> {
+        let mut list: Vec<DirectQuoteSummary> = self
+            .direct_quotes
+            .values()
+            .map(|q| DirectQuoteSummary {
+                id: q.id,
+                quote_number: q.quote_number.clone(),
+                client_name: q.client_name.clone(),
+                item_count: q.item_count(),
+                total_quantity: q.total_quantity(),
+                note_number: q.note_number.clone(),
+                updated_at: q.updated_at,
+            })
+            .collect();
+        list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        list
+    }
+
+    /// Alta de una cotización individual. El cliente y quién atiende son
+    /// opcionales aquí (la hoja los pide antes de exportar).
+    pub fn create_direct_quote(
+        &mut self,
+        client_name: Option<String>,
+        attended_by: Option<String>,
+    ) -> DirectQuote {
+        let quote = DirectQuote::new(client_name, attended_by);
+        self.direct_quotes.insert(quote.id, quote.clone());
+        self.persist_direct_quote(&quote);
+        quote
+    }
+
+    /// Fija la cantidad de un producto en el carrito (0 lo quita). No se
+    /// puede pedir más de lo vendible por venta individual; reducir o quitar
+    /// siempre se permite, para poder corregir un carrito cuyo producto se
+    /// agotó después.
+    pub fn set_direct_quote_item(
+        &mut self,
+        quote_id: Uuid,
+        component_id: Uuid,
+        quantity: u32,
+    ) -> Result<DirectQuote, String> {
+        let component = self
+            .catalog
+            .get_component(&component_id)
+            .cloned()
+            .ok_or_else(|| "Componente no encontrado en el catálogo".to_string())?;
+        let quote = self
+            .direct_quotes
+            .get_mut(&quote_id)
+            .ok_or_else(|| "Cotización individual no encontrada".to_string())?;
+        let actual = quote.item(component_id).map(|i| i.quantity).unwrap_or(0);
+        if quantity > actual && quantity > component.stock_individual_total {
+            return Err(format!(
+                "Sin inventario suficiente: {} (pedido {}, disponible {}).",
+                component.sku, quantity, component.stock_individual_total
+            ));
+        }
+        // Una partida nueva de un producto dado de alta como USADO nace
+        // marcada: la hoja debe imprimir su marca y garantía de 6 meses.
+        let marca_usado = actual == 0
+            && quantity > 0
+            && component.condition == crate::domain::component::Condition::Usado;
+        quote.set_quantity(component_id, quantity);
+        if marca_usado {
+            quote.set_item_used(component_id, true);
+        }
+        let clone = quote.clone();
+        self.persist_direct_quote(&clone);
+        Ok(clone)
+    }
+
+    /// Marca (o desmarca) una partida como usada / reacondicionada.
+    pub fn set_direct_quote_item_used(
+        &mut self,
+        quote_id: Uuid,
+        component_id: Uuid,
+        used: bool,
+    ) -> Result<DirectQuote, String> {
+        let quote = self
+            .direct_quotes
+            .get_mut(&quote_id)
+            .ok_or_else(|| "Cotización individual no encontrada".to_string())?;
+        if !quote.set_item_used(component_id, used) {
+            return Err("El producto no está en este carrito.".into());
+        }
+        let clone = quote.clone();
+        self.persist_direct_quote(&clone);
+        Ok(clone)
+    }
+
+    /// Cliente al que va dirigida la hoja (None o vacío lo quita).
+    pub fn set_direct_quote_client(
+        &mut self,
+        quote_id: Uuid,
+        client_name: Option<String>,
+    ) -> Result<DirectQuote, String> {
+        let quote = self
+            .direct_quotes
+            .get_mut(&quote_id)
+            .ok_or_else(|| "Cotización individual no encontrada".to_string())?;
+        quote.set_client_name(client_name);
+        let clone = quote.clone();
+        self.persist_direct_quote(&clone);
+        Ok(clone)
+    }
+
+    /// Quién atiende la cotización (None o vacío lo quita).
+    pub fn set_direct_quote_attended_by(
+        &mut self,
+        quote_id: Uuid,
+        attended_by: Option<String>,
+    ) -> Result<DirectQuote, String> {
+        let quote = self
+            .direct_quotes
+            .get_mut(&quote_id)
+            .ok_or_else(|| "Cotización individual no encontrada".to_string())?;
+        quote.set_attended_by(attended_by);
+        let clone = quote.clone();
+        self.persist_direct_quote(&clone);
+        Ok(clone)
+    }
+
+    /// Asigna el folio del día (DDMMYY-N) con el MISMO contador que las
+    /// cotizaciones de ensamble: no se repite entre los dos flujos.
+    pub fn assign_direct_quote_number(&mut self, quote_id: Uuid) -> Result<String, String> {
+        let number = self.next_quote_number();
+        let quote = self
+            .direct_quotes
+            .get_mut(&quote_id)
+            .ok_or_else(|| "Cotización individual no encontrada".to_string())?;
+        quote.quote_number = Some(number.clone());
+        let clone = quote.clone();
+        self.persist_direct_quote(&clone);
+        Ok(number)
+    }
+
+    /// Borra la cotización y su carrito. Si ya tuvo nota de venta se
+    /// conserva: la nota depende de ella.
+    pub fn delete_direct_quote(&mut self, quote_id: Uuid) -> Result<bool, String> {
+        let quote = self
+            .direct_quotes
+            .get(&quote_id)
+            .ok_or_else(|| "Cotización individual no encontrada".to_string())?;
+        if quote.note_number.is_some() {
+            return Err(
+                "Esta cotización ya tiene nota de venta emitida y no se puede borrar.".into(),
+            );
+        }
+        db::delete_direct_quote(&self.db, &quote_id.to_string()).map_err(|e| e.to_string())?;
+        Ok(self.direct_quotes.remove(&quote_id).is_some())
+    }
+
     pub fn next_quote_number(&mut self) -> String {
         let today = chrono::Local::now().date_naive();
         let key = today.format("%Y-%m-%d").to_string();
@@ -962,7 +1151,7 @@ impl AppState {
 
     pub fn record_sale_note(
         &mut self,
-        record: crate::domain::sale::SaleNoteRecord,
+        mut record: crate::domain::sale::SaleNoteRecord,
     ) -> Result<crate::domain::sale::SaleNoteRecord, String> {
         if let Some(id) = record.assembly_id {
             let asm = self
@@ -995,7 +1184,25 @@ impl AppState {
                 ));
             }
         }
+        // Nota de una cotización individual: se liga a su folio y la
+        // cotización recuerda la nota, que a partir de ahí no se borra.
+        if let Some(id) = record.direct_quote_id {
+            let quote = self
+                .direct_quotes
+                .get(&id)
+                .ok_or_else(|| "Cotización individual no encontrada".to_string())?;
+            if record.quote_number.is_none() {
+                record.quote_number = quote.quote_number.clone();
+            }
+        }
         db::insert_sale_note(&self.db, &record).map_err(|e| e.to_string())?;
+        if let Some(id) = record.direct_quote_id {
+            if let Some(quote) = self.direct_quotes.get_mut(&id) {
+                quote.note_number = Some(record.number.clone());
+                let clone = quote.clone();
+                self.persist_direct_quote(&clone);
+            }
+        }
         self.sale_notes.push(record.clone());
         Ok(record)
     }
@@ -1622,6 +1829,7 @@ mod tests {
                 number: n1.clone(),
                 quote_number: Some("151026-1".into()),
                 assembly_id: Some(asm.id),
+                direct_quote_id: None,
                 created_at: chrono::Utc::now(),
                 lines: vec![],
             })
@@ -2544,6 +2752,93 @@ mod tests {
         let copia = reloaded.duplicate_assembly(asm.id).unwrap();
         assert_eq!(copia.client_name, None);
         assert!(copia.items(Slot::Gpu)[0].used);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// La cotización individual persiste su carrito (con el orden y las
+    /// marcas de usado), reparte el folio con los ensambles desde el mismo
+    /// contador, y su nota queda ligada al folio y le impide borrarse.
+    #[test]
+    fn direct_quote_persists_shares_folio_counter_and_links_its_note() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let psu = state.find_by_sku("PSU-650-TEST").unwrap();
+        assert_eq!(psu.stock_individual_total, 5);
+
+        let dq = state
+            .create_direct_quote(Some(" María López ".into()), Some("Ana".into()));
+        assert_eq!(dq.client_name.as_deref(), Some("María López"));
+        state.set_direct_quote_item(dq.id, psu.id, 2).unwrap();
+        // Tope por existencia vendible; reducir o quitar siempre se permite.
+        let err = state.set_direct_quote_item(dq.id, psu.id, 6).unwrap_err();
+        assert!(err.contains("disponible 5"), "{err}");
+        state.set_direct_quote_item(dq.id, psu.id, 1).unwrap();
+
+        // El folio sale del MISMO contador que las cotizaciones de ensamble.
+        let asm = state.create_assembly("Base".into(), QuoteType::Personalizado);
+        let n1 = state.assign_quote_number(asm.id).unwrap();
+        let n2 = state.assign_direct_quote_number(dq.id).unwrap();
+        let sufijo = |s: &str| s.rsplit('-').next().unwrap().to_string();
+        assert_eq!(sufijo(&n1), "1");
+        assert_eq!(sufijo(&n2), "2", "sigue al folio del ensamble");
+
+        // Un producto dado de alta como USADO nace marcado en el carrito.
+        let gpu = state
+            .add_manual_component(NewComponentInput {
+                description: "GPU USADA".into(),
+                sku: Some("GPU-USADA-1".into()),
+                brand: None,
+                kind: crate::domain::component::ComponentKind::Gpu,
+                price_amount: "500".into(),
+                price_currency: crate::domain::money::Currency::Mxp,
+                condition: crate::domain::component::Condition::Usado,
+                specs: crate::domain::component::Specs::default(),
+                supplier: Some("pch".into()),
+                stock: Some(3),
+            })
+            .unwrap();
+        state.set_direct_quote_item(dq.id, gpu.id, 1).unwrap();
+        assert!(state.direct_quote(dq.id).unwrap().item(gpu.id).unwrap().used);
+
+        // Recargar conserva carrito (en orden), folio y quién atiende.
+        let mut reloaded = AppState::load(Some(SEED), dir.clone());
+        let guardada = reloaded.direct_quote(dq.id).unwrap().clone();
+        assert_eq!(guardada.quote_number.as_deref(), Some(n2.as_str()));
+        assert_eq!(guardada.attended_by.as_deref(), Some("Ana"));
+        assert_eq!(guardada.items.len(), 2);
+        assert_eq!(guardada.items[0].component_id, psu.id);
+        assert_eq!(guardada.items[0].quantity, 1);
+        assert!(!guardada.items[0].used);
+        assert!(guardada.items[1].used);
+        let lista = reloaded.direct_quotes();
+        assert_eq!(lista.len(), 1);
+        assert_eq!(lista[0].item_count, 2);
+        assert_eq!(lista[0].total_quantity, 2);
+        assert_eq!(lista[0].note_number, None);
+
+        // Emitir la nota la liga al folio y bloquea borrar la cotización.
+        let nota = reloaded
+            .record_sale_note(crate::domain::sale::SaleNoteRecord {
+                number: "01122026-1".into(),
+                quote_number: None,
+                assembly_id: None,
+                direct_quote_id: Some(dq.id),
+                created_at: chrono::Utc::now(),
+                lines: vec![],
+            })
+            .unwrap();
+        assert_eq!(nota.quote_number.as_deref(), Some(n2.as_str()));
+        assert_eq!(
+            reloaded.direct_quote(dq.id).unwrap().note_number.as_deref(),
+            Some("01122026-1")
+        );
+        let err = reloaded.delete_direct_quote(dq.id).unwrap_err();
+        assert!(err.contains("nota de venta"), "{err}");
+
+        // Sin nota emitida sí se borra.
+        let otra = reloaded.create_direct_quote(None, None);
+        assert!(reloaded.delete_direct_quote(otra.id).unwrap());
+        assert_eq!(reloaded.direct_quotes().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

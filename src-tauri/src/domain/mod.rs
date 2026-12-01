@@ -6,6 +6,7 @@ pub mod assembly;
 pub mod cart;
 pub mod component;
 pub mod cost;
+pub mod direct_quote;
 pub mod money;
 pub mod profit;
 pub mod quote;
