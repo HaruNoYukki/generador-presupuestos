@@ -83,7 +83,7 @@ pub struct CvaImportResult {
     pub out_of_stock: Vec<OutOfStockHit>,
 }
 
-/// Resultado de «Actualizar preensamble» para un SKU del feed CVA.
+/// Resultado de «Actualizar cotización» para un SKU del feed CVA.
 #[derive(Debug, Clone, Serialize)]
 pub struct RefreshItem {
     pub sku: String,
@@ -99,7 +99,7 @@ pub struct RefreshItem {
     pub promo_description: Option<String>,
 }
 
-/// Reporte completo de la actualización de un preensamble.
+/// Reporte completo de la actualización de una cotización.
 #[derive(Debug, Clone, Serialize)]
 pub struct AssemblyRefreshReport {
     pub items: Vec<RefreshItem>,
@@ -815,7 +815,7 @@ impl AppState {
         Ok(clone)
     }
 
-    /// SKUs del preensamble cuya oferta ELEGIDA es CVA (renglón fijado o,
+    /// SKUs de la cotización cuya oferta ELEGIDA es CVA (renglón fijado o,
     /// si no, la mejor oferta), deduplicados en orden de aparición.
     /// Los arroba los actualiza el XLSX y los pch/manual la aprobación.
     pub fn assembly_cva_skus(&self, id: Uuid) -> Vec<String> {
@@ -844,10 +844,11 @@ impl AppState {
         out
     }
 
-    /// Actualiza precios y existencias de los componentes CVA de un
-    /// preensamble consultando el feed XML SKU por SKU, y aplica los
-    /// cambios al catálogo. Parcial: NO barre existencias. Devuelve el
-    /// detalle por SKU + el informe de ensambles afectados.
+    /// Actualiza precios y existencias de los componentes CVA de una
+    /// cotización (preensamble o personalizado) consultando el feed XML SKU
+    /// por SKU, y aplica los cambios al catálogo. Parcial: NO barre
+    /// existencias. Devuelve el detalle por SKU + el informe de ensambles
+    /// afectados.
     pub fn refresh_assembly_feed(
         &mut self,
         id: Uuid,
@@ -862,7 +863,7 @@ impl AppState {
         }
         let skus = self.assembly_cva_skus(id);
         if skus.is_empty() {
-            return Err("Este preensamble no tiene componentes de CVA que actualizar.".into());
+            return Err("Esta cotización no tiene componentes de CVA que actualizar.".into());
         }
 
         let mut products: Vec<crate::suppliers::ParsedProduct> = Vec::new();
@@ -940,7 +941,7 @@ impl AppState {
             components,
             None,
             chrono::Local::now().date_naive().to_string(),
-            "Feed XML CVA (actualización de preensamble)".to_string(),
+            "Feed XML CVA (actualización de cotización)".to_string(),
             None,
             Some(&promos),
         )?;

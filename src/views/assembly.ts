@@ -672,9 +672,9 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
   }
 
   // ------------------------------------------------------------------
-  // Actualizar preensamble: renovación + refresh CVA/arroba/PCH
+  // Actualizar cotización: renovación (solo preensambles) + refresh CVA/arroba/PCH
   // ------------------------------------------------------------------
-  function openRefreshWizard() {
+  async function openRefreshWizard() {
     if (!current) return;
     const map = byId();
     const buckets: { cva: string[]; arroba: string[]; pch: { desc: string; sku: string }[] } = {
@@ -694,6 +694,7 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
     const summary = assemblies.find((a) => a.id === current!.id);
     const caducada = summary?.status === 'caducada';
     const id = current.id;
+    const esPre = current.quote_type === 'preensamble';
 
     const statusLine = el('p', { class: 'muted' }, 'Listo para actualizar.');
     const notice = el('p', { class: 'muted small' });
@@ -729,10 +730,16 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
       errorBox.textContent = '';
       const avisos: string[] = [];
       try {
-        if (caducada) {
+        // La renovación de vigencia es EXCLUSIVA de los preensambles: en un
+        // personalizado caducado se actualizan precios, pero sigue sin poder
+        // venderse (no se renueva).
+        if (caducada && esPre) {
           statusLine.textContent = 'Renovando vigencia…';
           await api.renewAssembly(id);
+        } else if (caducada) {
+          avisos.push('Este personalizado está caducado: se actualizan precios, pero no se puede vender. Genera uno nuevo.');
         }
+        // La lista de arroba se pide cuando hay piezas de arroba.
         if (buckets.arroba.length > 0) {
           statusLine.textContent = 'Pide el XLSX de arroba…';
           try {
@@ -753,10 +760,14 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
             avisos.push(`arroba SIN actualizar (${String(e)}).`);
           }
         }
+        // CVA siempre por SKU vía feed XML; sin SKUs de CVA se omite sin error.
+        let report: AssemblyRefreshReport;
         if (buckets.cva.length > 0) {
           statusLine.textContent = `Consultando el feed de CVA (${buckets.cva.length} SKU)…`;
+          report = await api.refreshAssemblyFeed(id);
+        } else {
+          report = { items: [], skipped: 0, not_found: 0, out_of_stock: [] };
         }
-        const report = await api.refreshAssemblyFeed(id);
         await loadAssemblies(id);
         renderReport(report, avisos);
       } catch (e) {
@@ -809,9 +820,11 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
 
     const body = el('div', { class: 'form' },
       el('p', { class: 'muted small' },
-        caducada
+        caducada && esPre
           ? 'El preensamble está CADUCADO: se renovará la vigencia (nueva fecha de expiración) y deberás re-confirmarlo.'
-          : 'El preensamble está vigente: solo se refrescan precios y existencias.'),
+          : caducada
+            ? 'Este personalizado está CADUCADO: se actualizan precios, pero no se puede vender. Genera uno nuevo.'
+            : 'La cotización está vigente: solo se refrescan precios y existencias.'),
       el('div', { class: 'rate-rows' },
         el('div', { class: 'rate-row' },
           el('span', { class: 'muted' }, icon(Globe), ' CVA (feed XML: precios y existencias)'),
@@ -830,7 +843,7 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
       el('div', { class: 'form-actions' }, runBtn),
       reportZone,
     );
-    modal('Actualizar preensamble', body);
+    modal('Actualizar cotización', body);
   }
 
   function renderHeader() {
@@ -999,10 +1012,18 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
       await loadAssemblies(current.id);
     });
 
-    const refreshBtn = current?.quote_type === 'preensamble'
-      ? el('button', { class: 'btn btn-outline', title: 'Renueva la vigencia si está caducado y actualiza precios/existencias (CVA vía feed XML, arroba con el XLSX, PCH con tu aprobación)' }, icon(RefreshCw), 'Actualizar')
+    // «Actualizar» existe para preensambles Y personalizados: CVA por SKU
+    // vía feed XML, arroba con el XLSX solo si no está la lista del día,
+    // PCH con aprobación manual. La renovación de vigencia queda exclusiva
+    // de los preensambles.
+    const refreshBtn = current
+      && (current.quote_type === 'preensamble' || current.quote_type === 'personalizado')
+      ? el('button', {
+          class: 'btn btn-outline',
+          title: 'Actualiza precios y existencias (CVA por SKU vía feed XML, arroba con el XLSX solo si no está la lista del día, PCH con tu aprobación)',
+        }, icon(RefreshCw), 'Actualizar')
       : null;
-    if (refreshBtn) refreshBtn.addEventListener('click', openRefreshWizard);
+    if (refreshBtn) refreshBtn.addEventListener('click', () => { void openRefreshWizard(); });
 
     const renameBtn = el('button', { class: 'btn btn-outline' }, 'Renombrar');
     renameBtn.addEventListener('click', () => {
