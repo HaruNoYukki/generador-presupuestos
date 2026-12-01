@@ -314,11 +314,14 @@ pub fn list_assemblies(state: State<'_, SharedState>) -> CmdResult<Vec<AssemblyS
     Ok(s.assemblies().iter().map(|a| summarize(a, &s)).collect())
 }
 
+/// Alta de una cotización. `client_name` es el cliente al que va dirigida
+/// (los personalizados lo piden desde el alta; los preensambles van sin él).
 #[tauri::command(async)]
 pub fn create_assembly(
     state: State<'_, SharedState>,
     name: String,
     quote_type: Option<String>,
+    client_name: Option<String>,
 ) -> CmdResult<Assembly> {
     use crate::domain::assembly::QuoteType;
     let mut s = state.0.lock().unwrap();
@@ -326,7 +329,35 @@ pub fn create_assembly(
         Some("preensamble") => QuoteType::Preensamble,
         _ => QuoteType::Personalizado,
     };
-    Ok(s.create_assembly(name, quote_type))
+    Ok(s.create_assembly_for(name, quote_type, client_name))
+}
+
+/// Cliente al que va dirigida la cotización (vacío lo quita).
+#[tauri::command(async)]
+pub fn set_assembly_client(
+    state: State<'_, SharedState>,
+    id: String,
+    client_name: Option<String>,
+) -> CmdResult<Assembly> {
+    let mut s = state.0.lock().unwrap();
+    let id = parse_uuid(&id)?;
+    s.set_assembly_client(id, client_name)
+}
+
+/// Marca (o desmarca) una partida del ensamble como usada / reacondicionada.
+#[tauri::command(async)]
+pub fn set_assembly_item_used(
+    state: State<'_, SharedState>,
+    assembly_id: String,
+    slot: String,
+    component_id: String,
+    used: bool,
+) -> CmdResult<Assembly> {
+    let mut s = state.0.lock().unwrap();
+    let assembly_id = parse_uuid(&assembly_id)?;
+    let slot = Slot::parse(&slot).ok_or_else(|| format!("Slot desconocido: {slot}"))?;
+    let component_id = parse_uuid(&component_id)?;
+    s.set_assembly_item_used(assembly_id, slot, component_id, used)
 }
 
 /// Duplica un ensamble (normalmente preensamble) como PERSONALIZADO.

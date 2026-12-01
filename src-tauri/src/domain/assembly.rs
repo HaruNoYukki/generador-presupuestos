@@ -119,12 +119,15 @@ impl Slot {
 /// `supplier` = None usa la mejor oferta (menor precio disponible);
 /// Some(folio) fija la compra a un proveedor concreto aunque no sea el
 /// más barato (opción de "cambiar de proveedor" en el picker).
+/// `used` marca la pieza como usada o reacondicionada en la cotización.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AssemblyItem {
     pub component_id: Uuid,
     pub quantity: u32,
     #[serde(default)]
     pub supplier: Option<String>,
+    #[serde(default)]
+    pub used: bool,
 }
 
 /// Ensamble (presupuesto de una computadora).
@@ -199,6 +202,10 @@ pub struct Assembly {
     /// (p. ej. "#151026-1 Preensamble Gamer").
     #[serde(default)]
     pub based_on: Option<String>,
+    /// Cliente al que va dirigida la cotización. Los preensambles son
+    /// plantilla y nacen sin cliente; se captura al generar la hoja.
+    #[serde(default)]
+    pub client_name: Option<String>,
     pub slots: BTreeMap<Slot, Vec<AssemblyItem>>,
 }
 
@@ -223,6 +230,7 @@ impl Assembly {
             in_fabrication: false,
             quote_number: None,
             based_on: None,
+            client_name: None,
             slots,
         }
     }
@@ -269,6 +277,14 @@ impl Assembly {
             });
         }
         let component_id = component.id;
+        // La marca de usado es de la partida: sobrevive a los cambios de
+        // cantidad (la partida se reconstruye abajo).
+        let used = self
+            .items(slot)
+            .iter()
+            .find(|i| i.component_id == component_id)
+            .map(|i| i.used)
+            .unwrap_or(false);
         let items = self.slots.entry(slot).or_default();
         items.retain(|i| i.component_id != component_id);
         if quantity > 0 {
@@ -276,10 +292,39 @@ impl Assembly {
                 component_id,
                 quantity,
                 supplier,
+                used,
             });
         }
         self.touch();
         Ok(())
+    }
+
+    /// Marca (o desmarca) una partida como usada / reacondicionada.
+    /// Devuelve `false` si el componente no está en el slot.
+    pub fn set_item_used(&mut self, slot: Slot, component_id: Uuid, used: bool) -> bool {
+        let found = self
+            .slots
+            .get_mut(&slot)
+            .and_then(|items| {
+                items
+                    .iter_mut()
+                    .find(|i| i.component_id == component_id)
+                    .map(|item| item.used = used)
+            })
+            .is_some();
+        if found {
+            self.touch();
+        }
+        found
+    }
+
+    /// Cliente al que va dirigida la cotización. Vacío o solo espacios
+    /// equivale a sin cliente.
+    pub fn set_client_name(&mut self, name: Option<String>) {
+        self.client_name = name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self.touch();
     }
 
     pub fn clear_slot(&mut self, slot: Slot) {
@@ -945,7 +990,12 @@ mod tests {
         assert!(matches!(err, AssemblyError::SodimmNotForDesktop));
         // Y si ya quedó persistida en un ensamble, la validación la marca
         let mut cat = FakeCatalog::default();
-        let items = vec![super::AssemblyItem { component_id: sodimm.id, quantity: 1, supplier: None }];
+        let items = vec![super::AssemblyItem {
+            component_id: sodimm.id,
+            quantity: 1,
+            supplier: None,
+            used: false,
+        }];
         asm.slots.insert(Slot::Ram, items);
         cat.map.insert(sodimm.id, sodimm);
         let report = validate(&asm, &cat);
@@ -956,6 +1006,35 @@ mod tests {
         let mut asm2 = Assembly::new("Con DIMM", QuoteType::Personalizado);
         asm2.set_quantity(Slot::Ram, &dimm, 1, None).unwrap();
         assert!(asm2.is_filled(Slot::Ram));
+    }
+
+    #[test]
+    fn used_mark_belongs_to_the_item_and_survives_quantity_changes() {
+        let cpu = comp(Uuid::new_v4(), ComponentKind::Cpu, Specs::default());
+        let mut asm = Assembly::new("Con usados", QuoteType::Personalizado);
+        asm.set_quantity(Slot::Cpu, &cpu, 1, None).unwrap();
+        assert!(!asm.items(Slot::Cpu)[0].used, "sin marca por defecto");
+
+        assert!(asm.set_item_used(Slot::Cpu, cpu.id, true));
+        // Cambiar la cantidad reconstruye la partida: la marca se conserva.
+        asm.set_quantity(Slot::Cpu, &cpu, 2, None).unwrap();
+        assert!(asm.items(Slot::Cpu)[0].used);
+        // Quitarla y volverla a poner sí la arranca de cero.
+        asm.set_quantity(Slot::Cpu, &cpu, 0, None).unwrap();
+        asm.set_quantity(Slot::Cpu, &cpu, 1, None).unwrap();
+        assert!(!asm.items(Slot::Cpu)[0].used);
+        // Marcar un componente que no está en el slot no hace nada.
+        assert!(!asm.set_item_used(Slot::Cpu, Uuid::new_v4(), true));
+    }
+
+    #[test]
+    fn client_name_is_trimmed_and_blank_clears_it() {
+        let mut asm = Assembly::new("Para alguien", QuoteType::Personalizado);
+        assert_eq!(asm.client_name, None);
+        asm.set_client_name(Some("  María López ".into()));
+        assert_eq!(asm.client_name.as_deref(), Some("María López"));
+        asm.set_client_name(Some("   ".into()));
+        assert_eq!(asm.client_name, None);
     }
 
     #[test]

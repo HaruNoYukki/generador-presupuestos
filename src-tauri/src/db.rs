@@ -142,7 +142,34 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     if version < 10 {
         migrate_v10_offer_promos(conn)?;
     }
-    conn.pragma_update(None, "user_version", 10)?;
+    if version < 11 {
+        migrate_v11_quote_data(conn)?;
+    }
+    conn.pragma_update(None, "user_version", 11)?;
+    Ok(())
+}
+
+/// v11: datos de la hoja de cotización. `assemblies.client_name` es el
+/// cliente al que va dirigida (NULL en preensambles, que son plantilla);
+/// `assembly_items.used` marca la partida como usada o reacondicionada
+/// (la hoja imprime la marca y su garantía de 6 meses).
+fn migrate_v11_quote_data(conn: &Connection) -> rusqlite::Result<()> {
+    let column = |table: &str, name: &str| -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+            params![table, name],
+            |r| r.get(0),
+        )
+        .unwrap_or(0)
+    };
+    if column("assemblies", "client_name") == 0 {
+        conn.execute_batch("ALTER TABLE assemblies ADD COLUMN client_name TEXT;")?;
+    }
+    if column("assembly_items", "used") == 0 {
+        conn.execute_batch(
+            "ALTER TABLE assembly_items ADD COLUMN used INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
     Ok(())
 }
 
@@ -1434,8 +1461,8 @@ pub fn count_raw_title_candidates(conn: &Connection) -> i64 {
 pub fn upsert_assembly(conn: &Connection, a: &Assembly) -> rusqlite::Result<()> {
     let mut up = conn.prepare_cached(
         "INSERT INTO assemblies (id, name, created_at, updated_at, confirmed_at,
-            quote_type, in_fabrication, quote_number, based_on)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+            quote_type, in_fabrication, quote_number, based_on, client_name)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
          ON CONFLICT(id) DO UPDATE SET
             name = excluded.name,
             created_at = excluded.created_at,
@@ -1444,7 +1471,8 @@ pub fn upsert_assembly(conn: &Connection, a: &Assembly) -> rusqlite::Result<()> 
             quote_type = excluded.quote_type,
             in_fabrication = excluded.in_fabrication,
             quote_number = excluded.quote_number,
-            based_on = excluded.based_on",
+            based_on = excluded.based_on,
+            client_name = excluded.client_name",
     )?;
     up.execute(params![
         a.id.to_string(),
@@ -1456,14 +1484,15 @@ pub fn upsert_assembly(conn: &Connection, a: &Assembly) -> rusqlite::Result<()> 
         a.in_fabrication as i64,
         a.quote_number,
         a.based_on,
+        a.client_name,
     ])?;
     let mut del = conn.prepare_cached(
         "DELETE FROM assembly_items WHERE assembly_id = ?1",
     )?;
     del.execute(params![a.id.to_string()])?;
     let mut ins = conn.prepare_cached(
-        "INSERT INTO assembly_items (assembly_id, slot, component_id, quantity, supplier)
-         VALUES (?1,?2,?3,?4,?5)",
+        "INSERT INTO assembly_items (assembly_id, slot, component_id, quantity, supplier, used)
+         VALUES (?1,?2,?3,?4,?5,?6)",
     )?;
     for (slot, items) in &a.slots {
         for item in items {
@@ -1473,6 +1502,7 @@ pub fn upsert_assembly(conn: &Connection, a: &Assembly) -> rusqlite::Result<()> 
                 item.component_id.to_string(),
                 item.quantity as i64,
                 item.supplier,
+                item.used as i64,
             ])?;
         }
     }
@@ -1487,7 +1517,7 @@ pub fn load_assemblies(conn: &Connection) -> rusqlite::Result<Vec<Assembly>> {
     let mut assemblies = BTreeMap::new();
     let mut stmt = conn.prepare(
         "SELECT id, name, created_at, updated_at, confirmed_at, quote_type,
-                in_fabrication, quote_number, based_on
+                in_fabrication, quote_number, based_on, client_name
          FROM assemblies ORDER BY updated_at DESC",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -1514,6 +1544,7 @@ pub fn load_assemblies(conn: &Connection) -> rusqlite::Result<Vec<Assembly>> {
                 in_fabrication: row.get::<_, i64>("in_fabrication")? != 0,
                 quote_number: row.get("quote_number")?,
                 based_on: row.get("based_on")?,
+                client_name: row.get("client_name")?,
                 slots: BTreeMap::new(),
             },
         ))
@@ -1525,7 +1556,7 @@ pub fn load_assemblies(conn: &Connection) -> rusqlite::Result<Vec<Assembly>> {
     drop(stmt);
 
     let mut stmt = conn.prepare(
-        "SELECT assembly_id, slot, component_id, quantity, supplier
+        "SELECT assembly_id, slot, component_id, quantity, supplier, used
          FROM assembly_items",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -1535,10 +1566,11 @@ pub fn load_assemblies(conn: &Connection) -> rusqlite::Result<Vec<Assembly>> {
             row.get::<_, String>(2)?,
             row.get::<_, i64>(3)?,
             row.get::<_, Option<String>>(4)?,
+            row.get::<_, i64>(5)?,
         ))
     })?;
     for row in rows {
-        let (assembly_id, slot_s, component_id, quantity, supplier) = row?;
+        let (assembly_id, slot_s, component_id, quantity, supplier, used) = row?;
         if let Some(asm) = assemblies.get_mut(&assembly_id) {
             let slot: Slot = serde_json::from_value(serde_json::Value::String(slot_s))
                 .unwrap_or(Slot::Storage);
@@ -1546,6 +1578,7 @@ pub fn load_assemblies(conn: &Connection) -> rusqlite::Result<Vec<Assembly>> {
                 component_id: uuid::Uuid::parse_str(&component_id).unwrap_or_default(),
                 quantity: quantity.max(0) as u32,
                 supplier,
+                used: used != 0,
             };
             asm.slots.entry(slot).or_default().push(item);
         }
@@ -1892,6 +1925,8 @@ mod tests {
         asm.set_quantity(Slot::Psu, &p, 2, None).unwrap();
         asm.confirmed_at = Some(chrono::Utc::now());
         asm.quote_number = Some("161026-1".into());
+        asm.set_client_name(Some("María López".into()));
+        asm.set_item_used(Slot::Psu, p.id, true);
         upsert_assembly(&c, &asm).unwrap();
 
         let loaded = load_assemblies(&c).unwrap();
@@ -1900,6 +1935,18 @@ mod tests {
         assert_eq!(loaded[0].quote_type, QuoteType::Preensamble);
         assert_eq!(loaded[0].total_quantity(Slot::Psu), 2);
         assert!(loaded[0].confirmed_at.is_some());
+        // v11: cliente de la hoja y marca de usado por partida.
+        assert_eq!(loaded[0].client_name.as_deref(), Some("María López"));
+        assert!(loaded[0].items(Slot::Psu)[0].used);
+
+        // Un ensamble de antes de la migración nace sin cliente y sin marcas.
+        let mut viejo = Assembly::new("Sin datos nuevos", QuoteType::Personalizado);
+        viejo.set_quantity(Slot::Psu, &p, 1, None).unwrap();
+        upsert_assembly(&c, &viejo).unwrap();
+        let loaded = load_assemblies(&c).unwrap();
+        let viejo = loaded.iter().find(|a| a.name == "Sin datos nuevos").unwrap();
+        assert_eq!(viejo.client_name, None);
+        assert!(!viejo.items(Slot::Psu)[0].used);
     }
 
     #[test]

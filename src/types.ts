@@ -231,6 +231,8 @@ export interface AssemblyItem {
   quantity: number;
   /** Proveedor elegido para esta partida (null = mejor precio). */
   supplier?: string | null;
+  /** Pieza usada o reacondicionada: la cotización imprime su marca. */
+  used?: boolean;
 }
 
 export type QuoteType = 'preensamble' | 'personalizado';
@@ -247,6 +249,8 @@ export interface Assembly {
   quote_number: string | null;
   /** Origen de un personalizado creado desde un preensamble. */
   based_on: string | null;
+  /** Cliente al que va dirigida la cotización (los preensambles van sin él). */
+  client_name: string | null;
   slots: Partial<Record<SlotId, AssemblyItem[]>>;
 }
 
@@ -328,6 +332,67 @@ export interface ProfitReport {
   adjustment_per_line: string | null;
   lines: ProfitLine[];
   totals: ProfitTotals;
+}
+
+/** Trato al cliente en los textos de la hoja. */
+export type Trato = 'tu' | 'usted';
+
+/** Ajustes de la cotización (Ajustes → Cotización). Los importes son el
+ *  Decimal del backend, en texto. */
+export interface QuoteSettings {
+  /** Comisión mensual del proveedor de pagos, en porcentaje (1 = 1%). */
+  tasa_mensual: string;
+  /** Plazos activos de meses sin intereses, de menor a mayor. */
+  meses: number[];
+  trato: Trato;
+  razon_social: string;
+  rfc: string;
+}
+
+/** Pagos iguales de un plazo sin intereses. */
+export interface PagoMsi {
+  meses: number;
+  /** Pago mensual (los primeros `meses − 1`). */
+  pago: string;
+  /** Solo si difiere del pago mensual: absorbe el residuo de centavos. */
+  ultimo_pago: string | null;
+  /** Suma de los pagos: siempre el total de la hoja. */
+  total: string;
+}
+
+/** Precio de la hoja con la comisión cargada y su plan de pagos. El
+ *  descuento de contado es la diferencia con el precio base. */
+export interface PrecioLista {
+  /** Comisión cargada, en porcentaje; es también el descuento de contado. */
+  comision_pct: string;
+  /** Recargo implícito sobre el precio base, en porcentaje. */
+  recargo_pct: string;
+  /** Plazo que fija la comisión cargada: el más largo activo. */
+  plazo_referencia: number;
+  /** Precio cargado de cada renglón, en el mismo orden que los del reporte. */
+  lineas: string[];
+  /** Suma de los renglones base: el precio de contado (lo que sale de Ganancias). */
+  total_base: string;
+  /** Precio que va en la hoja. */
+  total_lista: string;
+  descuento: string;
+  /** Un plan por plazo activo, de menor a mayor. */
+  pagos: PagoMsi[];
+}
+
+/** Ajustes tal como los entrega el backend, con la vista previa que muestra
+ *  Ajustes sobre un precio base de ejemplo. */
+export interface QuoteSettingsDto extends QuoteSettings {
+  /** Plazos que la interfaz ofrece (3, 6, 9, 12 y 18 meses). */
+  meses_disponibles: number[];
+  vista_previa: PrecioLista;
+}
+
+/** Todo lo que necesita la hoja de cotización, en una sola llamada. */
+export interface QuoteData {
+  report: ProfitReport;
+  settings: QuoteSettings;
+  precio: PrecioLista;
 }
 
 export interface SaleNoteLine {

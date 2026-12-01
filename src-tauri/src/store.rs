@@ -656,7 +656,20 @@ impl AppState {
     }
 
     pub fn create_assembly(&mut self, name: String, quote_type: QuoteType) -> Assembly {
-        let asm = Assembly::new(name, quote_type);
+        self.create_assembly_for(name, quote_type, None)
+    }
+
+    /// Alta de una cotización. `client_name` es el cliente al que va
+    /// dirigida: los personalizados lo piden desde el alta; los preensambles
+    /// son plantilla y nacen sin cliente.
+    pub fn create_assembly_for(
+        &mut self,
+        name: String,
+        quote_type: QuoteType,
+        client_name: Option<String>,
+    ) -> Assembly {
+        let mut asm = Assembly::new(name, quote_type);
+        asm.set_client_name(client_name);
         self.assemblies.insert(asm.id, asm.clone());
         self.persist_assembly(&asm);
         asm
@@ -676,6 +689,9 @@ impl AppState {
         copy.quote_type = QuoteType::Personalizado;
         copy.in_fabrication = false;
         copy.quote_number = None;
+        // Las partidas (con sus marcas de usado) se copian; el cliente no:
+        // la copia es una cotización para otra persona.
+        copy.client_name = None;
         copy.based_on = Some(match source.quote_number {
             Some(ref folio) => format!("#{folio} {}", source.name),
             None => source.name.clone(),
@@ -879,6 +895,22 @@ impl AppState {
         Some(clone)
     }
 
+    /// Cliente al que va dirigida la cotización (None o vacío lo quita).
+    pub fn set_assembly_client(
+        &mut self,
+        id: Uuid,
+        client_name: Option<String>,
+    ) -> Result<Assembly, String> {
+        let asm = self
+            .assemblies
+            .get_mut(&id)
+            .ok_or_else(|| "Ensamble no encontrado".to_string())?;
+        asm.set_client_name(client_name);
+        let clone = asm.clone();
+        self.persist_assembly(&clone);
+        Ok(clone)
+    }
+
     pub fn delete_assembly(&mut self, id: Uuid) -> bool {
         let existed = self.assemblies.remove(&id).is_some();
         if existed {
@@ -1019,6 +1051,31 @@ impl AppState {
         }
         asm.set_quantity(slot, &component, quantity, supplier)
             .map_err(|e| e.to_string())?;
+        // Una partida nueva de un producto dado de alta como USADO nace
+        // marcada: la hoja debe imprimir su marca y garantía de 6 meses.
+        if actual == 0 && quantity > 0 && component.condition == crate::domain::component::Condition::Usado {
+            asm.set_item_used(slot, component_id, true);
+        }
+        let clone = asm.clone();
+        self.persist_assembly(&clone);
+        Ok(clone)
+    }
+
+    /// Marca (o desmarca) una partida como usada / reacondicionada.
+    pub fn set_assembly_item_used(
+        &mut self,
+        assembly_id: Uuid,
+        slot: Slot,
+        component_id: Uuid,
+        used: bool,
+    ) -> Result<Assembly, String> {
+        let asm = self
+            .assemblies
+            .get_mut(&assembly_id)
+            .ok_or_else(|| "Ensamble no encontrado".to_string())?;
+        if !asm.set_item_used(slot, component_id, used) {
+            return Err("El componente no está en ese slot del ensamble.".into());
+        }
         let clone = asm.clone();
         self.persist_assembly(&clone);
         Ok(clone)
@@ -2409,6 +2466,63 @@ mod tests {
         assert!(state.set_assembly_item(asm.id, Slot::Psu, psu.id, 3, None).is_err());
         let cleared = state.set_assembly_item(asm.id, Slot::Psu, psu.id, 0, None).unwrap();
         assert_eq!(cleared.total_quantity(Slot::Psu), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// La marca de usado vive en la partida y sobrevive a la base; un
+    /// producto dado de alta como USADO nace marcado en el ensamble; el
+    /// cliente de la hoja se persiste y el duplicado no lo hereda.
+    #[test]
+    fn quote_data_persists_client_and_used_marks() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let psu = state.find_by_sku("PSU-650-TEST").unwrap();
+        let asm = state.create_assembly("Marcas".into(), QuoteType::Personalizado);
+        let con_cliente = state
+            .set_assembly_client(asm.id, Some(" María López ".into()))
+            .unwrap();
+        assert_eq!(con_cliente.client_name.as_deref(), Some("María López"));
+
+        // Los de lista nacen sin marca; marcada a mano, sobrevive al cambiar
+        // la cantidad.
+        let fresh = state.set_assembly_item(asm.id, Slot::Psu, psu.id, 2, None).unwrap();
+        assert!(!fresh.items(Slot::Psu)[0].used);
+        state.set_assembly_item_used(asm.id, Slot::Psu, psu.id, true).unwrap();
+        let fresh = state.set_assembly_item(asm.id, Slot::Psu, psu.id, 1, None).unwrap();
+        assert!(fresh.items(Slot::Psu)[0].used);
+        // Marcar un componente que no está en el slot es un error.
+        assert!(state.set_assembly_item_used(asm.id, Slot::Gpu, psu.id, true).is_err());
+
+        // Un alta manual de usados nace marcada al entrar al ensamble.
+        let gpu = state
+            .add_manual_component(NewComponentInput {
+                description: "GPU USADA".into(),
+                sku: Some("GPU-USADA-1".into()),
+                brand: None,
+                kind: crate::domain::component::ComponentKind::Gpu,
+                price_amount: "500".into(),
+                price_currency: crate::domain::money::Currency::Mxp,
+                condition: crate::domain::component::Condition::Usado,
+                specs: crate::domain::component::Specs::default(),
+                supplier: Some("pch".into()),
+                stock: Some(3),
+            })
+            .unwrap();
+        let fresh = state
+            .set_assembly_item(asm.id, Slot::Gpu, gpu.id, 1, Some("pch".to_string()))
+            .unwrap();
+        assert!(fresh.items(Slot::Gpu)[0].used, "un producto USADO nace marcado");
+
+        // Recargar la base conserva cliente y marcas; el duplicado copia las
+        // marcas pero no el cliente.
+        let mut reloaded = AppState::load(Some(SEED), dir.clone());
+        let guardado = reloaded.assembly(asm.id).unwrap().clone();
+        assert_eq!(guardado.client_name.as_deref(), Some("María López"));
+        assert!(guardado.items(Slot::Psu)[0].used);
+        assert!(guardado.items(Slot::Gpu)[0].used);
+        let copia = reloaded.duplicate_assembly(asm.id).unwrap();
+        assert_eq!(copia.client_name, None);
+        assert!(copia.items(Slot::Gpu)[0].used);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

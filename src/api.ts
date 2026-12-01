@@ -12,6 +12,9 @@ import type {
   CvaFeedConfig,
   CvaImportSummary,
   ProfitReport,
+  QuoteData,
+  QuoteSettings,
+  QuoteSettingsDto,
   RateInfo,
   ValidationReport,
   XlsxImportSummary,
@@ -137,8 +140,12 @@ export const api = {
 
   setRate: (rate: string) => call<RateInfo>('set_rate', { rate }),
 
-  createAssembly: (name: string, quoteType?: string) =>
-    call<Assembly>('create_assembly', { name, quoteType: quoteType ?? null }),
+  createAssembly: (name: string, quoteType?: string, clientName?: string | null) =>
+    call<Assembly>('create_assembly', {
+      name,
+      quoteType: quoteType ?? null,
+      clientName: clientName?.trim() || null,
+    }),
 
   duplicateAssembly: (id: string) => call<Assembly>('duplicate_assembly', { id }),
 
@@ -153,6 +160,10 @@ export const api = {
 
   renameAssembly: (id: string, name: string) =>
     call<Assembly>('rename_assembly', { id, name }),
+
+  /** Cliente al que va dirigida la cotización; vacío lo quita. */
+  setAssemblyClient: (id: string, clientName: string) =>
+    call<Assembly>('set_assembly_client', { id, clientName: clientName.trim() || null }),
 
   deleteAssembly: (id: string) => call<boolean>('delete_assembly', { id }),
 
@@ -185,6 +196,10 @@ export const api = {
   clearAssemblySlot: (assemblyId: string, slot: string) =>
     call<Assembly>('clear_assembly_slot', { assemblyId, slot }),
 
+  /** Marca (o desmarca) una partida como usada / reacondicionada. */
+  setAssemblyItemUsed: (assemblyId: string, slot: string, componentId: string, used: boolean) =>
+    call<Assembly>('set_assembly_item_used', { assemblyId, slot, componentId, used }),
+
   validateAssembly: (assemblyId: string) =>
     call<ValidationReport>('validate_assembly', { assemblyId }),
 
@@ -202,6 +217,18 @@ export const api = {
     }),
 
   nextQuoteNumber: () => call<string>('next_quote_number'),
+
+  // Ajustes de la cotización (Ajustes → Cotización): comisión por mes,
+  // plazos de meses sin intereses, trato y datos fiscales.
+  getQuoteSettings: () => call<QuoteSettingsDto>('get_quote_settings'),
+
+  setQuoteSettings: (settings: QuoteSettings) =>
+    call<QuoteSettingsDto>('set_quote_settings', { settings }),
+
+  /** Reporte de ganancias + ajustes + precio cargado de la hoja, en una
+   *  sola ida y vuelta. */
+  quoteData: (assemblyId: string, percent: string, target?: string | null) =>
+    call<QuoteData>('quote_data', { assemblyId, percent, target: target ?? null }),
 
   /** Importa un catálogo JSON con UPSERT por SKU (solo app de escritorio). */
   importCatalog: (path: string) =>

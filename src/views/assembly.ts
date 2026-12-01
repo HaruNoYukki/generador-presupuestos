@@ -467,11 +467,22 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
               ? el('div', { class: 'sub' },
                   [c.sku, c.brand, mxn(c.price_mxp.amount),
                    item.supplier ? `proveedor ${item.supplier}` : null,
+                   item.used ? 'USADO / REACONDICIONADO' : null,
                    `disponible ${available}`]
                     .filter(Boolean).join(' · '))
               : null,
           ),
           el('div', { class: 'slot-item-actions' },
+            // Marca de usado / reacondicionado de ESTA partida: la hoja de
+            // cotización la imprime con su garantía de 6 meses.
+            el('button', {
+              class: `chip chip-used${item.used ? ' on' : ''}`,
+              title: item.used
+                ? 'Quitar la marca de usado / reacondicionado'
+                : 'Marcar como usado o reacondicionado',
+              onclick: () =>
+                current && mutate(api.setAssemblyItemUsed(current.id, slot.id, item.component_id, !item.used)),
+            }, 'USADO'),
             // En slots unitarios la cantidad siempre es 1: el badge sobra.
             slot.multiple || item.quantity !== 1
               ? el('span', { class: 'qty' }, `×${item.quantity}`)
@@ -899,8 +910,17 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
     newBtn.addEventListener('click', async () => {
       const name = el('input', {
         class: 'input',
-        placeholder: 'Nombre del equipo o cliente (p. ej. Oficina Básica)',
+        placeholder: 'Nombre de la cotización (p. ej. Oficina Básica)',
       }) as HTMLInputElement;
+      // El cliente va en la hoja de cotización. Los personalizados son para
+      // una sola persona, así que lo piden desde el alta; los preensambles
+      // son plantilla y no lo piden (se captura al generar la hoja).
+      const cliente = el('input', {
+        class: 'input',
+        placeholder: 'Nombre del cliente (p. ej. María López)',
+      }) as HTMLInputElement;
+      const clienteRow = el('div', { class: 'form-row', hidden: true },
+        el('label', {}, 'Cliente', cliente));
       let chosen: 'preensamble' | 'personalizado' | null = null;
       const cardPre = el('div', { class: 'quote-card card-pre' },
         el('div', { class: 'quote-card-title' }, 'PREENSAMBLE'),
@@ -912,31 +932,44 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
         el('p', { class: 'muted' },
           'Cotización única para un cliente. Caduca 15 días naturales después de crearse.'),
       );
+      const btn = el('button', { class: 'btn btn-primary', disabled: true },
+        'Selecciona un tipo…') as HTMLButtonElement;
+      const faltaCliente = () => chosen === 'personalizado' && cliente.value.trim() === '';
+      const paintCreate = () => {
+        btn.disabled = !chosen || faltaCliente();
+        btn.textContent = !chosen
+          ? 'Selecciona un tipo…'
+          : faltaCliente() ? 'Escribe el nombre del cliente…' : 'Crear cotización';
+      };
       const select = (which: 'preensamble' | 'personalizado') => {
         chosen = which;
         cardPre.classList.toggle('selected', which === 'preensamble');
         cardPer.classList.toggle('selected', which === 'personalizado');
-        btn.disabled = false;
+        clienteRow.hidden = which !== 'personalizado';
+        paintCreate();
       };
       cardPre.addEventListener('click', () => select('preensamble'));
       cardPer.addEventListener('click', () => select('personalizado'));
+      cliente.addEventListener('input', paintCreate);
 
       const create = async () => {
-        if (!chosen) return;
+        if (!chosen || faltaCliente()) return;
         const asm = await api.createAssembly(
           name.value.trim() || 'Equipo sin nombre',
           chosen,
+          chosen === 'personalizado' ? cliente.value.trim() : null,
         );
         closeModal();
         await loadAssemblies(asm.id);
       };
-      name.addEventListener('keydown', (e) => e.key === 'Enter' && chosen && create());
-      const btn = el('button', { class: 'btn btn-primary', disabled: true },
-        'Selecciona un tipo…') as HTMLButtonElement;
+      const crearConEnter = (e: KeyboardEvent) => e.key === 'Enter' && chosen && create();
+      name.addEventListener('keydown', crearConEnter);
+      cliente.addEventListener('keydown', crearConEnter);
       btn.addEventListener('click', create);
       modal('Nueva cotización', el('div', { class: 'form' },
         el('div', { class: 'quote-cards' }, cardPre, cardPer),
         el('div', { class: 'form-row' }, el('label', {}, 'Nombre', name)),
+        clienteRow,
         el('div', { class: 'form-actions' }, btn),
       ));
     });

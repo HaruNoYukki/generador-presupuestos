@@ -549,6 +549,13 @@ select.input option, select.input optgroup { background: var(--background); colo
 .chip-warn { --chip: var(--c-orange-400); }
 .chip-opt { --chip: var(--c-slate-500); }
 
+/* Marca de usado por partida (Ensamble): chip clicable. Apagado hasta que
+   se marca; ámbar cuando la cotización la imprimirá como usada. */
+button.chip-used { --chip: var(--c-slate-500); cursor: pointer; margin-left: 0; }
+button.chip-used:hover { --chip: var(--c-orange-400); }
+button.chip-used.on { --chip: var(--c-orange-400); background: rgb(var(--chip) / 0.2); }
+button.chip-used:focus-visible { outline: 2px solid var(--interact); outline-offset: 2px; }
+
 /* ---------- Ensamble ---------- */
 .assembly-grid {
   display: grid;

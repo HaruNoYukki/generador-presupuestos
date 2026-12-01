@@ -190,7 +190,11 @@ function statusOf(a: Assembly, today = new Date()): string {
   return localDate(today) >= expiry ? 'caducada' : 'vigente';
 }
 
-function newAssembly(name: string, quoteType = 'personalizado'): Assembly {
+function newAssembly(
+  name: string,
+  quoteType = 'personalizado',
+  clientName: string | null = null,
+): Assembly {
   const now = new Date().toISOString();
   return {
     id: crypto.randomUUID(),
@@ -202,6 +206,7 @@ function newAssembly(name: string, quoteType = 'personalizado'): Assembly {
     in_fabrication: false,
     quote_number: null,
     based_on: null,
+    client_name: clientName,
     slots: {},
   } as Assembly;
 }
@@ -643,7 +648,12 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       } satisfies RateInfo;
     }
     case 'create_assembly': {
-      const asm = newAssembly(String(args.name), String(args.quoteType ?? 'personalizado'));
+      const cliente = String(args.clientName ?? '').trim();
+      const asm = newAssembly(
+        String(args.name),
+        String(args.quoteType ?? 'personalizado'),
+        cliente || null,
+      );
       state.assemblies.set(asm.id, asm);
       return asm;
     }
@@ -659,6 +669,8 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       copy.quote_type = 'personalizado';
       copy.in_fabrication = false;
       copy.quote_number = null;
+      // Las marcas de usado se copian con las partidas; el cliente no.
+      copy.client_name = null;
       copy.based_on = src.quote_number
         ? `#${src.quote_number} ${src.name}`
         : src.name;
@@ -695,6 +707,14 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       const asm = state.assemblies.get(String(args.id));
       if (asm) asm.name = String(args.name);
       return asm ?? null;
+    }
+    case 'set_assembly_client': {
+      const asm = state.assemblies.get(String(args.id));
+      if (!asm) throw new Error('Ensamble no encontrado');
+      const cliente = String(args.clientName ?? '').trim();
+      asm.client_name = cliente || null;
+      asm.updated_at = new Date().toISOString();
+      return asm;
     }
     case 'delete_assembly':
       return state.assemblies.delete(String(args.id));
@@ -740,8 +760,20 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
         if (quantity === 0) list.splice(list.indexOf(existing), 1);
         else existing.quantity = quantity;
       } else if (quantity > 0) {
-        list.push({ component_id: compId, quantity });
+        // Un producto dado de alta como USADO nace marcado en el ensamble.
+        list.push({ component_id: compId, quantity, used: c.condition === 'usado' });
       }
+      asm.updated_at = new Date().toISOString();
+      return asm;
+    }
+    case 'set_assembly_item_used': {
+      const asm = state.assemblies.get(String(args.assemblyId));
+      if (!asm) throw new Error('Ensamble no encontrado');
+      const item = asm.slots[String(args.slot) as keyof typeof asm.slots]?.find(
+        (i) => i.component_id === String(args.componentId),
+      );
+      if (!item) throw new Error('El componente no está en ese slot del ensamble.');
+      item.used = !!args.used;
       asm.updated_at = new Date().toISOString();
       return asm;
     }
