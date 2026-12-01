@@ -169,12 +169,13 @@ function validarAjustes(s: QuoteSettings): void {
  *  Los importes van en centavos enteros. */
 function precioLista(base: number[], ajustes: QuoteSettings): PrecioLista {
   const meses = [...new Set(ajustes.meses)].sort((a, b) => a - b);
-  const masLargo = meses[meses.length - 1] ?? 0;
+  if (meses.length === 0) {
+    throw new Error('Activa al menos un plazo de meses sin intereses.');
+  }
+  const masLargo = meses[meses.length - 1];
   const cBp = Math.round(Number(ajustes.tasa_mensual) * masLargo * 100);
   if (!(cBp >= 0) || cBp >= 10000) {
-    throw new Error(meses.length === 0
-      ? 'Activa al menos un plazo de meses sin intereses.'
-      : 'La comisión cargada debe ser menor al 100%.');
+    throw new Error('La comisión cargada debe ser menor al 100%.');
   }
   const lineas = base.map((c) => Math.round((c * 10000) / (10000 - cBp)));
   const totalBase = base.reduce((n, c) => n + c, 0);
