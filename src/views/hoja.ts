@@ -211,7 +211,7 @@ export function construirHoja(op: OpcionesHoja): HTMLElement {
     el('tr', {},
       el('td', { class: 'q-opt q-indent q-strong' }, ROTULOS.totalContado),
       el('td', { class: 'q-pay' }, ROTULOS.unPago),
-      el('td', { class: 'q-amt q-strong' }, mxn(precio.total_base))));
+      el('td', { class: 'q-amt q-strong' }, mxn(precio.total_contado))));
   for (const x of precio.pagos) {
     payBody.append(
       el('tr', { class: 'q-group-start' },

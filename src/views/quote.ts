@@ -234,8 +234,10 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
       el('div', { class: 'toolbar' },
         cliente, numberBtn, pdfBtn, pngBtn, typeChip(asm.quote_type)),
       el('p', { class: 'muted small' },
-        `Precio base de contado: ${mxn(precio.total_base)} · en la cotización va cargado ` +
-        `+${pct(precio.recargo_pct)} por la comisión de ${precio.plazo_referencia} meses.`),
+        parseFloat(precio.ajuste_redondeo) > 0
+          ? `Precio de contado: ${mxn(precio.total_contado)} (base Ganancias ${mxn(precio.total_base)} · redondeo a centena +${mxn(precio.ajuste_redondeo)}) · en la cotización: ${mxn(precio.total_lista)} (${precio.plazo_referencia} meses).`
+          : `Precio de contado: ${mxn(precio.total_contado)} · en la cotización va cargado ` +
+            `+${pct(precio.recargo_pct)} por la comisión de ${precio.plazo_referencia} meses.`),
       sheet,
     );
     // La hoja debe estar en el DOM para medirla.

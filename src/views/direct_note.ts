@@ -45,8 +45,8 @@ export function createDirectNoteView(deps: DirectNoteDeps): HTMLElement {
   const view = el('section', { class: 'view direct-note-view' });
   let data: QuoteData | null = null;
   let units: UnitRow[] = [];
-  /** Desglose exacto del total con IVA: lo calcula el dominio vía
-   *  `iva_breakdown`; la nota solo lo muestra. */
+  /** Desglose exacto del total con IVA del importe vigente: lo calcula el
+   *  dominio (PrecioLista) y se refresca al alternar contado/meses. */
   let desgloseIva: DesgloseIva = { subtotal: '0.00', iva: '0.00', total: '0.00' };
   let saleNumber: string | null = null;
   /** Importe de la nota: el precio de contado o el cargado a meses. */
@@ -67,7 +67,7 @@ export function createDirectNoteView(deps: DirectNoteDeps): HTMLElement {
       // El precio del renglón: el de contado o el cargado a meses, según el
       // interruptor. El último pago/unidad absorbe el residuo de centavos.
       const precioRenglon = importe === 'contado'
-        ? l.price
+        ? d.precio.lineas_contado[indice] ?? l.price
         : d.precio.lineas[indice] ?? l.price;
       const unit = round2(parseFloat(precioRenglon) / q);
       for (let i = 0; i < q; i++) {
@@ -92,6 +92,15 @@ export function createDirectNoteView(deps: DirectNoteDeps): HTMLElement {
     units = rows;
   }
 
+  /** Desglose del importe vigente leído directo del dominio (sin IPC):
+   *  contado usa el desglose del total de contado; meses, el de la hoja. */
+  function desgloseActual(): DesgloseIva {
+    if (!data) return { subtotal: '0.00', iva: '0.00', total: '0.00' };
+    return importe === 'contado'
+      ? { subtotal: data.precio.subtotal_contado, iva: data.precio.iva_contado, total: data.precio.total_contado }
+      : { subtotal: data.precio.subtotal_lista, iva: data.precio.iva_lista, total: data.precio.total_lista };
+  }
+
   async function load() {
     flashMsg = '';
     const quote = selected();
@@ -112,8 +121,7 @@ export function createDirectNoteView(deps: DirectNoteDeps): HTMLElement {
       );
       buildUnits();
       // El desglose del total lo calcula el dominio; la nota solo lo muestra.
-      const totalR = round2(units.reduce((n, u) => n + parseFloat(u.price), 0));
-      desgloseIva = await api.ivaBreakdown(totalR.toFixed(2));
+      desgloseIva = desgloseActual();
     } catch (e) {
       flashMsg = String(e);
       data = null;
@@ -304,21 +312,22 @@ export function createDirectNoteView(deps: DirectNoteDeps): HTMLElement {
       return;
     }
 
-    // Importe de la nota: el precio de contado o el que va a meses en la hoja.
-    const totalBase = data.report.totals.price;
+    // Importe de la nota: el total de contado de la hoja (con el descuento
+    // exacto; con redondeo difiere del precio base) o el cargado a meses.
+    const totalContado = data.precio.total_contado;
     const totalLista = data.precio.total_lista;
     const importeBox = el('div', { class: 'toolbar' },
       el('span', { class: 'muted' }, 'Importe de la nota:'),
       el('label', { class: 'filter-check' },
         el('input', { type: 'radio', name: 'importe-nota', checked: importe === 'contado' }),
-        ` De contado — ${mxn(totalBase)}`),
+        ` De contado — ${mxn(totalContado)}`),
       el('label', { class: 'filter-check' },
         el('input', { type: 'radio', name: 'importe-nota', checked: importe === 'meses' }),
         ` A meses (como en la hoja) — ${mxn(totalLista)}`),
     );
     const radios = importeBox.querySelectorAll('input[type=radio]');
-    radios[0]?.addEventListener('change', () => { importe = 'contado'; buildUnits(); render(); });
-    radios[1]?.addEventListener('change', () => { importe = 'meses'; buildUnits(); render(); });
+    radios[0]?.addEventListener('change', () => { importe = 'contado'; buildUnits(); desgloseIva = desgloseActual(); render(); });
+    radios[1]?.addEventListener('change', () => { importe = 'meses'; buildUnits(); desgloseIva = desgloseActual(); render(); });
 
     const numberBtn = el('button', { class: 'btn btn-outline' },
       saleNumber ? `Número: ${saleNumber} (asignar otro)` : '# Asignar número de nota de venta');
