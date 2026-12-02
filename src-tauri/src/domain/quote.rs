@@ -29,6 +29,22 @@ impl Default for Trato {
     }
 }
 
+/// A qué tipo de cotización de ensamble se aplica el redondeo a la centena
+/// superior cuando está activo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AlcanceRedondeo {
+    Preensambles,
+    Personalizados,
+    Ambos,
+}
+
+impl Default for AlcanceRedondeo {
+    fn default() -> Self {
+        AlcanceRedondeo::Ambos
+    }
+}
+
 /// Plazos que la interfaz ofrece para meses sin intereses. Los activos
 /// (`QuoteSettings::meses`) son un subconjunto: 3 y 6 vienen encendidos y
 /// 9, 12 y 18 apagados, listos para activarse.
@@ -47,6 +63,7 @@ pub const KEY_RAZON_SOCIAL: &str = "empresa_razon_social";
 pub const KEY_RFC: &str = "empresa_rfc";
 pub const KEY_ATIENDE: &str = "empresa_atiende";
 pub const KEY_REDONDEAR_CENTENA: &str = "quote_redondear_centena";
+pub const KEY_REDONDEAR_ALCANCE: &str = "quote_redondear_alcance";
 
 /// Ajustes de la cotización (tabla `settings`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -66,6 +83,10 @@ pub struct QuoteSettings {
     /// superior (ej. 9,056 → 9,100; 8,010 → 8,100).
     #[serde(default)]
     pub redondear_centena: bool,
+    /// Tipo de cotización de ensamble al que aplica el redondeo a la centena
+    /// superior (`preensambles`, `personalizados` o `ambos`).
+    #[serde(default)]
+    pub redondear_alcance: AlcanceRedondeo,
 }
 
 impl Default for QuoteSettings {
@@ -78,6 +99,7 @@ impl Default for QuoteSettings {
             rfc: DEFAULT_RFC.to_string(),
             attended_by: String::new(),
             redondear_centena: false,
+            redondear_alcance: AlcanceRedondeo::Ambos,
         }
     }
 }
@@ -154,11 +176,19 @@ impl QuoteSettings {
             redondear_centena: get(KEY_REDONDEAR_CENTENA)
                 .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "si"))
                 .unwrap_or(d.redondear_centena),
+            redondear_alcance: get(KEY_REDONDEAR_ALCANCE)
+                .and_then(|v| {
+                    serde_json::from_value(serde_json::Value::String(
+                        v.trim().to_ascii_lowercase(),
+                    ))
+                    .ok()
+                })
+                .unwrap_or(d.redondear_alcance),
         }
     }
 
     /// Pares (llave, valor) para guardar. `validate` debe haber pasado.
-    pub fn to_settings(&self) -> [(&'static str, String); 7] {
+    pub fn to_settings(&self) -> [(&'static str, String); 8] {
         [
             (KEY_TASA, self.tasa_mensual.to_string()),
             (KEY_MESES, fmt_meses(&self.meses)),
@@ -176,7 +206,29 @@ impl QuoteSettings {
                 KEY_REDONDEAR_CENTENA,
                 if self.redondear_centena { "true" } else { "false" }.to_string(),
             ),
+            (
+                KEY_REDONDEAR_ALCANCE,
+                serde_json::to_value(self.redondear_alcance)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_else(|| "ambos".to_string()),
+            ),
         ]
+    }
+
+    /// Indica si el redondeo a la centena superior aplica a una cotización
+    /// de ensamble del tipo dado.
+    pub fn aplica_redondeo(&self, quote_type: super::assembly::QuoteType) -> bool {
+        if !self.redondear_centena {
+            return false;
+        }
+        match self.redondear_alcance {
+            AlcanceRedondeo::Ambos => true,
+            AlcanceRedondeo::Preensambles => quote_type == super::assembly::QuoteType::Preensamble,
+            AlcanceRedondeo::Personalizados => {
+                quote_type == super::assembly::QuoteType::Personalizado
+            }
+        }
     }
 
     /// Plazos ordenados y sin repetir, y texto sin espacios sobrantes.
@@ -334,6 +386,17 @@ pub fn precio_lista(
     lineas_base: &[Decimal],
     settings: &QuoteSettings,
 ) -> Result<PrecioLista, String> {
+    precio_lista_con_redondeo(lineas_base, settings, settings.redondear_centena)
+}
+
+/// Variante con la bandera de redondeo EXPLÍCITA: el llamador decide según
+/// el tipo de cotización (`aplica_redondeo`) o la fuerza fuera (ventas
+/// individuales no se redondean a la centena).
+pub fn precio_lista_con_redondeo(
+    lineas_base: &[Decimal],
+    settings: &QuoteSettings,
+    redondear: bool,
+) -> Result<PrecioLista, String> {
     let cien = Decimal::from(100_u32);
     // Plazos ordenados y sin repetir: los que realmente salen en la hoja.
     let meses = settings.plazos();
@@ -361,7 +424,7 @@ pub fn precio_lista(
     // el ajuste se prorratea entre los renglones; el descuento de contado
     // conserva el porcentaje exacto sobre el total redondeado.
     let (lineas, total_lista, ajuste_redondeo, descuento, total_contado, lineas_contado) =
-        if settings.redondear_centena && total_bruto > Decimal::ZERO {
+        if redondear && total_bruto > Decimal::ZERO {
             let total_lista = ceil_centena(total_bruto);
             let ajuste_redondeo = round2(total_lista - total_bruto);
             let lineas = if ajuste_redondeo == Decimal::ZERO {
@@ -685,6 +748,67 @@ mod tests {
         assert_eq!(p.lineas_contado, p.lineas);
     }
 
+    /// La matriz completa: cada alcance contra cada tipo de cotización, con
+    /// el interruptor encendido y apagado.
+    #[test]
+    fn aplica_redondeo_respeta_tipo_y_encendido() {
+        use crate::domain::assembly::QuoteType;
+        let base = QuoteSettings {
+            redondear_centena: true,
+            ..QuoteSettings::default()
+        };
+        let casos = [
+            (AlcanceRedondeo::Preensambles, QuoteType::Preensamble, true),
+            (AlcanceRedondeo::Preensambles, QuoteType::Personalizado, false),
+            (AlcanceRedondeo::Personalizados, QuoteType::Preensamble, false),
+            (AlcanceRedondeo::Personalizados, QuoteType::Personalizado, true),
+            (AlcanceRedondeo::Ambos, QuoteType::Preensamble, true),
+            (AlcanceRedondeo::Ambos, QuoteType::Personalizado, true),
+        ];
+        for (alcance, tipo, esperado) in casos {
+            let s = QuoteSettings {
+                redondear_alcance: alcance,
+                ..base.clone()
+            };
+            assert_eq!(
+                s.aplica_redondeo(tipo),
+                esperado,
+                "alcance {alcance:?} con tipo {tipo:?}"
+            );
+        }
+        // Apagado: nunca redondea sin importar el alcance.
+        for alcance in [
+            AlcanceRedondeo::Preensambles,
+            AlcanceRedondeo::Personalizados,
+            AlcanceRedondeo::Ambos,
+        ] {
+            let s = QuoteSettings {
+                redondear_centena: false,
+                redondear_alcance: alcance,
+                ..QuoteSettings::default()
+            };
+            assert!(!s.aplica_redondeo(QuoteType::Preensamble));
+            assert!(!s.aplica_redondeo(QuoteType::Personalizado));
+        }
+    }
+
+    /// La bandera explícita manda sobre el ajuste guardado: con el
+    /// interruptor encendido, `redondear = false` da el cargado exacto.
+    #[test]
+    fn precio_lista_con_redondeo_respeta_bandera_explicita() {
+        let encendido = QuoteSettings {
+            redondear_centena: true,
+            ..QuoteSettings::default()
+        };
+        let p = precio_lista_con_redondeo(&[dec!(8512.64)], &encendido, false).unwrap();
+        assert_eq!(p.total_lista, dec!(9056.00), "cargado exacto, sin centena");
+        assert_eq!(p.ajuste_redondeo, dec!(0.00));
+        assert_eq!(p.total_contado, dec!(8512.64), "el contado es el precio base");
+
+        let p = precio_lista_con_redondeo(&[dec!(8512.64)], &encendido, true).unwrap();
+        assert_eq!(p.total_lista, dec!(9100.00), "con la bandera en true, centena");
+    }
+
     #[test]
     fn validaciones_de_captura() {
         assert!(QuoteSettings::default().validate().is_ok());
@@ -725,35 +849,61 @@ mod tests {
 
         // Guardados: se leen tal cual; plazos repetidos y fuera de orden se
         // ordenan, el RFC se guarda en mayúsculas y el texto sin espacios.
-        let guardados = QuoteSettings {
-            tasa_mensual: dec!(1.5),
-            meses: vec![18, 3, 3],
-            trato: Trato::Usted,
-            razon_social: "RAZON PRUEBA SA DE CV".into(),
-            rfc: "pwc120228q54".into(),
-            attended_by: "  Ana Torres ".into(),
-            redondear_centena: true,
-        };
-        let pares: Vec<(String, String)> = guardados
-            .normalized()
-            .to_settings()
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.clone()))
-            .collect();
-        let leidos =
-            QuoteSettings::load(|k| pares.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.clone()));
-        assert_eq!(leidos, guardados.normalized());
-        assert_eq!(leidos.meses, vec![3, 18]);
-        assert_eq!(leidos.rfc, "PWC120228Q54");
-        assert_eq!(leidos.attended_by, "Ana Torres");
+        // El alcance del redondeo viaja como texto y regresa al enum.
+        for alcance in [
+            AlcanceRedondeo::Preensambles,
+            AlcanceRedondeo::Personalizados,
+            AlcanceRedondeo::Ambos,
+        ] {
+            let guardados = QuoteSettings {
+                tasa_mensual: dec!(1.5),
+                meses: vec![18, 3, 3],
+                trato: Trato::Usted,
+                razon_social: "RAZON PRUEBA SA DE CV".into(),
+                rfc: "pwc120228q54".into(),
+                attended_by: "  Ana Torres ".into(),
+                redondear_centena: true,
+                redondear_alcance: alcance,
+            };
+            let pares: Vec<(String, String)> = guardados
+                .normalized()
+                .to_settings()
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect();
+            let leidos = QuoteSettings::load(|k| {
+                pares.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.clone())
+            });
+            assert_eq!(leidos, guardados.normalized(), "alcance {alcance:?}");
+            assert_eq!(leidos.redondear_alcance, alcance);
+            if alcance == AlcanceRedondeo::Preensambles {
+                // Las demás normalizaciones, sobre la primera vuelta.
+                assert_eq!(leidos.meses, vec![3, 18]);
+                assert_eq!(leidos.rfc, "PWC120228Q54");
+                assert_eq!(leidos.attended_by, "Ana Torres");
+            }
+        }
 
-        // Una llave ilegible cae en el valor de fábrica de ese campo.
+        // Una llave ilegible cae en el valor de fábrica de ese campo; el
+        // alcance ilegible o ausente cae en `ambos`.
         let mezcla = QuoteSettings::load(|k| match k {
             KEY_TASA => Some("no-es-numero".into()),
             KEY_MESES => Some("3,6".into()),
             KEY_REDONDEAR_CENTENA => Some("quizas".into()),
+            KEY_REDONDEAR_ALCANCE => Some("solo-los-caros".into()),
             _ => None,
         });
         assert_eq!(mezcla, QuoteSettings::default());
+        assert_eq!(
+            mezcla.redondear_alcance,
+            AlcanceRedondeo::Ambos,
+            "alcance inválido cae en ambos"
+        );
+        let sin_alcance = QuoteSettings::load(|k| match k {
+            KEY_REDONDEAR_CENTENA => Some("true".into()),
+            _ => None,
+        });
+        assert!(sin_alcance.redondear_centena);
+        assert_eq!(sin_alcance.redondear_alcance, AlcanceRedondeo::Ambos);
     }
 }

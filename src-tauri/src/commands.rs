@@ -17,7 +17,9 @@ use crate::domain::assembly::{Assembly, ComponentLookup, Slot, ValidationReport}
 use crate::domain::component::{Component, ComponentKind};
 use crate::domain::direct_quote::DirectQuote;
 use crate::domain::money::{Currency, ExchangeRate, Money};
-use crate::domain::quote::{MESES_DISPONIBLES, PrecioLista, QuoteSettings, precio_lista};
+use crate::domain::quote::{
+    MESES_DISPONIBLES, PrecioLista, QuoteSettings, precio_lista, precio_lista_con_redondeo,
+};
 use crate::store::{parse_uuid, AppState, CmdResult, DirectQuoteSummary, ListLoadStatus, OutOfStockHit, SharedState};
 
 /// Componente + precio convertido a pesos (regla: T.C redondeado hacia arriba).
@@ -852,7 +854,9 @@ pub fn direct_quote_data(
     let report = cart_report(&s, &items, &percent, target.as_deref())?;
     let settings = s.quote_settings();
     let base: Vec<Decimal> = report.lines.iter().map(|l| l.price).collect();
-    let precio = precio_lista(&base, &settings)?;
+    // Las ventas individuales NO se redondean a la centena: productos sueltos
+    // (un mouse, un cable) no deben saltar hasta +$99.
+    let precio = precio_lista_con_redondeo(&base, &settings, false)?;
     Ok(QuoteData {
         report,
         settings,
@@ -1018,10 +1022,15 @@ pub fn quote_data(
 ) -> CmdResult<QuoteData> {
     let s = state.0.lock().unwrap();
     let assembly_id = parse_uuid(&assembly_id)?;
+    // El alcance del redondeo depende del TIPO de cotización de ensamble.
+    let quote_type = s
+        .assembly(assembly_id)
+        .ok_or_else(|| "Ensamble no encontrado".to_string())?
+        .quote_type;
     let report = profit_report(&s, assembly_id, &percent, target.as_deref())?;
     let settings = s.quote_settings();
     let base: Vec<Decimal> = report.lines.iter().map(|l| l.price).collect();
-    let precio = precio_lista(&base, &settings)?;
+    let precio = precio_lista_con_redondeo(&base, &settings, settings.aplica_redondeo(quote_type))?;
     Ok(QuoteData {
         report,
         settings,

@@ -3091,16 +3091,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// El interruptor de redondeo a la centena (llave
-    /// `quote_redondear_centena`) sobrevive a cerrar y reabrir la app.
+    /// El interruptor de redondeo a la centena y su alcance (llaves
+    /// `quote_redondear_centena` y `quote_redondear_alcance`) sobreviven a
+    /// cerrar y reabrir la app.
     #[test]
     fn quote_settings_redondear_centena_persists() {
+        use crate::domain::quote::{AlcanceRedondeo, QuoteSettings};
         let dir = temp_dir();
         {
             let mut state = AppState::load(Some(SEED), dir.clone());
             state
-                .set_quote_settings(crate::domain::quote::QuoteSettings {
+                .set_quote_settings(QuoteSettings {
                     redondear_centena: true,
+                    redondear_alcance: AlcanceRedondeo::Preensambles,
                     ..Default::default()
                 })
                 .expect("guardar ajustes");
@@ -3109,6 +3112,11 @@ mod tests {
         assert!(
             reloaded.quote_settings().redondear_centena,
             "el redondeo activado persiste"
+        );
+        assert_eq!(
+            reloaded.quote_settings().redondear_alcance,
+            AlcanceRedondeo::Preensambles,
+            "el alcance del redondeo persiste"
         );
         let _ = std::fs::remove_dir_all(dir);
     }
