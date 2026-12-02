@@ -376,6 +376,9 @@ export interface ProfitReport {
 /** Trato al cliente en los textos de la hoja. */
 export type Trato = 'tu' | 'usted';
 
+/** A qué tipo de cotización de ensamble se aplica el redondeo a la centena. */
+export type AlcanceRedondeo = 'preensambles' | 'personalizados' | 'ambos';
+
 /** Ajustes de la cotización (Ajustes → Cotización). Los importes son el
  *  Decimal del backend, en texto. */
 export interface QuoteSettings {
@@ -390,6 +393,8 @@ export interface QuoteSettings {
   attended_by: string;
   /** Redondea el precio final con MSI a la centena superior (9,056 → 9,100). */
   redondear_centena: boolean;
+  /** Tipo de cotización de ensamble al que aplica el redondeo a la centena. */
+  redondear_alcance: AlcanceRedondeo;
 }
 
 /** Pagos iguales de un plazo sin intereses. */

@@ -3,6 +3,7 @@
 // data/catalog_seed.json. En la app real (Tauri) este archivo nunca se usa:
 // api.ts enruta a los comandos Rust cuando window.__TAURI_INTERNALS__ existe.
 import type {
+  AlcanceRedondeo,
   Assembly,
   CartItem,
   AssemblySummary,
@@ -130,6 +131,7 @@ const AJUSTES_DE_FABRICA: QuoteSettings = {
   rfc: 'DCF260701TR0',
   attended_by: '',
   redondear_centena: false,
+  redondear_alcance: 'ambos',
 };
 
 const MESES_DISPONIBLES = [3, 6, 9, 12, 18];
@@ -150,6 +152,12 @@ function ajustesDesde(raw: unknown): QuoteSettings {
     rfc: String(r.rfc ?? ''),
     attended_by: String(r.attended_by ?? ''),
     redondear_centena: Boolean(r.redondear_centena),
+    redondear_alcance: ((): AlcanceRedondeo => {
+      const rawAlcance = String(r.redondear_alcance ?? '').trim().toLowerCase();
+      return rawAlcance === 'preensambles' || rawAlcance === 'personalizados' || rawAlcance === 'ambos'
+        ? rawAlcance
+        : 'ambos';
+    })(),
   };
 }
 
@@ -199,13 +207,22 @@ function escalarCentavos(
   return out;
 }
 
+/** Misma regla que `aplica_redondeo` del dominio: el redondeo a la centena
+ *  aplica a cotizaciones de ENSAMBLE según el alcance; las ventas
+ *  individuales no se redondean. */
+function aplicaRedondeo(ajustes: QuoteSettings, quoteType: 'preensamble' | 'personalizado'): boolean {
+  if (!ajustes.redondear_centena) return false;
+  if (ajustes.redondear_alcance === 'ambos') return true;
+  return ajustes.redondear_alcance === (quoteType === 'preensamble' ? 'preensambles' : 'personalizados');
+}
+
 /** Misma regla que precio_lista del dominio: cada renglón se carga
  *  DIVIDIENDO entre (1 − c) con c = tasa × plazo más largo, el total es la
  *  suma de los renglones cargados y el descuento regresa al precio base.
- *  Con redondeo_centena el total sube al múltiplo de $100 superior
+ *  Con `redondear` el total sube al múltiplo de $100 superior
  *  (prorrateado) y el descuento conserva el porcentaje exacto.
  *  Los importes van en centavos enteros. */
-function precioLista(base: number[], ajustes: QuoteSettings): PrecioLista {
+function precioLista(base: number[], ajustes: QuoteSettings, redondear = ajustes.redondear_centena): PrecioLista {
   const meses = [...new Set(ajustes.meses)].sort((a, b) => a - b);
   if (meses.length === 0) {
     throw new Error('Activa al menos un plazo de meses sin intereses.');
@@ -225,7 +242,7 @@ function precioLista(base: number[], ajustes: QuoteSettings): PrecioLista {
   let descuento: number;
   let totalContado: number;
   let lineasContado: number[];
-  if (ajustes.redondear_centena && totalBruto > 0) {
+  if (redondear && totalBruto > 0) {
     totalLista = ceilCentenaCents(totalBruto);
     ajusteRedondeo = totalLista - totalBruto;
     lineas = ajusteRedondeo === 0
@@ -1260,7 +1277,8 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       const report = cartReportMock(items, percent, args.target as string | null);
       const ajustes = mockQuoteSettings ?? AJUSTES_DE_FABRICA;
       const base = report.lines.map((l) => Math.round(parseFloat(l.price) * 100));
-      return { report, settings: ajustes, precio: precioLista(base, ajustes) };
+      // Las ventas individuales NO se redondean a la centena.
+      return { report, settings: ajustes, precio: precioLista(base, ajustes, false) };
     }
     case 'save_export':
       // En navegador la descarga la maneja el <a download>; no hay disco.
@@ -1282,7 +1300,7 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       const report = computeProfit(asm, percent, args.target as string | null);
       const ajustes = mockQuoteSettings ?? AJUSTES_DE_FABRICA;
       const base = report.lines.map((l) => Math.round(parseFloat(l.price) * 100));
-      return { report, settings: ajustes, precio: precioLista(base, ajustes) };
+      return { report, settings: ajustes, precio: precioLista(base, ajustes, aplicaRedondeo(ajustes, asm.quote_type)) };
     }
     case 'convert_money': {
       const eff = ceilRate(state.rate);
