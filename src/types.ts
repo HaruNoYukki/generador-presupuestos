@@ -388,6 +388,8 @@ export interface QuoteSettings {
   rfc: string;
   /** Quién atiende por defecto en las cotizaciones individuales. */
   attended_by: string;
+  /** Redondea el precio final con MSI a la centena superior (9,056 → 9,100). */
+  redondear_centena: boolean;
 }
 
 /** Pagos iguales de un plazo sin intereses. */
@@ -412,14 +414,24 @@ export interface PrecioLista {
   plazo_referencia: number;
   /** Precio cargado de cada renglón, en el mismo orden que los del reporte. */
   lineas: string[];
+  /** Precio de contado de cada renglón (la suma cierra en total_contado). */
+  lineas_contado: string[];
   /** Suma de los renglones base: el precio de contado (lo que sale de Ganancias). */
   total_base: string;
+  /** Total a pagar de contado (base exacta sin redondeo; base − descuento sobre el redondeado). */
+  total_contado: string;
+  /** Subtotal del total de contado (sin IVA), calculado en el dominio. */
+  subtotal_contado: string;
+  /** IVA del total de contado, calculado en el dominio. */
+  iva_contado: string;
   /** Precio que va en la hoja. */
   total_lista: string;
   /** Subtotal del total de la hoja (sin IVA), calculado en el dominio. */
   subtotal_lista: string;
   /** IVA del total de la hoja, calculado en el dominio. */
   iva_lista: string;
+  /** Ajuste añadido por el redondeo a la centena (0.00 si está apagado). */
+  ajuste_redondeo: string;
   descuento: string;
   /** Un plan por plazo activo, de menor a mayor. */
   pagos: PagoMsi[];

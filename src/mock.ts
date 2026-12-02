@@ -129,6 +129,7 @@ const AJUSTES_DE_FABRICA: QuoteSettings = {
   razon_social: 'Distribuidora, Comercializadora y Fabricante de Hardware y Software Nykniu',
   rfc: 'DCF260701TR0',
   attended_by: '',
+  redondear_centena: false,
 };
 
 const MESES_DISPONIBLES = [3, 6, 9, 12, 18];
@@ -148,6 +149,7 @@ function ajustesDesde(raw: unknown): QuoteSettings {
     razon_social: String(r.razon_social ?? ''),
     rfc: String(r.rfc ?? ''),
     attended_by: String(r.attended_by ?? ''),
+    redondear_centena: Boolean(r.redondear_centena),
   };
 }
 
@@ -170,9 +172,38 @@ function validarAjustes(s: QuoteSettings): void {
   }
 }
 
+/** Centena superior en centavos: 905,600 → 910,000; múltiplo exacto no sube. */
+function ceilCentenaCents(c: number): number {
+  return c <= 0 ? 0 : Math.ceil(c / 10000) * 10000;
+}
+
+/** Misma regla que `escalar_lineas` del dominio: escala cada renglón
+ *  (los 0.00 se quedan en 0) y el residuo de centavos lo absorbe el último
+ *  renglón con precio > 0, para que la suma cierre en el objetivo. */
+function escalarCentavos(
+  origen: number[],
+  num: number,
+  den: number,
+  objetivo: number,
+): number[] {
+  const out = origen.map((v) => (v > 0 ? Math.round((v * num) / den) : 0));
+  const residuo = objetivo - out.reduce((n, v) => n + v, 0);
+  if (residuo !== 0) {
+    for (let i = origen.length - 1; i >= 0; i--) {
+      if (origen[i] > 0) {
+        out[i] += residuo;
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 /** Misma regla que precio_lista del dominio: cada renglón se carga
  *  DIVIDIENDO entre (1 − c) con c = tasa × plazo más largo, el total es la
  *  suma de los renglones cargados y el descuento regresa al precio base.
+ *  Con redondeo_centena el total sube al múltiplo de $100 superior
+ *  (prorrateado) y el descuento conserva el porcentaje exacto.
  *  Los importes van en centavos enteros. */
 function precioLista(base: number[], ajustes: QuoteSettings): PrecioLista {
   const meses = [...new Set(ajustes.meses)].sort((a, b) => a - b);
@@ -184,9 +215,36 @@ function precioLista(base: number[], ajustes: QuoteSettings): PrecioLista {
   if (!(cBp >= 0) || cBp >= 10000) {
     throw new Error('La comisión cargada debe ser menor al 100%.');
   }
-  const lineas = base.map((c) => Math.round((c * 10000) / (10000 - cBp)));
+  const lineasBrutas = base.map((c) => Math.round((c * 10000) / (10000 - cBp)));
   const totalBase = base.reduce((n, c) => n + c, 0);
-  const totalLista = lineas.reduce((n, c) => n + c, 0);
+  const totalBruto = lineasBrutas.reduce((n, c) => n + c, 0);
+
+  let lineas: number[];
+  let totalLista: number;
+  let ajusteRedondeo: number;
+  let descuento: number;
+  let totalContado: number;
+  let lineasContado: number[];
+  if (ajustes.redondear_centena && totalBruto > 0) {
+    totalLista = ceilCentenaCents(totalBruto);
+    ajusteRedondeo = totalLista - totalBruto;
+    lineas = ajusteRedondeo === 0
+      ? lineasBrutas
+      : escalarCentavos(lineasBrutas, totalLista, totalBruto, totalLista);
+    descuento = Math.round((totalLista * cBp) / 10000);
+    totalContado = totalLista - descuento;
+    lineasContado = cBp === 0
+      ? [...lineas]
+      : escalarCentavos(lineas, 10000 - cBp, 10000, totalContado);
+  } else {
+    lineas = lineasBrutas;
+    totalLista = totalBruto;
+    ajusteRedondeo = 0;
+    totalContado = totalBase;
+    descuento = totalLista - totalContado;
+    lineasContado = [...base];
+  }
+
   const pagos = meses.map((n) => {
     const pago = Math.round(totalLista / n);
     const ultimo = totalLista - pago * (n - 1);
@@ -199,17 +257,23 @@ function precioLista(base: number[], ajustes: QuoteSettings): PrecioLista {
   });
   // Desglose del total en centavos enteros (sin dividir entre 1.16 en
   // flotante), igual que hace el dominio en Rust.
-  const subC = Math.round((totalLista * 100) / 116);
+  const subLista = Math.round((totalLista * 100) / 116);
+  const subContado = Math.round((totalContado * 100) / 116);
   return {
     comision_pct: String(cBp / 100),
     recargo_pct: String((cBp / (10000 - cBp)) * 100),
     plazo_referencia: masLargo,
     lineas: lineas.map((c) => (c / 100).toFixed(2)),
+    lineas_contado: lineasContado.map((c) => (c / 100).toFixed(2)),
     total_base: (totalBase / 100).toFixed(2),
+    total_contado: (totalContado / 100).toFixed(2),
+    subtotal_contado: (subContado / 100).toFixed(2),
+    iva_contado: ((totalContado - subContado) / 100).toFixed(2),
     total_lista: (totalLista / 100).toFixed(2),
-    subtotal_lista: (subC / 100).toFixed(2),
-    iva_lista: ((totalLista - subC) / 100).toFixed(2),
-    descuento: ((totalLista - totalBase) / 100).toFixed(2),
+    subtotal_lista: (subLista / 100).toFixed(2),
+    iva_lista: ((totalLista - subLista) / 100).toFixed(2),
+    ajuste_redondeo: (ajusteRedondeo / 100).toFixed(2),
+    descuento: (descuento / 100).toFixed(2),
     pagos,
   };
 }

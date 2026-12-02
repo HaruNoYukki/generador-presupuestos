@@ -461,6 +461,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
       razon_social: razon.value,
       rfc: rfc.value,
       attended_by: atiende.value,
+      redondear_centena: cfg.redondear_centena,
     });
 
     // Vista previa sobre un precio base de ejemplo. Se recalcula al teclear
