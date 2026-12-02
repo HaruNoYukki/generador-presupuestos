@@ -46,6 +46,7 @@ pub const KEY_TRATO: &str = "quote_trato";
 pub const KEY_RAZON_SOCIAL: &str = "empresa_razon_social";
 pub const KEY_RFC: &str = "empresa_rfc";
 pub const KEY_ATIENDE: &str = "empresa_atiende";
+pub const KEY_REDONDEAR_CENTENA: &str = "quote_redondear_centena";
 
 /// Ajustes de la cotización (tabla `settings`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61,6 +62,10 @@ pub struct QuoteSettings {
     /// sin valor; se captura en la hoja).
     #[serde(default)]
     pub attended_by: String,
+    /// Redondea el precio final cargado (con MSI) hacia arriba a la centena
+    /// superior (ej. 9,056 → 9,100; 8,010 → 8,100).
+    #[serde(default)]
+    pub redondear_centena: bool,
 }
 
 impl Default for QuoteSettings {
@@ -72,6 +77,7 @@ impl Default for QuoteSettings {
             razon_social: DEFAULT_RAZON_SOCIAL.to_string(),
             rfc: DEFAULT_RFC.to_string(),
             attended_by: String::new(),
+            redondear_centena: false,
         }
     }
 }
@@ -80,6 +86,17 @@ impl Default for QuoteSettings {
 /// de `cost.rs` y `profit.rs`.
 fn round2(d: Decimal) -> Decimal {
     d.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
+}
+
+/// Redondea hacia arriba a la centena superior (múltiplo de 100):
+/// 9056 → 9100.00, 8010 → 8100.00, 8000.01 → 8100.00, 8000.00 → 8000.00.
+/// Montos menores o iguales a cero devuelven 0.00.
+pub fn ceil_centena(d: Decimal) -> Decimal {
+    if d <= Decimal::ZERO {
+        return round2(Decimal::ZERO);
+    }
+    let cien = Decimal::from(100_u32);
+    round2((d / cien).ceil() * cien)
 }
 
 /// Plazos tal como se guardan: `3,6`.
@@ -134,11 +151,14 @@ impl QuoteSettings {
             attended_by: get(KEY_ATIENDE)
                 .map(|v| v.trim().to_string())
                 .unwrap_or(d.attended_by),
+            redondear_centena: get(KEY_REDONDEAR_CENTENA)
+                .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "true" | "1" | "si"))
+                .unwrap_or(d.redondear_centena),
         }
     }
 
     /// Pares (llave, valor) para guardar. `validate` debe haber pasado.
-    pub fn to_settings(&self) -> [(&'static str, String); 6] {
+    pub fn to_settings(&self) -> [(&'static str, String); 7] {
         [
             (KEY_TASA, self.tasa_mensual.to_string()),
             (KEY_MESES, fmt_meses(&self.meses)),
@@ -152,6 +172,10 @@ impl QuoteSettings {
             (KEY_RAZON_SOCIAL, self.razon_social.trim().to_string()),
             (KEY_RFC, self.rfc.trim().to_uppercase()),
             (KEY_ATIENDE, self.attended_by.trim().to_string()),
+            (
+                KEY_REDONDEAR_CENTENA,
+                if self.redondear_centena { "true" } else { "false" }.to_string(),
+            ),
         ]
     }
 
@@ -234,15 +258,27 @@ pub struct PrecioLista {
     pub plazo_referencia: u32,
     /// Precio cargado de cada renglón, en el mismo orden que los base.
     pub lineas: Vec<Decimal>,
-    /// Suma de los renglones base: el precio de contado.
+    /// Precio de contado de cada renglón (suma exacta = `total_contado`).
+    pub lineas_contado: Vec<Decimal>,
+    /// Suma de los renglones base de Ganancias (antes de redondeo).
     pub total_base: Decimal,
+    /// Total a pagar de contado (igual a `total_base` sin redondeo; con
+    /// redondeo es `total_lista - descuento` al porcentaje exacto).
+    pub total_contado: Decimal,
+    /// Subtotal del total de contado (sin IVA), calculado en el dominio.
+    pub subtotal_contado: Decimal,
+    /// IVA del total de contado, calculado en el dominio.
+    pub iva_contado: Decimal,
     /// Suma de los renglones cargados: el precio que va en la hoja.
     pub total_lista: Decimal,
     /// Subtotal del total de la hoja (sin IVA), calculado en el dominio.
     pub subtotal_lista: Decimal,
     /// IVA del total de la hoja, calculado en el dominio.
     pub iva_lista: Decimal,
-    /// Descuento por pago de contado: total de la hoja − precio de contado.
+    /// Ajuste añadido por el redondeo a la centena superior (0.00 si está
+    /// apagado o si ya era múltiplo exacto de 100).
+    pub ajuste_redondeo: Decimal,
+    /// Descuento por pago de contado: `total_lista - total_contado`.
     pub descuento: Decimal,
     /// Un plan por plazo activo, de menor a mayor.
     pub pagos: Vec<PagoMsi>,
@@ -254,6 +290,46 @@ pub struct PrecioLista {
 /// la suma de esos renglones: así la columna «Costo con IVA» siempre suma el
 /// total. El descuento es la diferencia con el precio base, así el total de
 /// contado regresa al centavo a lo que sale de Ganancias.
+/// Escala cada renglón por `factor_num / factor_den` redondeando a centavos
+/// y absorbe el residuo en el ÚLTIMO renglón con precio > 0, para que la
+/// suma cierre exactamente en `objetivo`. Los renglones en 0.00 (piezas
+/// «Incluido») se quedan en 0.00.
+fn escalar_lineas(
+    origen: &[Decimal],
+    factor_num: Decimal,
+    factor_den: Decimal,
+    objetivo: Decimal,
+) -> Vec<Decimal> {
+    let mut out: Vec<Decimal> = origen
+        .iter()
+        .map(|&v| {
+            if v > Decimal::ZERO {
+                round2(v * factor_num / factor_den)
+            } else {
+                Decimal::ZERO
+            }
+        })
+        .collect();
+    let suma: Decimal = out.iter().copied().sum();
+    let residuo = round2(objetivo - suma);
+    if residuo != Decimal::ZERO {
+        if let Some(pos) = origen.iter().rposition(|&v| v > Decimal::ZERO) {
+            out[pos] = round2(out[pos] + residuo);
+        }
+    }
+    out
+}
+
+/// Carga cada renglón con la comisión y arma el plan de pagos.
+///
+/// Cada renglón se redondea a centavos por separado y el total de la hoja es
+/// la suma de esos renglones: así la columna «Costo con IVA» siempre suma el
+/// total. Con `redondear_centena` activo, el total cargado sube al múltiplo
+/// de 100 superior (prorrateado entre renglones) y el descuento de contado
+/// mantiene el porcentaje exacto sobre ese total; sin redondeo, el descuento
+/// regresa EXACTO al precio base porque el precio se carga DIVIDIENDO
+/// (`total = base / (1 − c)`): sumar y restar el mismo porcentaje no es
+/// reversible (+6% y −6% deja 0.36% por debajo).
 pub fn precio_lista(
     lineas_base: &[Decimal],
     settings: &QuoteSettings,
@@ -274,12 +350,38 @@ pub fn precio_lista(
 
     // Dividir para cargar: descontando el mismo porcentaje se regresa al
     // precio base. Se multiplica antes de dividir para no perder dígitos.
-    let lineas: Vec<Decimal> = lineas_base
+    let lineas_brutas: Vec<Decimal> = lineas_base
         .iter()
         .map(|l| round2(l * cien / sin_comision))
         .collect();
     let total_base = lineas_base.iter().copied().sum();
-    let total_lista = lineas.iter().copied().sum();
+    let total_bruto = lineas_brutas.iter().copied().sum();
+
+    // Con redondeo a la centena el total sube al múltiplo de 100 superior y
+    // el ajuste se prorratea entre los renglones; el descuento de contado
+    // conserva el porcentaje exacto sobre el total redondeado.
+    let (lineas, total_lista, ajuste_redondeo, descuento, total_contado, lineas_contado) =
+        if settings.redondear_centena && total_bruto > Decimal::ZERO {
+            let total_lista = ceil_centena(total_bruto);
+            let ajuste_redondeo = round2(total_lista - total_bruto);
+            let lineas = if ajuste_redondeo == Decimal::ZERO {
+                lineas_brutas
+            } else {
+                escalar_lineas(&lineas_brutas, total_lista, total_bruto, total_lista)
+            };
+            let descuento = round2(total_lista * comision / cien);
+            let total_contado = round2(total_lista - descuento);
+            let lineas_contado = if comision == Decimal::ZERO {
+                lineas.clone()
+            } else {
+                escalar_lineas(&lineas, sin_comision, cien, total_contado)
+            };
+            (lineas, total_lista, ajuste_redondeo, descuento, total_contado, lineas_contado)
+        } else {
+            // Sin redondeo: el descuento regresa exacto al precio base.
+            let descuento = round2(total_bruto - total_base);
+            (lineas_brutas, total_bruto, Decimal::ZERO, descuento, total_base, lineas_base.to_vec())
+        };
 
     let pagos = meses
         .iter()
@@ -295,18 +397,24 @@ pub fn precio_lista(
         })
         .collect();
 
-    // El desglose del total lo calcula el dominio; la hoja solo lo muestra.
-    let desglose = super::profit::desglose_iva(total_lista);
+    // El desglose de IVA lo calcula el dominio; la hoja solo lo muestra.
+    let desglose_lista = super::profit::desglose_iva(total_lista);
+    let desglose_contado = super::profit::desglose_iva(total_contado);
     Ok(PrecioLista {
         comision_pct: comision,
         recargo_pct: comision / sin_comision * cien,
         plazo_referencia: plazo,
         lineas,
+        lineas_contado,
         total_base,
+        total_contado,
+        subtotal_contado: desglose_contado.subtotal,
+        iva_contado: desglose_contado.iva,
         total_lista,
-        subtotal_lista: desglose.subtotal,
-        iva_lista: desglose.iva,
-        descuento: total_lista - total_base,
+        subtotal_lista: desglose_lista.subtotal,
+        iva_lista: desglose_lista.iva,
+        ajuste_redondeo,
+        descuento,
         pagos,
     })
 }
@@ -459,6 +567,125 @@ mod tests {
     }
 
     #[test]
+    fn ceil_centena_casos_borde() {
+        assert_eq!(ceil_centena(dec!(9056)), dec!(9100.00));
+        assert_eq!(ceil_centena(dec!(8010)), dec!(8100.00));
+        assert_eq!(ceil_centena(dec!(8000.01)), dec!(8100.00));
+        // Un múltiplo exacto de 100 no sube.
+        assert_eq!(ceil_centena(dec!(8000.00)), dec!(8000.00));
+        assert_eq!(ceil_centena(dec!(10638.30)), dec!(10700.00));
+        assert_eq!(ceil_centena(dec!(0.01)), dec!(100.00));
+        assert_eq!(ceil_centena(dec!(0.00)), dec!(0.00));
+        assert_eq!(ceil_centena(dec!(-50)), dec!(0.00));
+    }
+
+    #[test]
+    fn redondeo_centena_ejemplos_exactos() {
+        // $8,512.64 de Ganancias al 6% → carga $9,056.00 → centena $9,100.00.
+        let con_redondeo = QuoteSettings {
+            redondear_centena: true,
+            ..QuoteSettings::default()
+        };
+        let p = precio_lista(&[dec!(8512.64)], &con_redondeo).unwrap();
+        assert_eq!(p.total_lista, dec!(9100.00));
+        assert_eq!(p.ajuste_redondeo, dec!(44.00));
+        // El descuento conserva el porcentaje exacto sobre el total redondeado.
+        assert_eq!(p.descuento, dec!(546.00));
+        assert_eq!(p.total_contado, dec!(8554.00));
+        assert_eq!(p.subtotal_lista + p.iva_lista, p.total_lista);
+        assert_eq!(p.subtotal_contado + p.iva_contado, p.total_contado);
+
+        // $7,529.40 al 6% → carga $8,010.00 → centena $8,100.00.
+        let p = precio_lista(&[dec!(7529.40)], &con_redondeo).unwrap();
+        assert_eq!(p.total_lista, dec!(8100.00));
+        assert_eq!(p.ajuste_redondeo, dec!(90.00));
+        assert_eq!(p.descuento, dec!(486.00));
+        assert_eq!(p.total_contado, dec!(7614.00));
+
+        // Vista previa de Ajustes: $10,000 al 6% → carga $10,638.30 → $10,700.
+        let p = precio_lista(&[dec!(10000.00)], &con_redondeo).unwrap();
+        assert_eq!(p.total_lista, dec!(10700.00));
+        assert_eq!(p.ajuste_redondeo, dec!(61.70));
+        assert_eq!(p.descuento, dec!(642.00));
+        assert_eq!(p.total_contado, dec!(10058.00));
+    }
+
+    #[test]
+    fn redondeo_centena_prorratea_y_respeta_renglones_en_cero() {
+        let con_redondeo = QuoteSettings {
+            redondear_centena: true,
+            ..QuoteSettings::default()
+        };
+        // Tres renglones y una pieza «Incluido» en 0.00.
+        let base = d(&["4000.00", "0.00", "2512.64", "2000.00"]);
+        let p = precio_lista(&base, &con_redondeo).unwrap();
+        let idx_cero = 1;
+        assert_eq!(p.lineas[idx_cero], Decimal::ZERO, "el «Incluido» sigue en 0");
+        assert_eq!(p.lineas_contado[idx_cero], Decimal::ZERO);
+        // El ajuste se prorratea: los renglones cierran el total redondeado.
+        let suma_cargada: Decimal = p.lineas.iter().copied().sum();
+        assert_eq!(suma_cargada, p.total_lista);
+        let suma_contado: Decimal = p.lineas_contado.iter().copied().sum();
+        assert_eq!(suma_contado, p.total_contado);
+        // Cada plan de pagos suma el total de la hoja.
+        for pago in &p.pagos {
+            let ultimo = pago.ultimo_pago.unwrap_or(pago.pago);
+            assert_eq!(pago.pago * Decimal::from(pago.meses - 1) + ultimo, p.total_lista);
+        }
+    }
+
+    #[test]
+    fn redondeo_centena_invariantes_multiples_casos() {
+        let cien = dec!(100);
+        // Bases: centavos, múltiplo exacto tras cargar (9400 → 10,000 bruto)
+        // y un monto cualquiera; plazos variados y también tasa 0%.
+        let bases = [
+            vec![dec!(8512.64)],
+            vec![dec!(9400.00)],
+            vec![dec!(1234.56), dec!(0.99), dec!(799.01)],
+        ];
+        let plazos = [vec![3, 6], vec![12], vec![18]];
+        for base in &bases {
+            for meses in &plazos {
+                let s = QuoteSettings {
+                    meses: meses.clone(),
+                    redondear_centena: true,
+                    ..QuoteSettings::default()
+                };
+                let p = precio_lista(base, &s).unwrap();
+                assert_eq!(
+                    p.total_lista % cien,
+                    Decimal::ZERO,
+                    "total múltiplo de 100 con base {base:?}"
+                );
+                assert_eq!(p.lineas.iter().copied().sum::<Decimal>(), p.total_lista);
+                assert_eq!(p.lineas_contado.iter().copied().sum::<Decimal>(), p.total_contado);
+                assert_eq!(p.descuento, round2(p.total_lista * p.comision_pct / cien));
+                assert_eq!(p.total_lista - p.descuento, p.total_contado);
+                assert_eq!(p.subtotal_lista + p.iva_lista, p.total_lista);
+                assert_eq!(p.subtotal_contado + p.iva_contado, p.total_contado);
+                for pago in &p.pagos {
+                    let ultimo = pago.ultimo_pago.unwrap_or(pago.pago);
+                    assert_eq!(pago.pago * Decimal::from(pago.meses - 1) + ultimo, p.total_lista);
+                }
+            }
+        }
+        // Con tasa 0% no hay descuento: contado y a meses son el mismo total.
+        let sin_comision = QuoteSettings {
+            tasa_mensual: Decimal::ZERO,
+            meses: vec![6],
+            redondear_centena: true,
+            ..QuoteSettings::default()
+        };
+        let p = precio_lista(&[dec!(9400.00)], &sin_comision).unwrap();
+        assert_eq!(p.total_lista, dec!(9400.00), "9,400 ya es múltiplo: sin ajuste");
+        assert_eq!(p.ajuste_redondeo, Decimal::ZERO);
+        assert_eq!(p.descuento, Decimal::ZERO);
+        assert_eq!(p.total_contado, p.total_lista);
+        assert_eq!(p.lineas_contado, p.lineas);
+    }
+
+    #[test]
     fn validaciones_de_captura() {
         assert!(QuoteSettings::default().validate().is_ok());
 
@@ -505,6 +732,7 @@ mod tests {
             razon_social: "RAZON PRUEBA SA DE CV".into(),
             rfc: "pwc120228q54".into(),
             attended_by: "  Ana Torres ".into(),
+            redondear_centena: true,
         };
         let pares: Vec<(String, String)> = guardados
             .normalized()
@@ -523,6 +751,7 @@ mod tests {
         let mezcla = QuoteSettings::load(|k| match k {
             KEY_TASA => Some("no-es-numero".into()),
             KEY_MESES => Some("3,6".into()),
+            KEY_REDONDEAR_CENTENA => Some("quizas".into()),
             _ => None,
         });
         assert_eq!(mezcla, QuoteSettings::default());

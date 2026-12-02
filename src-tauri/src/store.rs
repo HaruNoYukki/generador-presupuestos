@@ -3090,4 +3090,26 @@ mod tests {
         assert_eq!(explicito.attended_by.as_deref(), Some("Beto"));
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// El interruptor de redondeo a la centena (llave
+    /// `quote_redondear_centena`) sobrevive a cerrar y reabrir la app.
+    #[test]
+    fn quote_settings_redondear_centena_persists() {
+        let dir = temp_dir();
+        {
+            let mut state = AppState::load(Some(SEED), dir.clone());
+            state
+                .set_quote_settings(crate::domain::quote::QuoteSettings {
+                    redondear_centena: true,
+                    ..Default::default()
+                })
+                .expect("guardar ajustes");
+        }
+        let reloaded = AppState::load(Some(SEED), dir.clone());
+        assert!(
+            reloaded.quote_settings().redondear_centena,
+            "el redondeo activado persiste"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
