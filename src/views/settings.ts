@@ -449,6 +449,12 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
       value: cfg.attended_by,
       placeholder: 'Nombre de quien atiende (opcional)',
     }) as HTMLInputElement;
+    // Redondeo del precio final con MSI a la centena superior: global para
+    // todos las cotizaciones (ensambles y ventas individuales).
+    const redondearCentena = el('input', {
+      type: 'checkbox',
+      checked: cfg.redondear_centena,
+    }) as HTMLInputElement;
 
     /** Ajustes tal como están capturados en el formulario. */
     const leer = (): QuoteSettings => ({
@@ -461,7 +467,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
       razon_social: razon.value,
       rfc: rfc.value,
       attended_by: atiende.value,
-      redondear_centena: cfg.redondear_centena,
+      redondear_centena: redondearCentena.checked,
     });
 
     // Vista previa sobre un precio base de ejemplo. Se recalcula al teclear
@@ -471,7 +477,10 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
       row('Comisión cargada', `${pct(p.comision_pct)} (plazo de ${p.plazo_referencia} meses)`),
       row('Recargo sobre el precio base', `+${pct(p.recargo_pct)}`),
       row('Precio en la cotización', mxn(p.total_lista)),
-      row('Descuento de contado', `${pct(p.comision_pct)} = -${mxn(p.descuento)} · se paga ${mxn(p.total_base)}`),
+      ...(parseFloat(p.ajuste_redondeo) > 0
+        ? [row('Redondeo a la centena', `+${mxn(p.ajuste_redondeo)} sobre el cargado exacto (base Ganancias ${mxn(p.total_base)})`)]
+        : []),
+      row('Descuento de contado', `${pct(p.comision_pct)} = -${mxn(p.descuento)} · se paga ${mxn(p.total_contado)}`),
       ...p.pagos.map((x) =>
         row(`${x.meses} meses sin intereses`,
           `${x.meses} × ${mxn(x.pago)}${x.ultimo_pago ? ` (último ${mxn(x.ultimo_pago)})` : ''} = ${mxn(x.total)}`)),
@@ -500,6 +509,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
         repintarVista();
       });
     }
+    redondearCentena.addEventListener('change', repintarVista);
 
     const msg = el('p', { class: 'form-error' });
     const save = el('button', { class: 'btn btn-primary' }, 'Guardar');
@@ -513,6 +523,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
         razon.value = guardado.razon_social;
         rfc.value = guardado.rfc;
         atiende.value = guardado.attended_by;
+        redondearCentena.checked = guardado.redondear_centena;
         vista.replaceChildren(...filasDeVista(guardado.vista_previa));
         msg.className = 'ok-note';
         msg.textContent = 'Ajustes guardados. La hoja del paso 3 los usa desde ahora.';
@@ -542,13 +553,20 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
               el('label', { class: 'filter-check' }, box, ` ${n} meses`)),
           ),
         ),
+        el('div', { class: 'form-row' },
+          el('label', { class: 'filter-check' },
+            redondearCentena,
+            ' Redondear precio final con MSI a la centena superior (ej. $9,056 → $9,100)'),
+        ),
         el('p', { class: 'muted small' }, 'Vista previa con un precio base de ', el('strong', {}, '$10,000.00'), ':'),
         vista,
         help(
           'El precio de la cotización trae cargada la comisión del proveedor para el plazo más largo que tengas activo ' +
           `(hoy ${hoy}). A meses se paga ese precio en partes iguales, sin intereses; de contado se descuenta ese mismo ` +
           'porcentaje y queda el precio base de Ganancias. Para que el descuento regrese exacto al precio base, el precio ' +
-          'se carga dividiendo entre (1 − comisión): sumar y restar el mismo porcentaje no regresa al original.',
+          'se carga dividiendo entre (1 − comisión): sumar y restar el mismo porcentaje no regresa al original.' +
+          ' Si activas el redondeo a la centena superior, el total de la hoja sube al siguiente múltiplo de $100 y el ' +
+          'descuento de contado mantiene el porcentaje exacto sobre ese total.',
         ),
       ),
       el('div', { class: 'card' },
