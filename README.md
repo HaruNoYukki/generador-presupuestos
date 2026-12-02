@@ -10,7 +10,7 @@
 ![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=3b4252)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
 ![SQLite](https://img.shields.io/badge/SQLite-WAL%20·%203FN-003B57?logo=sqlite&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-117%20%E2%9C%94-3FB950)
+![Tests](https://img.shields.io/badge/tests-119%20%E2%9C%94-3FB950)
 ![Licencia](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?logo=gnu&logoColor=white)
 
 Aplicación de escritorio para cotizar y vender computadoras armadas **y
@@ -236,7 +236,9 @@ flowchart LR
   +6.38% y descuento de 6%). Opcionalmente (**Ajustes → Cotización**) el
   precio final con MSI se **redondea a la centena superior** (ej. `$9,056 →
   $9,100`), prorrateado entre los renglones y manteniendo el porcentaje
-  exacto del descuento de contado sobre el total redondeado. Se configura
+  exacto del descuento de contado sobre el total redondeado; se puede
+  aplicar a **preensambles**, a **personalizados** o a **ambos** (las
+  ventas individuales no se redondean). Se configura
   en **Ajustes → Cotización**: comisión mensual, plazos (3, 6, 9, 12 y 18
   meses; 3 y 6 encendidos de fábrica), razón social, RFC y trato (tú/usted).
   El PDF pagina por bloques con pie y numeración; las hojas cortas se
@@ -246,9 +248,9 @@ flowchart LR
   con precios coincidentes; un renglón por unidad con su número de serie;
   exportación a PDF y PNG con tipografía única monospace. El **importe se
   elige al emitir**: de contado (el total de contado de la hoja: el precio
-  base de Ganancias, o el total redondeado menos el descuento si el
-  redondeo a la centena está activo) o a meses (el cargado en la hoja, con
-  la comisión de los meses sin intereses).
+  base de Ganancias, o el total redondeado menos el descuento cuando el
+  redondeo a la centena aplica al tipo de esa cotización) o a meses (el
+  cargado en la hoja, con la comisión de los meses sin intereses).
 - **Flujo de ventas individuales** 🛒: Carrito → Cotización → Nota de venta.
   El carrito vive en una **cotización individual guardada** (cliente + folio
   DDMMAA-N del mismo contador que los ensambles, para que no se repita entre
