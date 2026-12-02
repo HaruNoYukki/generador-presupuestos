@@ -3,7 +3,7 @@
 // de atributos y títulos con IA.
 import { api } from '../api';
 import { kindLabel } from '../meta';
-import { OutOfStockHit, PrecioLista, QuoteSettings, QuoteSettingsDto, RateInfo, Trato, XlsxImportSummary } from '../types';
+import { AlcanceRedondeo, OutOfStockHit, PrecioLista, QuoteSettings, QuoteSettingsDto, RateInfo, Trato, XlsxImportSummary } from '../types';
 import { el, mxn } from '../ui';
 import { pct } from './quote_text';
 import { Check, Download, Info, Sparkles, TriangleExclamationPoint, Upload, icon } from '../icons';
@@ -449,12 +449,41 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
       value: cfg.attended_by,
       placeholder: 'Nombre de quien atiende (opcional)',
     }) as HTMLInputElement;
-    // Redondeo del precio final con MSI a la centena superior: global para
-    // todos las cotizaciones (ensambles y ventas individuales).
+    // Redondeo del precio final con MSI a la centena superior: para
+    // cotizaciones de ensamble según el alcance elegido (las ventas
+    // individuales no se redondean).
     const redondearCentena = el('input', {
       type: 'checkbox',
       checked: cfg.redondear_centena,
     }) as HTMLInputElement;
+    const ALCANCES: { value: AlcanceRedondeo; label: string }[] = [
+      { value: 'preensambles', label: 'Solo preensambles' },
+      { value: 'personalizados', label: 'Solo personalizados' },
+      { value: 'ambos', label: 'Ambos (preensambles y personalizados)' },
+    ];
+    const alcanceRadios = ALCANCES.map(({ value, label }) => {
+      const input = el('input', {
+        type: 'radio',
+        name: 'quote-redondear-alcance',
+        value,
+        checked: cfg.redondear_alcance === value,
+        disabled: !cfg.redondear_centena,
+      }) as HTMLInputElement;
+      return { value, label, input };
+    });
+    const alcanceActual = (): AlcanceRedondeo =>
+      alcanceRadios.find((r) => r.input.checked)?.value ?? 'ambos';
+    const alcanceWrap = el('div', { class: `form-row${cfg.redondear_centena ? '' : ' muted'}` },
+      el('span', { class: 'muted small' }, 'Aplicar redondeo a:'),
+      el('div', { class: 'group-checks' },
+        ...alcanceRadios.map(({ label, input }) =>
+          el('label', { class: 'filter-check' }, input, ` ${label}`)),
+      ),
+    );
+    const syncAlcanceDisabled = () => {
+      for (const r of alcanceRadios) r.input.disabled = !redondearCentena.checked;
+      alcanceWrap.classList.toggle('muted', !redondearCentena.checked);
+    };
 
     /** Ajustes tal como están capturados en el formulario. */
     const leer = (): QuoteSettings => ({
@@ -468,18 +497,25 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
       rfc: rfc.value,
       attended_by: atiende.value,
       redondear_centena: redondearCentena.checked,
-      redondear_alcance: cfg.redondear_alcance,
+      redondear_alcance: alcanceActual(),
     });
 
     // Vista previa sobre un precio base de ejemplo. Se recalcula al teclear
     // la comisión o al activar un plazo, antes de guardar; el cálculo vive
     // en el backend (misma regla que la hoja).
+    // El alcance seleccionado va en la etiqueta de la fila del redondeo.
+    const etiquetaAlcance = (): string => {
+      const a = alcanceActual();
+      if (a === 'preensambles') return 'solo preensambles';
+      if (a === 'personalizados') return 'solo personalizados';
+      return 'preensambles y personalizados';
+    };
     const filasDeVista = (p: PrecioLista): HTMLElement[] => [
       row('Comisión cargada', `${pct(p.comision_pct)} (plazo de ${p.plazo_referencia} meses)`),
       row('Recargo sobre el precio base', `+${pct(p.recargo_pct)}`),
       row('Precio en la cotización', mxn(p.total_lista)),
       ...(parseFloat(p.ajuste_redondeo) > 0
-        ? [row('Redondeo a la centena', `+${mxn(p.ajuste_redondeo)} sobre el cargado exacto (base Ganancias ${mxn(p.total_base)})`)]
+        ? [row(`Redondeo a la centena (${etiquetaAlcance()})`, `+${mxn(p.ajuste_redondeo)} sobre el cargado exacto (base Ganancias ${mxn(p.total_base)})`)]
         : []),
       row('Descuento de contado', `${pct(p.comision_pct)} = -${mxn(p.descuento)} · se paga ${mxn(p.total_contado)}`),
       ...p.pagos.map((x) =>
@@ -510,7 +546,11 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
         repintarVista();
       });
     }
-    redondearCentena.addEventListener('change', repintarVista);
+    redondearCentena.addEventListener('change', () => {
+      syncAlcanceDisabled();
+      repintarVista();
+    });
+    for (const { input } of alcanceRadios) input.addEventListener('change', repintarVista);
 
     const msg = el('p', { class: 'form-error' });
     const save = el('button', { class: 'btn btn-primary' }, 'Guardar');
@@ -525,6 +565,8 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
         rfc.value = guardado.rfc;
         atiende.value = guardado.attended_by;
         redondearCentena.checked = guardado.redondear_centena;
+        for (const r of alcanceRadios) r.input.checked = r.value === guardado.redondear_alcance;
+        syncAlcanceDisabled();
         vista.replaceChildren(...filasDeVista(guardado.vista_previa));
         msg.className = 'ok-note';
         msg.textContent = 'Ajustes guardados. La hoja del paso 3 los usa desde ahora.';
@@ -559,6 +601,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
             redondearCentena,
             ' Redondear precio final con MSI a la centena superior (ej. $9,056 → $9,100)'),
         ),
+        alcanceWrap,
         el('p', { class: 'muted small' }, 'Vista previa con un precio base de ', el('strong', {}, '$10,000.00'), ':'),
         vista,
         help(
@@ -566,7 +609,8 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
           `(hoy ${hoy}). A meses se paga ese precio en partes iguales, sin intereses; de contado se descuenta ese mismo ` +
           'porcentaje y queda el precio base de Ganancias. Para que el descuento regrese exacto al precio base, el precio ' +
           'se carga dividiendo entre (1 − comisión): sumar y restar el mismo porcentaje no regresa al original.' +
-          ' Si activas el redondeo a la centena superior, el total de la hoja sube al siguiente múltiplo de $100 y el ' +
+          ' Si activas el redondeo a la centena superior, puedes aplicarlo a preensambles, a personalizados o a ambos ' +
+          '(las ventas individuales no se redondean); el total de la hoja sube al siguiente múltiplo de $100 y el ' +
           'descuento de contado mantiene el porcentaje exacto sobre ese total.',
         ),
       ),
