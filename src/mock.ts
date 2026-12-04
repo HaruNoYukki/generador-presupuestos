@@ -508,6 +508,26 @@ function summarize(a: Assembly): AssemblySummary {
   };
 }
 
+/** Los 16 tipos de producto: el slot «extra» acepta todo el catálogo. */
+const TODOS_LOS_TIPOS = [
+  'cpu',
+  'motherboard',
+  'ram',
+  'storage',
+  'psu',
+  'case',
+  'cooler_air',
+  'cooler_liquid',
+  'gpu',
+  'monitor',
+  'keyboard',
+  'mouse',
+  'keyboard_mouse_kit',
+  'expansion_card',
+  'software',
+  'other',
+];
+
 const SLOT_KINDS: Record<string, string[]> = {
   cpu: ['cpu'],
   motherboard: ['motherboard'],
@@ -522,6 +542,7 @@ const SLOT_KINDS: Record<string, string[]> = {
   mouse: ['mouse', 'keyboard_mouse_kit'],
   expansion_card: ['expansion_card'],
   software: ['software'],
+  extra: TODOS_LOS_TIPOS,
 };
 
 const MINIMUMS: [string, string][] = [
@@ -771,21 +792,29 @@ function validate(a: Assembly): ValidationReport {
     });
   }
 
-  // Componentes usados → info; SODIMM en ensamble → error (regla de escritorio)
-  for (const c of Object.values(a.slots).flat().map((i) => comp(i!.component_id))) {
-    if (c?.kind === 'ram' && (c.specs as Record<string, unknown>).ram_form === 'SODIMM') {
-      issues.push({
-        severity: 'error',
-        code: 'sodimm_not_supported',
-        message: `"${c.description.slice(0, 60)}" es una memoria SODIMM (para laptop) y no puede ir en un ensamble de escritorio.`,
-      });
-    }
-    if (c?.condition === 'usado') {
-      issues.push({
-        severity: 'info',
-        code: 'used_component',
-        message: `"${c.description.slice(0, 60)}" es un componente usado.`,
-      });
+  // Componentes usados → info; SODIMM en slots de equipo → error (regla de
+  // escritorio: como extra sí pueden ir). El aviso de usado aplica a todos.
+  for (const [slot, items] of Object.entries(a.slots)) {
+    for (const i of items ?? []) {
+      const c = comp(i.component_id);
+      if (
+        slot !== 'extra' &&
+        c?.kind === 'ram' &&
+        (c.specs as Record<string, unknown>).ram_form === 'SODIMM'
+      ) {
+        issues.push({
+          severity: 'error',
+          code: 'sodimm_not_supported',
+          message: `"${c.description.slice(0, 60)}" es una memoria SODIMM (para laptop) y no puede ir en un ensamble de escritorio.`,
+        });
+      }
+      if (c?.condition === 'usado') {
+        issues.push({
+          severity: 'info',
+          code: 'used_component',
+          message: `"${c.description.slice(0, 60)}" es un componente usado.`,
+        });
+      }
     }
   }
 
@@ -1031,7 +1060,12 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       if (!SLOT_KINDS[slot]?.includes(c.kind)) {
         throw new Error(`Un componente de tipo ${c.kind} no puede ir en el slot ${slot}`);
       }
-      if (c.kind === 'ram' && (c.specs as Record<string, unknown>).ram_form === 'SODIMM') {
+      // La regla SODIMM es de los slots de equipo; como extra sí pueden ir.
+      if (
+        slot !== 'extra' &&
+        c.kind === 'ram' &&
+        (c.specs as Record<string, unknown>).ram_form === 'SODIMM'
+      ) {
         throw new Error('Las memorias SODIMM son para laptop y no pueden ir en un ensamble de escritorio');
       }
       const list = (asm.slots[slot as keyof typeof asm.slots] ??= []);
