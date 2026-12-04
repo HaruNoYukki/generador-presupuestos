@@ -2,6 +2,7 @@
 // Reproduce las reglas del dominio en TypeScript usando la MISMA semilla
 // data/catalog_seed.json. En la app real (Tauri) este archivo nunca se usa:
 // api.ts enruta a los comandos Rust cuando window.__TAURI_INTERNALS__ existe.
+import { SLOTS } from './meta';
 import type {
   AlcanceRedondeo,
   Assembly,
@@ -600,29 +601,30 @@ function computeProfit(a: Assembly, percent: number, target?: string | null): Pr
   const eff = ceilRate(state.rate);
   const factor = percent / 100;
   const lines: ProfitLine[] = [];
-  for (const items of Object.values(a.slots)) {
-    for (const item of items ?? []) {
-      const c = state.components.find((x) => x.id === item.component_id);
-      if (!c) continue;
-      const up = effectivePrice(c);
+  // En el ORDEN de los slots (como el BTreeMap del backend): la hoja y la
+  // nota ubican cada renglón suponiendo ese orden.
+  const partidas = SLOTS.flatMap((s) => a.slots[s.id] ?? []);
+  for (const item of partidas) {
+    const c = state.components.find((x) => x.id === item.component_id);
+    if (!c) continue;
+    const up = effectivePrice(c);
     const unit = up.currency === 'USD' ? parseFloat(up.amount) * eff : parseFloat(up.amount);
-      const cost = r2(unit * item.quantity);
-      const base_profit = r2(cost * factor);
-      const iva = r2((cost + base_profit) * 0.16);
-      lines.push({
-        component_id: c.id,
-        description: c.description,
-        sku: c.sku,
-        quantity: item.quantity,
-        unit_cost: unit.toFixed(2),
-        cost: cost.toFixed(2),
-        base_profit: base_profit.toFixed(2),
-        adjustment: '0.00',
-        final_profit: base_profit.toFixed(2),
-        iva: iva.toFixed(2),
-        price: r2(cost + base_profit + iva).toFixed(2),
-      });
-    }
+    const cost = r2(unit * item.quantity);
+    const base_profit = r2(cost * factor);
+    const iva = r2((cost + base_profit) * 0.16);
+    lines.push({
+      component_id: c.id,
+      description: c.description,
+      sku: c.sku,
+      quantity: item.quantity,
+      unit_cost: unit.toFixed(2),
+      cost: cost.toFixed(2),
+      base_profit: base_profit.toFixed(2),
+      adjustment: '0.00',
+      final_profit: base_profit.toFixed(2),
+      iva: iva.toFixed(2),
+      price: r2(cost + base_profit + iva).toFixed(2),
+    });
   }
   const report: ProfitReport = {
     percent: String(percent),
@@ -677,15 +679,15 @@ function recomputeTotals(r: ProfitReport) {
 function computeCost(a: Assembly): CostBreakdown {
   const eff = ceilRate(state.rate);
   let subtotal = 0;
-  for (const items of Object.values(a.slots)) {
-    for (const item of items ?? []) {
-      const c = state.components.find((x) => x.id === item.component_id);
-      if (!c) continue;
-      const p = effectivePrice(c);
-      const price =
-        p.currency === 'USD' ? parseFloat(p.amount) * eff : parseFloat(p.amount);
-      subtotal += price * item.quantity;
-    }
+  // En el ORDEN de los slots, igual que computeProfit.
+  const partidas = SLOTS.flatMap((s) => a.slots[s.id] ?? []);
+  for (const item of partidas) {
+    const c = state.components.find((x) => x.id === item.component_id);
+    if (!c) continue;
+    const p = effectivePrice(c);
+    const price =
+      p.currency === 'USD' ? parseFloat(p.amount) * eff : parseFloat(p.amount);
+    subtotal += price * item.quantity;
   }
   subtotal = Math.round(subtotal * 100) / 100;
   const iva = Math.round(subtotal * 16) / 100;
