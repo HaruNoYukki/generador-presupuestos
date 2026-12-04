@@ -3,7 +3,8 @@
 // por unidad y su número de serie capturable. El importe se elige al emitir:
 // de contado (el precio de Ganancias) o a meses (el cargado en la hoja).
 import { api } from '../api';
-import { Assembly, DesgloseIva, ProfitLine, QuoteData } from '../types';
+import { Assembly, ComponentDto, DesgloseIva, ProfitLine, QuoteData } from '../types';
+import { kindLabel, ubicarRenglones } from '../meta';
 import { el, mxn, typeChip } from '../ui';
 import { Check, Download, icon } from '../icons';
 import logoUrl from '../assets/nykniu-logo.png';
@@ -11,6 +12,8 @@ import logoUrl from '../assets/nykniu-logo.png';
 export interface SaleViewDeps {
   getSelectedAssembly: () => Assembly | null;
   getParams: () => { percent: string; target: string };
+  /** Catálogo vigente: los extras de la nota muestran el tipo de su producto. */
+  components: () => ComponentDto[];
 }
 
 const TYPE_LABELS: Record<string, string> = {
@@ -45,6 +48,8 @@ interface UnitRow {
   sku: string;
   description: string;
   kind: string;
+  /** La unidad es un extra: su número de serie es opcional. */
+  extra: boolean;
   price: string; // precio unitario con IVA
   serial: string;
 }
@@ -80,7 +85,7 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
     lines: ProfitLine[],
     precioContado: string[],
     precioLineas: string[],
-    kindOf: (id: string) => string,
+    clasif: { kind: string; extra: boolean }[],
   ) {
     const rows: UnitRow[] = [];
     lines.forEach((l, indice) => {
@@ -98,7 +103,8 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
           componentId: l.component_id,
           sku: l.sku,
           description: l.description,
-          kind: kindOf(l.component_id),
+          kind: clasif[indice]?.kind ?? 'other',
+          extra: clasif[indice]?.extra ?? false,
           price: price.toFixed(2),
           serial: '',
         });
@@ -111,15 +117,25 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
    *  capturados (la llave de cada unidad no incluye el importe). */
   function rearmarUnidades(asm: Assembly): UnitRow[] {
     const previous = new Map(unitRows.map((r) => [r.key, r.serial]));
-    const kindOf = (id: string) => {
-      for (const [slot, items] of Object.entries(asm.slots)) {
-        if (items?.some((i) => i.component_id === id)) return slot;
-      }
-      return 'other';
-    };
-    const rows = buildUnitRows(data!.report.lines, data!.precio.lineas_contado, data!.precio.lineas, kindOf);
+    const rows = buildUnitRows(
+      data!.report.lines,
+      data!.precio.lineas_contado,
+      data!.precio.lineas,
+      clasificar(asm, data!.report.lines),
+    );
     for (const r of rows) r.serial = previous.get(r.key) ?? '';
     return rows;
+  }
+
+  /** Tipo y marca de extra de cada renglón del reporte. Un extra lleva el
+   *  tipo de su producto (en Extras conviven varios). */
+  function clasificar(asm: Assembly, lines: ProfitLine[]): { kind: string; extra: boolean }[] {
+    const map = new Map(deps.components().map((c) => [c.id, c]));
+    return ubicarRenglones(asm, lines.map((l) => l.component_id)).map((u) => {
+      const extra = u.slot === 'extra';
+      const c = u.item && map.get(u.item.component_id);
+      return { extra, kind: extra ? (c?.kind ?? 'other') : u.slot };
+    });
   }
 
   /** Desglose del importe vigente leído directo del dominio (sin IPC):
@@ -166,6 +182,9 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
     return parseFloat(n).toLocaleString('es-MX', { style: 'currency', currency: 'MXN' });
   }
 
+  /** Etiqueta de tipo: en Extras conviven varios tipos de producto. */
+  const etiqueta = (kind: string): string => TYPE_LABELS[kind] ?? kindLabel(kind);
+
   // ------------------------------------------------------------------
   // Hoja de la nota de venta (formato NV.pdf)
   // ------------------------------------------------------------------
@@ -174,7 +193,7 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
   ): HTMLElement {
     const body = rows.map((r) =>
       el('tr', {},
-        el('td', { class: 'q-type' }, TYPE_LABELS[r.kind] ?? r.kind),
+        el('td', { class: 'q-type' }, etiqueta(r.kind)),
         el('td', { class: 'q-desc' }, el('span', { class: 'q-desc-text' }, r.description)),
         el('td', { class: 'q-ns' }, r.serial || ' '),
         el('td', { class: 'q-cost num' }, fmt(r.price)),
@@ -238,9 +257,15 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
   // Captura de números de serie
   // ------------------------------------------------------------------
   function serialEditor(): HTMLElement {
-    const pending = unitRows.filter((r) => r.serial.trim() === '').length;
+    // El número de serie es obligatorio en las piezas del equipo y OPCIONAL
+    // en los extras: los pendientes solo cuentan al equipo.
+    const pending = unitRows.filter((r) => !r.extra && r.serial.trim() === '').length;
+    const extrasSinSerie = unitRows.filter((r) => r.extra && r.serial.trim() === '').length;
     const hint = pending === 0
-      ? el('span', { class: 'ok-note' }, icon(Check), ' Todos los números de serie capturados')
+      ? el('span', { class: 'ok-note' }, icon(Check),
+          extrasSinSerie > 0
+            ? ` Números de serie del equipo capturados (${extrasSinSerie} extra${extrasSinSerie === 1 ? '' : 's'} sin número: es opcional)`
+            : ' Todos los números de serie capturados')
       : el('span', { class: 'muted' }, `Faltan ${pending} números de serie por capturar`);
 
     const table = el('table', { class: 'catalog-table serial-table' },
@@ -256,14 +281,14 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
         ...unitRows.map((r) => {
           const input = el('input', {
             class: 'input serial-input',
-            placeholder: 'Número de serie',
+            placeholder: r.extra ? 'Opcional en extras' : 'Número de serie',
             value: r.serial,
           }) as HTMLInputElement;
           input.addEventListener('input', () => {
             r.serial = input.value.trim();
           });
           return el('tr', {},
-            el('td', {}, TYPE_LABELS[r.kind] ?? r.kind),
+            el('td', {}, etiqueta(r.kind)),
             el('td', {},
               el('div', { class: 'desc', title: r.description }, r.description),
               el('div', { class: 'sub' }, r.sku),
@@ -383,7 +408,8 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
       render();
       return;
     }
-    const missing = unitRows.filter((r) => r.serial.trim() === '').length;
+    // Solo las piezas del equipo exigen número de serie; los extras es opcional.
+    const missing = unitRows.filter((r) => !r.extra && r.serial.trim() === '').length;
     if (missing > 0) {
       flashMsg = `Faltan ${missing} números de serie por capturar.`;
       render();
@@ -398,7 +424,7 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
           component_id: r.componentId,
           sku: r.sku,
           description: r.description,
-          kind: TYPE_LABELS[r.kind] ?? r.kind,
+          kind: etiqueta(r.kind),
           serial: r.serial,
           price: r.price,
         })),

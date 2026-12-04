@@ -5,15 +5,18 @@
 // cargada; en equipo completo añade «Qué incluye», «Tiempo de entrega» y la
 // fila fija del sistema operativo.
 import { api } from '../api';
-import { Assembly, AssemblyItem, QuoteData } from '../types';
+import { Assembly, ComponentDto, QuoteData } from '../types';
+import { kindLabel, ubicarRenglones } from '../meta';
 import { el, mxn, typeChip } from '../ui';
 import { Download, icon } from '../icons';
 import { aplicarDisposicion, construirHoja, exportarHojaPdf, exportarHojaPng, type RenglonHoja } from './hoja';
-import { pct } from './quote_text';
+import { pct, TIPOS_PRODUCTO } from './quote_text';
 
 export interface QuoteViewDeps {
   getSelectedAssembly: () => Assembly | null;
   getParams: () => { percent: string; target: string };
+  /** Catálogo vigente: los extras de la hoja muestran el tipo de su producto. */
+  components: () => ComponentDto[];
   /** Vuelve a leer la cotización seleccionada cuando cambia algo suyo (folio,
    *  cliente): ambos viven en el ensamble y la selección del flujo es una
    *  copia. */
@@ -98,17 +101,11 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
 
     // El reporte trae los renglones sin su tipo: se ubican en el ensamble
     // (component_id → slot y partida, para la marca de usado).
-    const ubicar = (componentId: string): { slot: string; item?: AssemblyItem } => {
-      for (const [slot, items] of Object.entries(asm.slots)) {
-        const item = items?.find((i) => i.component_id === componentId);
-        if (item) return { slot, item };
-      }
-      return { slot: 'other' };
-    };
+    const ubicados = ubicarRenglones(asm, r.lines.map((l) => l.component_id));
     const renglones = r.lines.map((l, i) => ({
       l,
       cargado: precio.lineas[i] ?? '0',
-      ...ubicar(l.component_id),
+      ...ubicados[i],
     }));
     const bySlot = new Map<string, typeof renglones>();
     for (const x of renglones) {
@@ -127,10 +124,25 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
         });
       }
     }
+    // Los extras van al final de la tabla (antes de la fila de Windows) y
+    // cada uno luce el tipo de su producto; los «otro» se imprimen «Producto».
+    const tipoExtra = (componentId: string): string => {
+      const c = deps.components().find((x) => x.id === componentId);
+      return c ? (TIPOS_PRODUCTO[c.kind] ?? kindLabel(c.kind)) : 'Extra';
+    };
+    for (const { l, cargado, item } of bySlot.get('extra') ?? []) {
+      renglonesHoja.push({
+        tipo: tipoExtra(l.component_id),
+        descripcion: l.description,
+        cantidad: l.quantity,
+        cargado,
+        usado: item?.used === true,
+      });
+    }
     // La fila fija de Windows se omite si el ensamble ya trae un Windows
-    // como pieza de software.
+    // como pieza de software o como extra.
     const windowsEnSoftware = renglones.some(({ l, slot }) =>
-      slot === 'software' && ES_WINDOWS.test(l.description.toUpperCase()));
+      (slot === 'software' || slot === 'extra') && ES_WINDOWS.test(l.description.toUpperCase()));
 
     return construirHoja({
       id: 'quote-sheet',

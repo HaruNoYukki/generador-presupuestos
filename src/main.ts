@@ -196,6 +196,8 @@ function renderContent(): HTMLElement {
       createQuoteView({
         getSelectedAssembly: () => state.selectedAssembly,
         getParams: () => state.quoteParams,
+        // Los extras de la hoja muestran el tipo de su producto.
+        components: () => state.components,
         // Al asignar folio se vuelve a leer la cotización: así la hoja, la
         // barra de pasos y la nota de venta usan el folio nuevo al instante.
         onChanged: async () => {
@@ -211,6 +213,8 @@ function renderContent(): HTMLElement {
       createSaleView({
         getSelectedAssembly: () => state.selectedAssembly,
         getParams: () => state.quoteParams,
+        // Los extras de la nota muestran el tipo de su producto.
+        components: () => state.components,
       }),
     );
   } else if (state.tab === 'carrito') {
