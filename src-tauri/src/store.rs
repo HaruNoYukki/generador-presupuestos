@@ -109,10 +109,13 @@ pub struct AssemblyRefreshReport {
 }
 
 /// Renglón de un ensamble vigente con su disponibilidad ANTES de importar.
-struct LiveItem {    component_id: Uuid,
+struct LiveItem {
+    component_id: Uuid,
     supplier: Option<String>,
     quantity: u32,
     available_before: u32,
+    /// La partida es un extra: rige la existencia de venta, no la de ensamble.
+    extra: bool,
     assembly: AffectedAssembly,
 }
 
@@ -516,13 +519,14 @@ impl AppState {
                     let available_before = self
                         .catalog
                         .get_component(&item.component_id)
-                        .map(|c| c.stock_for_assembly(item.supplier.as_deref()))
+                        .map(|c| assembly::stock_for_slot(c, slot, item.supplier.as_deref()))
                         .unwrap_or(0);
                     out.push(LiveItem {
                         component_id: item.component_id,
                         supplier: item.supplier.clone(),
                         quantity: item.quantity,
                         available_before,
+                        extra: slot == Slot::Extra,
                         assembly: AffectedAssembly {
                             id: asm.id,
                             name: asm.name.clone(),
@@ -545,7 +549,13 @@ impl AppState {
         for li in before {
             let comp = self.catalog.get_component(&li.component_id);
             let available_after = comp
-                .map(|c| c.stock_for_assembly(li.supplier.as_deref()))
+                .map(|c| {
+                    if li.extra {
+                        c.stock_individual_total
+                    } else {
+                        c.stock_for_assembly(li.supplier.as_deref())
+                    }
+                })
                 .unwrap_or(0);
             if available_after >= li.quantity {
                 continue;
@@ -1304,9 +1314,10 @@ impl AppState {
             .assemblies
             .get_mut(&assembly_id)
             .ok_or_else(|| "Ensamble no encontrado".to_string())?;
-        // No se puede PEDIR más de lo que hay para ensamble. Reducir o
-        // quitar (quantity 0) siempre se permite, para poder corregir un
-        // ensamble cuyo componente se agotó después de armarlo.
+        // No se puede PEDIR más de lo que rige la partida: los extras se
+        // venden (existencia de venta individual) y el resto se arma
+        // (oferta fijada o suma). Reducir o quitar (quantity 0) siempre se
+        // permite, para poder corregir una partida que se agotó después.
         let actual = asm
             .items(slot)
             .iter()
@@ -1314,12 +1325,19 @@ impl AppState {
             .map(|i| i.quantity)
             .unwrap_or(0);
         if quantity > actual {
-            let disponible = component.stock_for_assembly(supplier.as_deref());
+            let disponible = assembly::stock_for_slot(&component, slot, supplier.as_deref());
             if quantity > disponible {
-                return Err(format!(
-                    "Sin existencia para ensamble: {} (pedido {}, disponible {}).",
-                    component.sku, quantity, disponible
-                ));
+                return Err(if slot == Slot::Extra {
+                    format!(
+                        "Sin inventario suficiente: {} (pedido {}, disponible {}).",
+                        component.sku, quantity, disponible
+                    )
+                } else {
+                    format!(
+                        "Sin existencia para ensamble: {} (pedido {}, disponible {}).",
+                        component.sku, quantity, disponible
+                    )
+                });
             }
         }
         asm.set_quantity(slot, &component, quantity, supplier)
@@ -3118,6 +3136,189 @@ mod tests {
             AlcanceRedondeo::Preensambles,
             "el alcance del redondeo persiste"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Arma un ensamble completo con la semilla sintética (los seis slots de
+    /// equipo + enfriamiento si el CPU no trae disipador). Helper para las
+    /// pruebas de extras; el flujo original completo vive en su propia prueba.
+    fn complete_assembly(state: &mut AppState) -> Uuid {
+        let asm = state.create_assembly(
+            "Equipo con extras".into(),
+            crate::domain::assembly::QuoteType::Personalizado,
+        );
+        for (slot, kind) in [
+            (Slot::Cpu, ComponentKind::Cpu),
+            (Slot::Motherboard, ComponentKind::Motherboard),
+            (Slot::Ram, ComponentKind::Ram),
+            (Slot::Storage, ComponentKind::Storage),
+            (Slot::Psu, ComponentKind::Psu),
+            (Slot::Case, ComponentKind::Case),
+        ] {
+            let id = first_of(state, kind);
+            state.set_assembly_item(asm.id, slot, id, 1, None).unwrap();
+        }
+        if !state.validate(asm.id).unwrap().is_valid {
+            let cooler = first_of(state, ComponentKind::CoolerAir);
+            state.set_assembly_item(asm.id, Slot::Cooling, cooler, 1, None).unwrap();
+        }
+        assert!(state.validate(asm.id).unwrap().is_valid, "el helper arma un equipo válido");
+        asm.id
+    }
+
+    /// Los extras se guardan en su slot `extra`, entran a costo y ganancias
+    /// como ÚLTIMOS renglones, se confirman, sobreviven a recargar y el
+    /// personalizado generado desde la plantilla los hereda.
+    #[test]
+    fn extras_persist_and_reach_every_report() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let asm = complete_assembly(&mut state);
+        let rate = state.rate();
+        let sin_extras = crate::domain::profit::compute_profit(
+            state.assembly(asm).unwrap(),
+            state.catalog(),
+            &rate,
+            rust_decimal_macros::dec!(10),
+        );
+        let costo_antes = crate::domain::cost::compute_cost(
+            state.assembly(asm).unwrap(),
+            state.catalog(),
+            &rate,
+        )
+        .subtotal
+        .amount;
+
+        let extra = state.find_by_sku("ENF-LQ-240").unwrap(); // 5 de existencia
+        // Más de lo vendible se rechaza con el aviso de venta.
+        assert!(state
+            .set_assembly_item(asm, Slot::Extra, extra.id, 6, None)
+            .unwrap_err()
+            .contains("disponible 5"));
+        state.set_assembly_item(asm, Slot::Extra, extra.id, 2, None).unwrap();
+        assert!(state.validate(asm).unwrap().is_valid);
+
+        // Costo y ganancias lo incluyen, como ÚLTIMO renglón.
+        let report = crate::domain::profit::compute_profit(
+            state.assembly(asm).unwrap(),
+            state.catalog(),
+            &rate,
+            rust_decimal_macros::dec!(10),
+        );
+        assert_eq!(report.lines.len(), sin_extras.lines.len() + 1);
+        assert_eq!(report.lines.last().unwrap().sku, "ENF-LQ-240");
+        assert_eq!(report.lines.last().unwrap().quantity, 2);
+        let costo = crate::domain::cost::compute_cost(
+            state.assembly(asm).unwrap(),
+            state.catalog(),
+            &rate,
+        )
+        .subtotal
+        .amount;
+        assert!(costo > costo_antes);
+
+        // Se confirma, se guarda en su propia fila y sobrevive a recargar.
+        state.confirm_assembly(asm).unwrap();
+        let fila: String = state
+            .db()
+            .query_row(
+                "SELECT slot FROM assembly_items WHERE assembly_id = ?1 AND component_id = ?2",
+                rusqlite::params![asm.to_string(), extra.id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(fila, "extra");
+        let mut reloaded = AppState::load(Some(SEED), dir.clone());
+        assert_eq!(reloaded.assembly(asm).unwrap().total_quantity(Slot::Extra), 2);
+        // El personalizado generado desde una plantilla hereda los extras.
+        assert_eq!(
+            reloaded.duplicate_assembly(asm).unwrap().total_quantity(Slot::Extra),
+            2
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Un producto solo vendible (existencia en Guadalajara, que no surte
+    /// ensambles) entra como extra con la existencia de venta, llega al
+    /// informe de agotados cuando la lista baja y bloquea la nota de venta
+    /// hasta reducirlo.
+    #[test]
+    fn extras_follow_the_individual_stock_rule() {
+        // El mismo XML del feed de prueba, con un artículo que SOLO tiene
+        // existencia en VENTAS_GUADALAJARA (Guadalajara no surte ensambles).
+        const SOLO_VENTA_XML: &str = r#"<articulos>
+        <item>
+            <clave>ACC-GDL</clave>
+            <codigo_fabricante>ACC-SOLO-GDL</codigo_fabricante>
+            <descripcion>CAMARA WEB FULL HD USB</descripcion>
+            <grupo>PERIFERICOS</grupo>
+            <subgrupo>CAMARAS WEB</subgrupo>
+            <marca>GENERICA</marca>
+            <precio>25.00</precio>
+            <moneda>Dolares</moneda>
+            <VENTAS_GUADALAJARA>7</VENTAS_GUADALAJARA>
+        </item>
+    </articulos>"#;
+
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let importar = |state: &mut AppState, xml: &str| {
+            let items = crate::cva_feed::parse_xml(xml).unwrap();
+            let components: Vec<crate::domain::component::Component> = items
+                .iter()
+                .map(|i| crate::cva_feed::to_parsed_product(i).unwrap().into_component())
+                .collect();
+            state
+                .apply_import(
+                    components,
+                    None,
+                    "2026-12-04".into(),
+                    "Feed XML CVA (prueba)".into(),
+                    None,
+                    None,
+                )
+                .unwrap();
+        };
+        importar(&mut state, SOLO_VENTA_XML);
+        let acc = state.find_by_sku("ACC-SOLO-GDL").unwrap();
+        assert_eq!(acc.kind, ComponentKind::Other);
+        assert_eq!(acc.stock_ensamble_total, 0);
+        assert_eq!(acc.stock_individual_total, 7);
+        let asm = complete_assembly(&mut state);
+        let acc_id = acc.id;
+
+        // Entra como extra con la existencia de venta; a un slot de equipo no.
+        state.set_assembly_item(asm, Slot::Extra, acc_id, 3, None).unwrap();
+        assert!(state.set_assembly_item(asm, Slot::Ram, acc_id, 1, None).is_err());
+        assert!(state.validate(asm).unwrap().is_valid);
+        assert!(state.assembly_cva_skus(asm).contains(&"ACC-SOLO-GDL".to_string()));
+
+        // Con existencia suficiente no se reporta, aunque no se pueda ensamblar.
+        let before = state.snapshot_live_items();
+        assert!(before.iter().any(|li| li.component_id == acc_id && li.extra));
+        assert!(state.out_of_stock_report(&before).is_empty());
+
+        // La lista baja a 2: el extra queda por debajo de lo pedido…
+        importar(&mut state, &SOLO_VENTA_XML.replace(">7<", ">2<"));
+        let report = state.out_of_stock_report(&before);
+        assert_eq!(report.len(), 1);
+        assert_eq!(report[0].sku, "ACC-SOLO-GDL");
+        assert_eq!(report[0].stock_after, 2);
+        // …y bloquea la nota de venta hasta reducirlo.
+        let nota = |n: String, id: Uuid| crate::domain::sale::SaleNoteRecord {
+            number: n,
+            quote_number: None,
+            assembly_id: Some(id),
+            direct_quote_id: None,
+            created_at: chrono::Utc::now(),
+            lines: vec![],
+        };
+        let numero_agotada = state.next_sale_note_number();
+        let err = state.record_sale_note(nota(numero_agotada, asm)).unwrap_err();
+        assert!(err.contains("sin existencia"), "{err}");
+        state.set_assembly_item(asm, Slot::Extra, acc_id, 2, None).unwrap();
+        let numero_buena = state.next_sale_note_number();
+        state.record_sale_note(nota(numero_buena, asm)).unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 }
