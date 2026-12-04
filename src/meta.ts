@@ -1,5 +1,5 @@
 // Metadatos de tipos y slots compartidos por las vistas.
-import type { Kind, SlotId } from './types';
+import type { Assembly, AssemblyItem, Kind, SlotId } from './types';
 
 export const KIND_LABELS: Record<Kind, string> = {
   cpu: 'Procesador',
@@ -47,30 +47,42 @@ export interface SlotMeta {
   multiple: boolean;
   /** Tipos de componente que puede recibir. */
   kinds: Kind[];
+  /** Regla de existencia que rige la partida ('individual' = se vende, no se arma). */
+  stock: 'ensamble' | 'individual';
   note?: string;
 }
 
 export const SLOTS: SlotMeta[] = [
-  { id: 'cpu', label: 'Procesador', required: true, multiple: false, kinds: ['cpu'], note: 'Si no incluye disipador, el enfriamiento es obligatorio.' },
-  { id: 'motherboard', label: 'Tarjeta madre', required: true, multiple: false, kinds: ['motherboard'] },
-  { id: 'ram', label: 'Memoria RAM', required: true, multiple: true, kinds: ['ram'] },
-  { id: 'storage', label: 'Almacenamiento', required: true, multiple: true, kinds: ['storage'], note: 'SSD o HDD, al menos uno.' },
+  { id: 'cpu', label: 'Procesador', required: true, multiple: false, kinds: ['cpu'], stock: 'ensamble', note: 'Si no incluye disipador, el enfriamiento es obligatorio.' },
+  { id: 'motherboard', label: 'Tarjeta madre', required: true, multiple: false, kinds: ['motherboard'], stock: 'ensamble' },
+  { id: 'ram', label: 'Memoria RAM', required: true, multiple: true, kinds: ['ram'], stock: 'ensamble' },
+  { id: 'storage', label: 'Almacenamiento', required: true, multiple: true, kinds: ['storage'], stock: 'ensamble', note: 'SSD o HDD, al menos uno.' },
   {
     id: 'psu',
     label: 'Fuente de poder',
     required: true,
     multiple: false,
     kinds: ['psu'],
+    stock: 'ensamble',
     note: 'Obligatoria, salvo que el gabinete incluya una.',
   },
-  { id: 'case', label: 'Gabinete', required: true, multiple: false, kinds: ['case'] },
-  { id: 'cooling', label: 'Enfriamiento', required: false, multiple: true, kinds: ['cooler_air', 'cooler_liquid'], note: 'Obligatorio si el procesador no trae disipador.' },
-  { id: 'gpu', label: 'Tarjeta de video', required: false, multiple: true, kinds: ['gpu'] },
-  { id: 'monitor', label: 'Monitor', required: false, multiple: true, kinds: ['monitor'] },
-  { id: 'keyboard', label: 'Teclado', required: false, multiple: true, kinds: ['keyboard', 'keyboard_mouse_kit'] },
-  { id: 'mouse', label: 'Mouse', required: false, multiple: true, kinds: ['mouse', 'keyboard_mouse_kit'] },
-  { id: 'expansion_card', label: 'Tarjeta de expansión', required: false, multiple: true, kinds: ['expansion_card'] },
-  { id: 'software', label: 'Software', required: false, multiple: true, kinds: ['software'], note: 'Licencias y add-ons: Windows, Office…' },
+  { id: 'case', label: 'Gabinete', required: true, multiple: false, kinds: ['case'], stock: 'ensamble' },
+  { id: 'cooling', label: 'Enfriamiento', required: false, multiple: true, kinds: ['cooler_air', 'cooler_liquid'], stock: 'ensamble', note: 'Obligatorio si el procesador no trae disipador.' },
+  { id: 'gpu', label: 'Tarjeta de video', required: false, multiple: true, kinds: ['gpu'], stock: 'ensamble' },
+  { id: 'monitor', label: 'Monitor', required: false, multiple: true, kinds: ['monitor'], stock: 'ensamble' },
+  { id: 'keyboard', label: 'Teclado', required: false, multiple: true, kinds: ['keyboard', 'keyboard_mouse_kit'], stock: 'ensamble' },
+  { id: 'mouse', label: 'Mouse', required: false, multiple: true, kinds: ['mouse', 'keyboard_mouse_kit'], stock: 'ensamble' },
+  { id: 'expansion_card', label: 'Tarjeta de expansión', required: false, multiple: true, kinds: ['expansion_card'], stock: 'ensamble' },
+  { id: 'software', label: 'Software', required: false, multiple: true, kinds: ['software'], stock: 'ensamble', note: 'Licencias y add-ons: Windows, Office…' },
+  {
+    id: 'extra',
+    label: 'Extras',
+    required: false,
+    multiple: true,
+    kinds: [...PICKABLE_KINDS, 'other'],
+    stock: 'individual',
+    note: 'cualquier producto del catálogo (accesorios, periféricos, consumibles…); va en la hoja y en la nota de venta',
+  },
 ];
 
 export function slotMeta(id: SlotId): SlotMeta {
@@ -81,4 +93,22 @@ export function slotMeta(id: SlotId): SlotMeta {
 
 export function kindLabel(k: string): string {
   return KIND_LABELS[k as Kind] ?? k;
+}
+
+/** Slot y partida de cada renglón de un reporte del ensamble. El backend
+ *  emite los renglones en el orden de las partidas (slots en el orden de
+ *  SLOTS y, dentro de cada uno, orden de alta) y omite las que ya no están
+ *  en el catálogo: por eso el cursor solo avanza. Así un mismo producto en
+ *  dos slots (un monitor y el mismo monitor como extra) cae en su lugar. */
+export function ubicarRenglones(
+  asm: Pick<Assembly, 'slots'>,
+  componentIds: string[],
+): { slot: SlotId; item?: AssemblyItem }[] {
+  const cola = SLOTS.flatMap((s) =>
+    (asm.slots[s.id] ?? []).map((item) => ({ slot: s.id, item })));
+  let cursor = 0;
+  return componentIds.map((id) => {
+    while (cursor < cola.length && cola[cursor].item.component_id !== id) cursor++;
+    return cola[cursor++] ?? { slot: 'other' as SlotId };
+  });
 }

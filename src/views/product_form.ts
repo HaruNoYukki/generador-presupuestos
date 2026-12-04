@@ -43,6 +43,7 @@ const KIND_LABELS: Record<string, string> = {
   keyboard_mouse_kit: 'Kit teclado + mouse',
   expansion_card: 'Tarjeta de expansión',
   software: 'Software',
+  other: 'Otro',
 };
 
 const EDITABLE_SUPPLIERS = ['manual', 'pch'];
@@ -207,7 +208,9 @@ export async function openProductForm(opts: ProductFormOptions): Promise<void> {
     ? { overridden: new Set(Object.keys(initial.overrides?.specs ?? {})), listSpecs: initial.list_specs ?? {} }
     : null;
 
-  const kinds: string[] = opts.fixedKinds ?? Object.keys(KIND_LABELS);
+  // El alta manual del Catálogo ofrece los mismos tipos que siempre: el
+  // tipo «otro» entra por el slot «extra», no desde aquí.
+  const kinds: string[] = opts.fixedKinds ?? Object.keys(KIND_LABELS).filter((k) => k !== 'other');
   const selectedKind = initial?.kind ?? opts.defaultKind;
   if (selectedKind && !kinds.includes(selectedKind)) kinds.unshift(selectedKind);
   const kindSel = el('select', { class: 'input' },

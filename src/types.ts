@@ -31,7 +31,8 @@ export type SlotId =
   | 'keyboard'
   | 'mouse'
   | 'expansion_card'
-  | 'software';
+  | 'software'
+  | 'extra';
 
 export interface Money {
   amount: string;

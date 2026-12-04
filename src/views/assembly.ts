@@ -111,9 +111,15 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
     render();
   }
 
-  /** Existencia para ensamble del renglón: la oferta fijada o la suma. */
-  function availableFor(c: ComponentDto | undefined, supplier?: string | null): number {
+  /** Existencia que rige el renglón según el slot: 'ensamble' = oferta
+   *  fijada o suma de ofertas; 'individual' (extras) = se vende, no se arma. */
+  function availableFor(
+    c: ComponentDto | undefined,
+    rule: SlotMeta['stock'],
+    supplier?: string | null,
+  ): number {
     if (!c) return 0;
+    if (rule === 'individual') return c.stock_individual_total;
     if (supplier) return c.offers?.find((o) => o.supplier === supplier)?.stock_ensamble ?? 0;
     return c.stock_ensamble_total;
   }
@@ -122,9 +128,10 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
   // Selector de componentes (modal) para un slot
   // ------------------------------------------------------------------
   async function openPicker(slot: SlotMeta) {
+    const esExtra = slot.id === 'extra';
     const search = el('input', {
       class: 'input search',
-      placeholder: `Buscar en ${slot.label.toLowerCase()}…`,
+      placeholder: esExtra ? 'Buscar en todo el catálogo…' : `Buscar en ${slot.label.toLowerCase()}…`,
     }) as HTMLInputElement;
 
     // Filtro por marca (catálogo de marcas de la base)
@@ -140,12 +147,28 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
       drawList();
     });
 
+    // Filtro por tipo, solo para extras: su lista abarca todo el catálogo y
+    // allí conviven varios tipos de producto.
+    let kindFilter = '';
+    const kindSel = esExtra
+      ? el('select', { class: 'input' },
+          el('option', { value: '' }, 'Todos los tipos'),
+          ...slot.kinds.map((k) => el('option', { value: k }, kindLabel(k))),
+        ) as HTMLSelectElement
+      : null;
+    kindSel?.addEventListener('change', () => {
+      kindFilter = kindSel.value;
+      page = 1;
+      drawList();
+    });
+
     const list = el('div', { class: 'picker-list' });
     // Orden por defecto: precio de menor a mayor (en MXN para comparar
-    // entre monedas). Las SODIMM son para laptop: se excluyen.
+    // entre monedas). Las SODIMM son para laptop: se excluyen de los slots
+    // de equipo (como extra sí pueden venderse).
     const comps = deps.components
       .filter((c) => slot.kinds.includes(c.kind as never))
-      .filter((c) => !(c.kind === 'ram' && c.specs?.ram_form === 'SODIMM'))
+      .filter((c) => esExtra || !(c.kind === 'ram' && c.specs?.ram_form === 'SODIMM'))
       .sort((a, b) => parseFloat(a.price_mxp.amount) - parseFloat(b.price_mxp.amount));
 
     // Paginación del picker: 20 renglones por página.
@@ -153,8 +176,12 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
     let page = 1; // página actual; cualquier cambio de filtro regresa a la 1
 
     // Un componente no puede usarse en ensamble si su mejor oferta es
-    // SOLO-CD o si se quedó sin existencia para ensamble.
+    // SOLO-CD o si se quedó sin existencia. Los extras se VENDEN: solo
+    // importa la existencia de venta (sin regla de solo-CD).
     function blockedForAssembly(c: ComponentDto): 'cd' | 'stock' | null {
+      if (slot.stock === 'individual') {
+        return c.stock_individual_total <= 0 ? 'stock' : null;
+      }
       if (c.cd_only_best === true) return 'cd';
       if (c.stock_ensamble_total <= 0) return 'stock';
       return null;
@@ -168,7 +195,7 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
     let toReplace: ComponentDto | null = null;
     let replaceQty = 1;
     let replaceSupplier: string | null = null;
-    if (current) {
+    if (current && !esExtra) {
       for (const it of current.slots[slot.id] ?? []) {
         const c = deps.components.find((x) => x.id === it.component_id);
         if (c && blockedForAssembly(c)) {
@@ -194,7 +221,7 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
       if (!current) return;
       const asmId = current.id;
       const old = toReplace;
-      const qty = old ? Math.max(1, Math.min(replaceQty, availableFor(c, supplier))) : 1;
+      const qty = old ? Math.max(1, Math.min(replaceQty, availableFor(c, slot.stock, supplier))) : 1;
       await mutate((async () => {
         await api.setAssemblyItem(asmId, slot.id, c.id, qty, supplier);
         if (old) await api.setAssemblyItem(asmId, slot.id, old.id, 0, replaceSupplier);
@@ -211,8 +238,9 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
             c.sku.toUpperCase().includes(q) ||
             c.brand.toUpperCase().includes(q)) &&
           (brandFilter === '' || c.brand === brandFilter) &&
-          // Se ocultan los no seleccionables (sin existencia o SOLO-CD):
-          // la lista solo ofrece componentes utilizables en ensamble.
+          (kindFilter === '' || c.kind === kindFilter) &&
+          // Se ocultan los no seleccionables (sin existencia, o SOLO-CD en
+          // slots de equipo): la lista solo ofrece componentes utilizables.
           !blockedForAssembly(c),
       );
       // En modo reemplazo los candidatos se ordenan por cercanía de precio
@@ -285,41 +313,46 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
         next);
     }
 
-    /** Renglón seleccionable de un componente del catálogo. */
+    /** Renglón seleccionable de un componente del catálogo. En extras
+     *  siempre va la mejor oferta: sin «Ver otros proveedores». */
     function rowFor(c: ComponentDto) {
       const item = existingQty(c.id);
       const supplierChip = el('span', { class: `chip chip-supplier supplier-${c.supplier || 'arroba'}` },
         c.supplier === 'cva' ? 'CVA' : c.supplier === 'arroba' ? '@' : (c.supplier || 'manual').toUpperCase());
-      const others = (c.offers ?? []).filter((o) => o.supplier !== c.supplier);
+      const others = esExtra ? [] : (c.offers ?? []).filter((o) => o.supplier !== c.supplier);
       const chosenSupplier = item?.supplier ?? null;
 
-      const offerLines = (c.offers ?? []).map((o) => {
-        const oLabel = o.supplier === 'cva' ? 'CVA' : o.supplier === 'arroba' ? '@' : o.supplier.toUpperCase();
-        const elegido = chosenSupplier ? chosenSupplier === o.supplier : c.supplier === o.supplier;
-        const usable = !(o.cd_only && o.stock_ensamble === 0) && o.stock_ensamble > 0;
-        const useBtn = usable
-          ? el('button', { class: 'btn btn-sm btn-outline offer-use' },
-              elegido ? icon(Check) : null, elegido ? 'Usando' : 'Usar este')
-          : el('span', { class: 'chip chip-danger' }, o.stock_ensamble === 0 ? 'sin existencia' : 'solo CD');
-        if (usable && current) {
-          useBtn.addEventListener('click', async (e) => {
-            e.stopPropagation();
-            await choose(c, o.supplier);
-          });
-        }
-        return el('div', { class: 'offer-line' },
-          el('span', { class: `chip chip-supplier supplier-${o.supplier}` }, oLabel),
-          el('span', { class: 'strong' }, mxn(o.price.amount)),
-          el('span', { class: 'sub' }, o.stock_label),
-          useBtn);
-      });
+      const offerLines = esExtra
+        ? []
+        : (c.offers ?? []).map((o) => {
+          const oLabel = o.supplier === 'cva' ? 'CVA' : o.supplier === 'arroba' ? '@' : o.supplier.toUpperCase();
+          const elegido = chosenSupplier ? chosenSupplier === o.supplier : c.supplier === o.supplier;
+          const usable = !(o.cd_only && o.stock_ensamble === 0) && o.stock_ensamble > 0;
+          const useBtn = usable
+            ? el('button', { class: 'btn btn-sm btn-outline offer-use' },
+                elegido ? icon(Check) : null, elegido ? 'Usando' : 'Usar este')
+            : el('span', { class: 'chip chip-danger' }, o.stock_ensamble === 0 ? 'sin existencia' : 'solo CD');
+          if (usable && current) {
+            useBtn.addEventListener('click', async (e) => {
+              e.stopPropagation();
+              await choose(c, o.supplier);
+            });
+          }
+          return el('div', { class: 'offer-line' },
+            el('span', { class: `chip chip-supplier supplier-${o.supplier}` }, oLabel),
+            el('span', { class: 'strong' }, mxn(o.price.amount)),
+            el('span', { class: 'sub' }, o.stock_label),
+            useBtn);
+        });
 
       const row = el('div', { class: `picker-row${item ? ' picked' : ''}` },
         el('div', { class: 'picker-desc' },
           el('div', { class: 'desc' }, c.description),
           el('div', { class: 'sub' },
             [c.sku, c.brand, kindLabel(c.kind), c.condition === 'usado' ? 'USADO' : null,
-             `disponible ensamble: ${c.stock_ensamble_total}`]
+             esExtra
+               ? `disponible venta: ${c.stock_individual_total}`
+               : `disponible ensamble: ${c.stock_ensamble_total}`]
               .filter(Boolean)
               .join(' · ')),
           // Opción de ver/cambiar proveedores aunque otro sea más barato
@@ -333,7 +366,7 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
           el('div', { class: 'strong' }, mxn(c.price_mxp.amount), supplierChip),
           el('div', { class: 'sub' }, money0(c)),
           item
-            ? el('button', { class: 'btn btn-ghost btn-sm' }, `En ensamble (${item.qty})`)
+            ? el('button', { class: 'btn btn-ghost btn-sm' }, esExtra ? `En extras (${item.qty})` : `En ensamble (${item.qty})`)
             : null,
         ),
       );
@@ -396,17 +429,18 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
     // Alta de productos desde el propio picker (p. ej. captura manual de
     // proveedores sin Excel como PCH). Al guardar se auto-selecciona.
     const addNewBtn = el('button', { class: 'btn btn-outline' },
-      icon(Plus), `Agregar ${slot.label.toLowerCase()} nuevo`);
+      icon(Plus), esExtra ? 'Agregar producto nuevo' : `Agregar ${slot.label.toLowerCase()} nuevo`);
     addNewBtn.addEventListener('click', () => {
       openProductForm({
-        title: `Agregar ${slot.label.toLowerCase()} nuevo`,
+        title: esExtra ? 'Agregar producto nuevo' : `Agregar ${slot.label.toLowerCase()} nuevo`,
         fixedKinds: slot.kinds,
-        defaultKind: slot.kinds[0],
-        defaultSupplier: 'pch',
+        defaultKind: esExtra ? 'other' : slot.kinds[0],
+        ...(esExtra ? {} : { defaultSupplier: 'pch' }),
         onSaved: async (dto) => {
           await deps.refreshComponents();
           if (current) {
-            await mutate(api.setAssemblyItem(current.id, slot.id, dto.id, 1, dto.supplier));
+            // El extra siempre usa la mejor oferta: sin proveedor.
+            await mutate(api.setAssemblyItem(current.id, slot.id, dto.id, 1, esExtra ? undefined : dto.supplier));
           }
         },
       });
@@ -414,10 +448,13 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
 
     drawList();
     modal(
-      `Elegir ${slot.label.toLowerCase()}`,
+      esExtra ? 'Agregar extra' : `Elegir ${slot.label.toLowerCase()}`,
       el('div', {},
         el('div', { class: 'picker-search' }, search, clearBtn),
         el('div', { class: 'toolbar' }, el('span', { class: 'muted' }, 'Marca:'), brandSel),
+        kindSel
+          ? el('div', { class: 'toolbar' }, el('span', { class: 'muted' }, 'Tipo:'), kindSel)
+          : null,
         el('div', { class: 'toolbar' }, addNewBtn),
         replaceBanner,
         list),
@@ -435,7 +472,7 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
     const body = el('div', { class: 'slot-items' });
     for (const item of items) {
       const c = map.get(item.component_id);
-      const available = availableFor(c, item.supplier);
+      const available = availableFor(c, slot.stock, item.supplier);
       const outOfStock = item.quantity > available;
       const qtyControls = slot.multiple
         ? [
@@ -472,6 +509,10 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
             ),
             c
               ? el('div', { class: 'sub' },
+                  // En extras conviven varios tipos: cada partida luce el suyo.
+                  ...(slot.id === 'extra'
+                    ? [el('span', { class: `chip chip-${c.kind}` }, kindLabel(c.kind)), ' ']
+                    : []),
                   [c.sku, c.brand, mxn(c.price_mxp.amount),
                    item.supplier ? `proveedor ${item.supplier}` : null,
                    item.used ? 'USADO / REACONDICIONADO' : null,
@@ -519,12 +560,16 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
         'Falta fuente: agrega una dedicada o elige un gabinete que incluya una.');
     }
 
-    const addBtn = el('button', { class: 'btn btn-sm btn-outline' }, icon(Plus), 'Agregar');
+    const addBtn = el('button', { class: 'btn btn-sm btn-outline' },
+      icon(Plus), slot.id === 'extra' ? 'Agregar extra' : 'Agregar');
     addBtn.addEventListener('click', () => current && openPicker(slot));
 
     let clearBtn: HTMLElement | null = null;
     if (filled) {
-      clearBtn = el('button', { class: 'icon-btn', title: 'Vaciar slot' }, icon(Trash));
+      clearBtn = el('button', {
+        class: 'icon-btn',
+        title: slot.id === 'extra' ? 'Quitar todos los extras' : 'Vaciar slot',
+      }, icon(Trash));
       clearBtn.addEventListener('click', () =>
         current && mutate(api.clearAssemblySlot(current.id, slot.id)),
       );
