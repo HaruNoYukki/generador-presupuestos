@@ -10,6 +10,8 @@
 //!   incluya disipador.
 //! - Monitores, teclados, mouse, GPUs, tarjetas de expansión y software:
 //!   opcionales.
+//! - Extras: slot `extra` opcional que acepta cualquier producto del
+//!   catálogo; no interviene en estas reglas (se vende, no se arma).
 
 use chrono::{Datelike, DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -36,6 +38,7 @@ pub enum Slot {
     Mouse,
     ExpansionCard,
     Software,
+    Extra,
 }
 
 impl Slot {
@@ -54,6 +57,7 @@ impl Slot {
             Slot::Mouse => "Mouse",
             Slot::ExpansionCard => "Tarjeta de expansión",
             Slot::Software => "Software",
+            Slot::Extra => "Extras",
         }
     }
 
@@ -68,6 +72,7 @@ impl Slot {
                 | Slot::Monitor
                 | Slot::ExpansionCard
                 | Slot::Software
+                | Slot::Extra
         )
     }
 
@@ -91,6 +96,8 @@ impl Slot {
             Slot::Mouse => matches!(kind, ComponentKind::Mouse | ComponentKind::KeyboardMouseKit),
             Slot::ExpansionCard => kind == ComponentKind::ExpansionCard,
             Slot::Software => kind == ComponentKind::Software,
+            // Un extra acepta cualquier producto del catálogo.
+            Slot::Extra => true,
         }
     }
 
@@ -98,7 +105,7 @@ impl Slot {
         serde_json::from_value(serde_json::Value::String(s.to_string())).ok()
     }
 
-    pub const ALL: [Slot; 13] = [
+    pub const ALL: [Slot; 14] = [
         Slot::Cpu,
         Slot::Motherboard,
         Slot::Ram,
@@ -112,6 +119,7 @@ impl Slot {
         Slot::Mouse,
         Slot::ExpansionCard,
         Slot::Software,
+        Slot::Extra,
     ];
 }
 
@@ -259,7 +267,7 @@ impl Assembly {
 
     /// Fija la cantidad de un componente en un slot. Cantidad 0 elimina la
     /// partida. Rechaza tipos que no correspondan al slot y memorias SODIMM
-    /// (son para laptop, no para ensambles de escritorio).
+    /// en los slots de equipo (son para laptop; como extra sí pueden ir).
     pub fn set_quantity(
         &mut self,
         slot: Slot,
@@ -267,7 +275,7 @@ impl Assembly {
         quantity: u32,
         supplier: Option<String>,
     ) -> Result<(), AssemblyError> {
-        if is_laptop_ram(component) {
+        if slot != Slot::Extra && is_laptop_ram(component) {
             return Err(AssemblyError::SodimmNotForDesktop);
         }
         if !slot.accepts(component.kind) {
@@ -278,7 +286,7 @@ impl Assembly {
         }
         let component_id = component.id;
         // La marca de usado es de la partida: sobrevive a los cambios de
-        // cantidad (la partida se reconstruye abajo).
+        // cantidad (la partida se actualiza abajo).
         let used = self
             .items(slot)
             .iter()
@@ -286,14 +294,21 @@ impl Assembly {
             .map(|i| i.used)
             .unwrap_or(false);
         let items = self.slots.entry(slot).or_default();
-        items.retain(|i| i.component_id != component_id);
-        if quantity > 0 {
-            items.push(AssemblyItem {
+        match items.iter_mut().find(|i| i.component_id == component_id) {
+            // En su lugar: cambiar la cantidad no recorre la partida al
+            // final (los extras salen en la hoja en su orden de alta).
+            Some(it) if quantity > 0 => {
+                it.quantity = quantity;
+                it.supplier = supplier;
+            }
+            Some(_) => items.retain(|i| i.component_id != component_id),
+            None if quantity > 0 => items.push(AssemblyItem {
                 component_id,
                 quantity,
                 supplier,
                 used,
-            });
+            }),
+            None => {}
         }
         self.touch();
         Ok(())
@@ -364,6 +379,16 @@ pub enum AssemblyError {
 /// Las RAM SODIMM son para laptop: se excluyen de los ensambles.
 pub fn is_laptop_ram(c: &Component) -> bool {
     c.kind == ComponentKind::Ram && c.specs.ram_form.as_deref() == Some("SODIMM")
+}
+
+/// Existencia que rige una partida. Los extras no se arman: se venden con
+/// la regla de la venta individual (cualquier sucursal con existencia). Lo
+/// demás, con la de ensamble (oferta fijada o suma de ofertas).
+pub fn stock_for_slot(c: &Component, slot: Slot, supplier: Option<&str>) -> u32 {
+    match slot {
+        Slot::Extra => c.stock_individual_total,
+        _ => c.stock_for_assembly(supplier),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -470,7 +495,7 @@ pub fn validate<L: ComponentLookup>(assembly: &Assembly, catalog: &L) -> Validat
                         slot.label()
                     ),
                 )),
-                Some(c) if is_laptop_ram(c) => issues.push(ValidationIssue::error(
+                Some(c) if slot != Slot::Extra && is_laptop_ram(c) => issues.push(ValidationIssue::error(
                     "sodimm_not_supported",
                     format!(
                         "\"{}\" es una memoria SODIMM (para laptop) y no puede ir en un ensamble de escritorio.",
@@ -485,16 +510,17 @@ pub fn validate<L: ComponentLookup>(assembly: &Assembly, catalog: &L) -> Validat
                 ),
                 Some(_) => {}
             }
-            // Existencia para ensamble: cuenta la oferta fijada en el renglón
-            // o la suma de todas. Es error para que no se confirme ni se
-            // venda un equipo con piezas agotadas.
+            // Existencia de la partida: los extras rigen por venta (cualquier
+            // sucursal) y el resto por ensamble (oferta fijada o suma). Es
+            // error para que no se confirme ni se venda con piezas agotadas.
             if let Some(c) = catalog.get_component(&item.component_id) {
-                let disponible = c.stock_for_assembly(item.supplier.as_deref());
+                let disponible = stock_for_slot(c, slot, item.supplier.as_deref());
                 if item.quantity > disponible {
+                    let regla = if slot == Slot::Extra { "venta" } else { "ensamble" };
                     issues.push(ValidationIssue::error(
                         "out_of_stock",
                         format!(
-                            "Sin existencia para ensamble: \"{}\" (pedido {}, disponible {}).",
+                            "Sin existencia para {regla}: \"{}\" (pedido {}, disponible {}).",
                             short(&c.description),
                             item.quantity,
                             disponible
@@ -743,6 +769,7 @@ fn slot_key(slot: Slot) -> &'static str {
         Slot::Mouse => "mouse",
         Slot::ExpansionCard => "expansion_card",
         Slot::Software => "software",
+        Slot::Extra => "extra",
     }
 }
 
@@ -860,6 +887,150 @@ mod tests {
     /// Un componente agotado (o con menos existencia que la pedida) es
     /// ERROR: el ensamble deja de ser válido. Con proveedor fijado en el
     /// renglón cuenta solo esa oferta; sin fijar, la suma de ofertas.
+    /// El slot «extra» es el último, acepta más de una unidad y cualquier
+    /// tipo de producto, y su clave de texto es `extra` de ida y vuelta.
+    #[test]
+    fn extra_slot_is_last_accepts_every_kind_and_round_trips() {
+        assert_eq!(Slot::ALL.len(), 14);
+        assert_eq!(Slot::ALL.last(), Some(&Slot::Extra));
+        assert!(Slot::Extra.multiple_allowed());
+        let kinds = [
+            ComponentKind::Cpu,
+            ComponentKind::Motherboard,
+            ComponentKind::Ram,
+            ComponentKind::Storage,
+            ComponentKind::Psu,
+            ComponentKind::Case,
+            ComponentKind::CoolerAir,
+            ComponentKind::CoolerLiquid,
+            ComponentKind::Gpu,
+            ComponentKind::Monitor,
+            ComponentKind::Keyboard,
+            ComponentKind::Mouse,
+            ComponentKind::KeyboardMouseKit,
+            ComponentKind::ExpansionCard,
+            ComponentKind::Software,
+            ComponentKind::Other,
+        ];
+        for kind in kinds {
+            assert!(Slot::Extra.accepts(kind), "extra acepta {kind:?}");
+        }
+        assert_eq!(
+            serde_json::to_value(Slot::Extra).unwrap(),
+            serde_json::Value::String("extra".into())
+        );
+        assert_eq!(Slot::parse("extra"), Some(Slot::Extra));
+    }
+
+    /// La regla SODIMM es de los slots de equipo: en RAM se rechaza, como
+    /// extra sí entra (se vende, no se arma).
+    #[test]
+    fn sodimm_rule_applies_to_equipment_slots_but_not_to_extras() {
+        let mut asm = Assembly::new("Con SODIMM", QuoteType::Personalizado);
+        let sodimm = comp(
+            Uuid::new_v4(),
+            ComponentKind::Ram,
+            Specs { ram_form: Some("SODIMM".into()), ..Default::default() },
+        );
+        assert!(matches!(
+            asm.set_quantity(Slot::Ram, &sodimm, 1, None),
+            Err(AssemblyError::SodimmNotForDesktop)
+        ));
+        asm.set_quantity(Slot::Extra, &sodimm, 1, None).unwrap();
+        assert_eq!(asm.total_quantity(Slot::Extra), 1);
+    }
+
+    /// Los extras no sustituyen las piezas del equipo: solo con extras el
+    /// ensamble sigue inválido y reporta los cinco mínimos.
+    #[test]
+    fn extras_do_not_replace_the_minimums() {
+        let mut asm = Assembly::new("Solo extras", QuoteType::Personalizado);
+        let extra = comp(Uuid::new_v4(), ComponentKind::Other, Specs::default());
+        asm.set_quantity(Slot::Extra, &extra, 1, None).unwrap();
+        let cat = FakeCatalog {
+            map: HashMap::from([(extra.id, extra)]),
+        };
+        let report = validate(&asm, &cat);
+        assert!(!report.is_valid);
+        for code in [
+            "missing_cpu",
+            "missing_motherboard",
+            "missing_ram",
+            "missing_storage",
+            "missing_case",
+        ] {
+            assert!(
+                report.issues.iter().any(|i| i.code == code),
+                "falta el código {code}"
+            );
+        }
+    }
+
+    /// El extra rige por existencia de VENTA (no la de ensamble), no dispara
+    /// las reglas de compatibilidad y pedir de más es error `out_of_stock`.
+    #[test]
+    fn extra_stock_follows_the_individual_rule_and_never_triggers_compatibility() {
+        let (mut cat, mut asm) = full_setup(Some(true), true);
+        assert!(validate(&asm, &cat).is_valid);
+        // La tarjeta madre del setup declara socket AM4.
+        let mobo_id = asm.items(Slot::Motherboard)[0].component_id;
+        cat.map.get_mut(&mobo_id).unwrap().specs.socket = Some("AM4".into());
+
+        // Un accesorio que no se puede ensamblar pero sí vender.
+        let mut acc = comp(Uuid::new_v4(), ComponentKind::Other, Specs::default());
+        acc.stock_ensamble_total = 0;
+        acc.stock_individual_total = 3;
+        let acc_id = acc.id;
+        asm.set_quantity(Slot::Extra, &acc, 3, None).unwrap();
+        cat.map.insert(acc_id, acc);
+
+        // Un segundo procesador con otro socket como extra: no es pieza del equipo.
+        let mut otro_cpu = comp(Uuid::new_v4(), ComponentKind::Cpu, Specs::default());
+        otro_cpu.specs.socket = Some("LGA1700".into());
+        asm.set_quantity(Slot::Extra, &otro_cpu, 1, None).unwrap();
+        cat.map.insert(otro_cpu.id, otro_cpu);
+
+        let report = validate(&asm, &cat);
+        assert!(report.is_valid, "{:?}", report.issues);
+
+        // Pedir más de lo vendible es error de existencia, con la regla de venta.
+        let acc = cat.map.get(&acc_id).unwrap().clone();
+        asm.set_quantity(Slot::Extra, &acc, 4, None).unwrap();
+        let report = validate(&asm, &cat);
+        let err = report.issues.iter().find(|i| i.code == "out_of_stock").unwrap();
+        assert!(err.message.contains("Sin existencia para venta"), "{}", err.message);
+        assert!(!report.is_valid);
+    }
+
+    /// Cambiar la cantidad actualiza la partida EN SU LUGAR: el orden de alta
+    /// se conserva (los extras salen en la hoja en ese orden).
+    #[test]
+    fn set_quantity_keeps_each_item_in_place() {
+        let mut asm = Assembly::new("Orden de extras", QuoteType::Personalizado);
+        let mk = || comp(Uuid::new_v4(), ComponentKind::Other, Specs::default());
+        let a = mk();
+        let b = mk();
+        let c = mk();
+        asm.set_quantity(Slot::Extra, &a, 1, None).unwrap();
+        asm.set_quantity(Slot::Extra, &b, 1, None).unwrap();
+        asm.set_quantity(Slot::Extra, &c, 1, None).unwrap();
+        let orden = |asm: &Assembly| -> Vec<Uuid> {
+            asm.items(Slot::Extra).iter().map(|i| i.component_id).collect()
+        };
+        assert_eq!(orden(&asm), vec![a.id, b.id, c.id]);
+
+        // Subir la cantidad de A no la recorre al final.
+        asm.set_quantity(Slot::Extra, &a, 2, None).unwrap();
+        assert_eq!(orden(&asm), vec![a.id, b.id, c.id]);
+        assert_eq!(asm.total_quantity(Slot::Extra), 4);
+
+        // Quitar B deja A, C; volver a agregar B la pone al final.
+        asm.set_quantity(Slot::Extra, &b, 0, None).unwrap();
+        assert_eq!(orden(&asm), vec![a.id, c.id]);
+        asm.set_quantity(Slot::Extra, &b, 1, None).unwrap();
+        assert_eq!(orden(&asm), vec![a.id, c.id, b.id]);
+    }
+
     #[test]
     fn out_of_stock_component_invalidates_assembly() {
         let (mut cat, mut asm) = full_setup(Some(true), false);
