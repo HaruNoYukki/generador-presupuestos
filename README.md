@@ -10,7 +10,7 @@
 ![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=3b4252)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
 ![SQLite](https://img.shields.io/badge/SQLite-WAL%20·%203FN-003B57?logo=sqlite&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-119%20%E2%9C%94-3FB950)
+![Tests](https://img.shields.io/badge/tests-126%20%E2%9C%94-3FB950)
 ![Licencia](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?logo=gnu&logoColor=white)
 
 Aplicación de escritorio para cotizar y vender computadoras armadas **y
@@ -99,7 +99,8 @@ de ese horario devuelve la lista vacía (la app lo avisa).
 - **Importar grupos de ensamble**: los 11 grupos de interés con
   `sucursales=1&promos=1&subgpo=1`. Dentro de memorias y energía, lo que no
   es de ensamble (USB, flash, UPS…) se importa como tipo «otro» — vendible
-  en venta individual, nunca en ensambles.
+  en venta individual y como **extra** de una cotización; no entra a los
+  slots del equipo.
 - **Precio efectivo = precio de promoción** cuando existe
   (`PrecioDescuento`); la promo queda registrada (descripción, vencimiento,
   unidades) en `offer_promos` como referencia.
@@ -217,11 +218,19 @@ flowchart LR
 - **Validación de ensamble**: mínimos por slot, compatibilidad de socket
   CPU↔MOBO, DDR RAM↔MOBO y factor de forma gabinete↔MOBO (si faltan datos
   del gabinete se marca advertencia para revisión manual). SODIMM
-  excluida de ensambles. Renglones con más cantidad que la existencia
-  disponible: error `out_of_stock` (bloquea confirmar y nota de venta).
+  excluida de los slots del equipo (sí puede ir como extra). Renglones con
+  más cantidad que la existencia disponible: error `out_of_stock` (bloquea
+  confirmar y nota de venta).
 - **Software en el ensamble**: slot opcional para licencias y add-ons
   (Windows, Office…), con tipo de producto «software» propio; en equipo
   completo la hoja añade la fila fija de Windows 11 Pro «Incluido».
+- **Extras en la cotización**: sección «Extras» en Ensamble (paso 1) para
+  agregar **cualquier producto del catálogo** — incluidos los tipo «otro» y
+  lo que no se puede ensamblar — con cantidad, marca de usado y filtro por
+  tipo. Se venden con la existencia de la venta individual, usan la mejor
+  oferta y entran al costo, a Ganancias, a la hoja (al final de la tabla,
+  antes de la fila de Windows) y a la nota de venta, donde su número de
+  serie es opcional.
 - **Cotizaciones**: número DDMMAA-NC consecutivo por día; tipos
   **preensamble** (caduca el día 1 del mes siguiente; si se genera el
   último día del mes, 15 días naturales) y **personalizado** (15 días

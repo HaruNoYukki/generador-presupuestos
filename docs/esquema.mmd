@@ -69,7 +69,7 @@ erDiagram
 
     ASSEMBLY_ITEMS {
         TEXT assembly_id PK,FK "v13: assemblies.id ON DELETE CASCADE"
-        TEXT slot PK "cpu | motherboard | ram | ... | expansion_card | software"
+        TEXT slot PK "cpu | motherboard | ram | ... | expansion_card | software | extra"
         TEXT component_id PK "products.id — referencia DIFERIDA (v13, decision C)"
         INTEGER quantity
         TEXT supplier "Proveedor elegido (null = mejor precio)"
