@@ -77,7 +77,10 @@ export function createCatalogView(
     const q = state.query.trim().toUpperCase();
     return state.components.filter((c) => {
       if (state.filterKind === '') {
-        if (c.kind === 'other') return false;
+        // Sin filtro de tipo se listan los armables; los tipo «otro» solo
+        // aparecen al buscar por texto (así se localizan para corregirles el
+        // tipo) o con el filtro «Otros».
+        if (c.kind === 'other' && !q) return false;
       } else if (c.kind !== state.filterKind) return false;
       if (!q) return true;
       return (
@@ -173,6 +176,10 @@ export function createCatalogView(
     const kindSel = el('select', { class: 'input' },
       el('option', { value: '' }, 'Todos los armables'),
       ...PICKABLE_KINDS.map((k) => el('option', { value: k }, kindLabel(k))),
+      // Los tipo «otro» no van en los slots del equipo (se venden sueltos o
+      // como extras), pero tienen que poder editarse: una pieza mal
+      // clasificada por el proveedor se corrige desde aquí.
+      el('option', { value: 'other' }, 'Otros (accesorios y no ensamblables)'),
     ) as HTMLSelectElement;
     kindSel.value = state.filterKind;
     kindSel.addEventListener('change', () => {
