@@ -842,9 +842,10 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       } satisfies CatalogOverview;
     }
     case 'list_components':
-      // include_other: la venta individual ve TODO el catálogo; el picker
+      // includeOther: la venta individual ve TODO el catálogo; el picker
       // de ensambles y el catálogo filtran por kinds del lado del cliente.
-      if (!args.include_other) {
+      // El mock lee las mismas claves camelCase que Tauri.
+      if (!args.includeOther) {
         return state.components.filter((c) => c.kind !== 'other').map(asDto);
       }
       return state.components.map(asDto);
@@ -1178,7 +1179,7 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       return `${dd}${mm}${yyyy}-${n}`;
     }
     case 'record_sale_note': {
-      const asmId = args.assemblyId ?? args.assembly_id ?? null;
+      const asmId = args.assemblyId ?? null;
       if (asmId) {
         const asm = state.assemblies.get(String(asmId));
         if (!asm) throw new Error('Ensamble no encontrado');
@@ -1194,8 +1195,8 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       }
       // Nota de una cotización individual: hereda su folio y la cotización
       // recuerda la nota (que a partir de ahí no deja borrarla).
-      const dqId = args.directQuoteId ?? args.direct_quote_id ?? null;
-      let quoteNumber = (args.quote_number as string | null) ?? null;
+      const dqId = args.directQuoteId ?? null;
+      let quoteNumber = (args.quoteNumber as string | null) ?? null;
       if (dqId) {
         const dq = state.directQuotes.get(String(dqId));
         if (!dq) throw new Error('Cotización individual no encontrada');

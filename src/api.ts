@@ -100,12 +100,13 @@ export const api = {
   aiNormalizeTitles: (limit: number) =>
     call<{ improved: number; remaining: number }>('ai_normalize_titles', { limit }),
 
-  /** includeOther: incluye los tipo «otro» (venta individual vende todo). */
+  /** includeOther: incluye los tipo «otro» (venta individual vende todo).
+   *  Tauri lee las claves en camelCase: en snake_case llega vacía sin error. */
   listComponents: (includeOther?: boolean) =>
     call<ComponentDto[]>('list_components', {
       kind: null,
       search: null,
-      include_other: includeOther ?? false,
+      includeOther: includeOther ?? false,
     }),
 
   addManualComponent: (input: NewManualComponent) =>
@@ -279,7 +280,13 @@ export const api = {
       serial: string;
       price: string;
     }[];
-  }) => call<unknown>('record_sale_note', { ...note }),
+  }) => call<unknown>('record_sale_note', {
+    number: note.number,
+    quoteNumber: note.quote_number,
+    assemblyId: note.assembly_id,
+    directQuoteId: note.direct_quote_id ?? null,
+    lines: note.lines,
+  }),
 
   listSaleNotes: () => call<unknown[]>('list_sale_notes'),
 

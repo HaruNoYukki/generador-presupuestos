@@ -1430,6 +1430,9 @@ impl AppState {
             oferta_pch.stock_individual_total = existencia;
             oferta_pch.cd_only_best = false;
             db::upsert_offer(&self.db, &oferta_pch).map_err(|e| e.to_string())?;
+            // El catálogo en memoria seguía sin la oferta hasta la siguiente
+            // importación: se reconstruye para que la alta se vea de inmediato.
+            self.reload_catalog()?;
             return self
                 .find_by_sku(&sku)
                 .ok_or_else(|| "No se pudo recargar la oferta".to_string());
@@ -2615,6 +2618,53 @@ mod tests {
         let saved = reloaded.find_by_sku("USADA-GPU").unwrap();
         assert_eq!(saved.stock_ensamble_total, 7);
         assert_eq!(saved.price.amount, rust_decimal_macros::dec!(650));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// El alta PCH sobre un SKU que ya existe registra su oferta y el
+    /// catálogo en memoria —el que sirve `list_components`— la ve sin
+    /// esperar a la siguiente importación. `find_by_sku` no sirve para
+    /// verlo: lee la base directamente.
+    #[test]
+    fn pch_offer_over_existing_sku_is_visible_without_reloading() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let sku = "100-100001582WOF";
+        let existing = state.find_by_sku(sku).unwrap();
+        let pch = |c: &Component| c.offers.iter().find(|o| o.supplier == "pch").cloned();
+        assert!(existing.offers.iter().all(|o| o.supplier != "pch"));
+        assert!(
+            pch(&state.find_component(&existing.id).unwrap()).is_none(),
+            "el SKU importado no tiene oferta PCH"
+        );
+
+        state
+            .add_manual_component(NewComponentInput {
+                description: existing.description.clone(),
+                sku: Some(sku.into()),
+                brand: Some(existing.brand.clone()),
+                kind: existing.kind,
+                price_amount: "250".into(),
+                price_currency: Currency::Mxp,
+                condition: crate::domain::component::Condition::Nuevo,
+                specs: existing.specs.clone(),
+                supplier: Some("pch".into()),
+                stock: Some(7),
+            })
+            .unwrap();
+
+        // Lo que devuelve el alta (lee la base)…
+        let guardada = pch(&state.find_by_sku(sku).expect("el SKU sigue en la base"))
+            .expect("el alta registra la oferta PCH");
+        assert_eq!(guardada.stock_ensamble, 7);
+        assert_eq!(guardada.price.amount, rust_decimal_macros::dec!(250));
+
+        // …y lo que ve la interfaz: el catálogo en memoria.
+        let vista = pch(&state.find_component(&existing.id).expect("el SKU sigue en el catálogo"))
+            .expect("la oferta PCH se ve en el catálogo en memoria sin recargar la app");
+        assert_eq!(vista.stock_ensamble, 7);
+        assert_eq!(vista.stock_individual, 7);
+        assert_eq!(vista.price.amount, rust_decimal_macros::dec!(250));
         let _ = std::fs::remove_dir_all(dir);
     }
 
