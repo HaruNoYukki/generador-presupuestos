@@ -2329,6 +2329,10 @@ mod tests {
     /// Resguardo de la decisión C: un producto manual usado en una
     /// cotización no se puede dar de baja (el error viaja como String) y
     /// sigue en el catálogo; sin usos, la baja procede.
+    ///
+    /// Los dos SKU son explícitos: el autogenerado se arma con un sello de
+    /// milisegundos, así que dos altas seguidas podían caer en el mismo y la
+    /// segunda se rechazaba («ya existe») por azar de reloj.
     #[test]
     fn remove_manual_component_rejects_products_used_in_quotes() {
         let dir = temp_dir();
@@ -2336,7 +2340,7 @@ mod tests {
         let usado = state
             .add_manual_component(NewComponentInput {
                 description: "GPU MANUAL EN USO".into(),
-                sku: None,
+                sku: Some("MANUAL-EN-USO".into()),
                 brand: None,
                 kind: crate::domain::component::ComponentKind::Gpu,
                 price_amount: "500".into(),
@@ -2350,7 +2354,7 @@ mod tests {
         let libre = state
             .add_manual_component(NewComponentInput {
                 description: "GPU MANUAL LIBRE".into(),
-                sku: None,
+                sku: Some("MANUAL-LIBRE".into()),
                 brand: None,
                 kind: crate::domain::component::ComponentKind::Gpu,
                 price_amount: "600".into(),
