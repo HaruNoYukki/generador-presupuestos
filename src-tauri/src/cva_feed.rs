@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::db;
 use crate::domain::component::ComponentKind;
 use crate::domain::money::Currency;
-use crate::suppliers::ParsedProduct;
+use crate::suppliers::{ParsedProduct, is_codeless, split_code};
 
 /// URL base del feed (los parámetros se agregan por consulta).
 pub const FEED_BASE_URL: &str =
@@ -114,6 +114,9 @@ pub struct CvaItem {
     pub promo: Option<CvaPromo>,
     /// (etiqueta original, cantidad) — p. ej. ("RETAIL_CDMX", 5).
     pub sucursales: Vec<(String, i64)>,
+    /// SKU con el que se guarda; `None` = el que resulta del código. Lo fija
+    /// `resolve_repeated` cuando un código tiene varias descripciones.
+    pub sku_final: Option<String>,
 }
 
 impl CvaItem {
@@ -186,7 +189,12 @@ impl CvaItem {
 /// Cotización para consultas puntuales (comando `cva_feed_query`).
 #[derive(Debug, Clone, Serialize)]
 pub struct FeedQuote {
+    /// El SKU con el que se guardaría (sin la coma).
     pub sku: String,
+    /// El código de fabricante tal como viene en el feed.
+    pub codigo: String,
+    /// Clave interna de CVA de la publicación.
+    pub clave: String,
     pub description: String,
     pub group: String,
     pub brand: String,
@@ -400,6 +408,172 @@ fn normalize(text: &str) -> String {
     crate::suppliers::normalize(text)
 }
 
+/// Descripción normalizada para agrupar publicaciones: mayúsculas, sin
+/// acentos y con un solo espacio entre palabras.
+fn descripcion_clave(descripcion: &str) -> String {
+    normalize(descripcion)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Moneda del precio efectivo: la de la promo cuando manda, si no la del
+/// artículo (misma regla que `to_parsed_product`).
+fn moneda_efectiva(item: &CvaItem) -> Currency {
+    if item.promo_price().is_some() {
+        if let Some(m) = item
+            .promo
+            .as_ref()
+            .and_then(|p| p.moneda.as_deref())
+            .filter(|m| !m.trim().is_empty())
+        {
+            return parse_moneda(m);
+        }
+    }
+    parse_moneda(&item.moneda)
+}
+
+/// Precio con el que se compara una publicación: el efectivo (el de la
+/// promo si hay). Sin precio válido queda al final.
+fn precio_efectivo(item: &CvaItem) -> Option<Decimal> {
+    item.promo_price()
+        .or_else(|| Decimal::from_str_exact(item.precio.trim()).ok())
+}
+
+/// Orden de preferencia entre publicaciones del mismo grupo: si el grupo
+/// mezcla monedas gana la publicada en pesos, luego la más barata y, en
+/// empate, la de clave menor.
+fn orden_de_precio(item: &CvaItem, mezcla_monedas: bool) -> (bool, Option<Decimal>, String) {
+    (
+        mezcla_monedas && moneda_efectiva(item) != Currency::Mxp,
+        precio_efectivo(item),
+        item.clave.trim().to_string(),
+    )
+}
+
+/// Publicaciones repetidas de un mismo código (variantes «-CTO», «LOCAL»):
+/// deja una por descripción y devuelve las conservadas, en su orden
+/// original, junto con el total de omitidas.
+///
+/// 1. Los artículos sin código no se importan y se cuentan.
+/// 2. Se agrupa por SKU (sin distinguir mayúsculas) y por descripción
+///    normalizada. Cada grupo con varias publicaciones deja la más barata
+///    entre las que tienen existencia para venta individual; si ninguna
+///    tiene, la más barata. Empate: la clave menor. Monedas distintas: gana
+///    la publicada en pesos.
+/// 3. Un SKU con dos o más descripciones es un producto por descripción, y
+///    cada uno lleva la clave de su publicación en el SKU.
+///
+/// La clave identifica a la publicación: el mismo artículo puede llegar dos
+/// veces cuando los filtros de grupo se solapan, y eso no cuenta como
+/// repetición absorbida.
+pub fn resolve_repeated(items: Vec<CvaItem>) -> (Vec<CvaItem>, usize) {
+    let mut omitidas = 0usize;
+    let mut vistos: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut vivos: Vec<CvaItem> = Vec::with_capacity(items.len());
+    // (SKU en mayúsculas, descripción normalizada) → posiciones en `vivos`.
+    let mut grupos: std::collections::BTreeMap<(String, String), Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for item in items {
+        let clave_publicacion = item.clave.trim().to_string();
+        if !clave_publicacion.is_empty() && !vistos.insert(clave_publicacion) {
+            continue;
+        }
+        let sku = split_code(&item.codigo_fabricante).sku;
+        if is_codeless(&sku) {
+            omitidas += 1;
+            continue;
+        }
+        grupos
+            .entry((sku.to_uppercase(), descripcion_clave(&item.descripcion)))
+            .or_default()
+            .push(vivos.len());
+        vivos.push(item);
+    }
+
+    // Cuántas descripciones trae cada SKU: decide si lleva la clave.
+    let mut descripciones_por_sku: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    for (sku, _) in grupos.keys() {
+        *descripciones_por_sku.entry(sku.clone()).or_default() += 1;
+    }
+
+    let mut conservar: Vec<usize> = Vec::with_capacity(grupos.len());
+    for indices in grupos.into_values() {
+        let ganadora = match indices.as_slice() {
+            [unica] => *unica,
+            varias => {
+                // Con existencia para venta individual manda la más barata de
+                // esas; si ninguna tiene, la más barata de todas.
+                let con_existencia: Vec<usize> = varias
+                    .iter()
+                    .copied()
+                    .filter(|&i| vivos[i].stock_individual() > 0)
+                    .collect();
+                let candidatas: &[usize] = if con_existencia.is_empty() {
+                    varias
+                } else {
+                    &con_existencia
+                };
+                let mezcla_monedas = candidatas
+                    .iter()
+                    .map(|&i| moneda_efectiva(&vivos[i]) == Currency::Mxp)
+                    .collect::<std::collections::HashSet<bool>>()
+                    .len()
+                    > 1;
+                *candidatas
+                    .iter()
+                    .min_by_key(|&&i| orden_de_precio(&vivos[i], mezcla_monedas))
+                    .expect("el grupo no está vacío")
+            }
+        };
+        conservar.push(ganadora);
+    }
+    omitidas += vivos.len() - conservar.len();
+
+    conservar.sort_unstable();
+    let mut out = Vec::with_capacity(conservar.len());
+    for i in conservar {
+        let mut item = std::mem::take(&mut vivos[i]);
+        let sku = split_code(&item.codigo_fabricante).sku;
+        if descripciones_por_sku.get(&sku.to_uppercase()).copied().unwrap_or(0) > 1 {
+            item.sku_final = Some(format!("{} [{}]", sku, item.clave.trim()));
+        }
+        out.push(item);
+    }
+    (out, omitidas)
+}
+
+/// La publicación del feed que corresponde a un producto guardado: por su
+/// clave (sin distinguir mayúsculas) y, si el producto no trae clave —dato
+/// anterior a la taxonomía—, por el SKU igual al que resulta del código.
+/// Con clave que ya no viene, `None`: no se sustituye por otra publicación.
+pub fn pick_publication<'a>(
+    items: &'a [CvaItem],
+    clave: Option<&str>,
+    sku: &str,
+) -> Option<&'a CvaItem> {
+    match clave.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(clave) => items
+            .iter()
+            .find(|i| i.clave.trim().eq_ignore_ascii_case(clave)),
+        None => {
+            let sku = split_code(sku).sku;
+            items
+                .iter()
+                .find(|i| split_code(&i.codigo_fabricante).sku == sku)
+        }
+    }
+}
+
+/// Lo que se manda al feed como `codigo`: el texto hasta la primera coma o
+/// hasta el sufijo « [» de la clave.
+pub fn query_code(sku: &str) -> &str {
+    let corte = sku.find(',').unwrap_or(sku.len());
+    let corte = sku.find(" [").unwrap_or(sku.len()).min(corte);
+    sku[..corte].trim()
+}
+
 /// Tipo de componente según el grupo de CVA; `None` si no es de los 12 de
 /// ensamble. Coincidencia por prefijos ≥5 letras tolera plurales.
 pub fn kind_for_group(grupo: &str) -> Option<ComponentKind> {
@@ -498,8 +672,13 @@ pub fn to_parsed_product(item: &CvaItem) -> Result<ParsedProduct, String> {
 
     // Specs vía la clasificación existente sobre el departamento equivalente.
     let dept = department_for_group(&item.grupo);
+    // Identidad del SKU: lo que va antes de la primera coma (o el SKU final
+    // que fijó `resolve_repeated`). La clasificación ve el SKU limpio: el
+    // sufijo de la coma ocultaría las reglas por terminación (WOF, BOX).
+    let partido = split_code(&item.codigo_fabricante);
+    let sku = item.sku_final.clone().unwrap_or_else(|| partido.sku.clone());
     let (_kind_classified, specs) =
-        crate::suppliers::classify_full(dept, &item.descripcion, &item.codigo_fabricante);
+        crate::suppliers::classify_full(dept, &item.descripcion, &partido.sku);
 
     let brand = {
         let b = canonicalize_brand(&item.marca);
@@ -511,8 +690,8 @@ pub fn to_parsed_product(item: &CvaItem) -> Result<ParsedProduct, String> {
     };
 
     Ok(ParsedProduct {
-        sku: item.codigo_fabricante.trim().to_string(),
-        barcode: None,
+        sku,
+        barcode: partido.barcode,
         description: item.descripcion.trim().to_string(),
         brand,
         // Taxonomía de arroba: el maestro muestra el mismo catálogo de
@@ -529,10 +708,13 @@ pub fn to_parsed_product(item: &CvaItem) -> Result<ParsedProduct, String> {
         cd_only: false,
         // El tipo del grupo de CVA manda sobre la clasificación por texto.
         kind_override: Some(kind),
+        // La clave de CVA identifica a la publicación exacta.
+        supplier_key: Some(item.clave.clone()),
     })
 }
 
-/// Consulta puntual de un SKU contra el feed.
+/// Consulta puntual de un SKU contra el feed. Se pregunta por el código sin
+/// coma ni clave, que es lo que entiende el servicio.
 pub fn query(conn: &rusqlite::Connection, sku: &str) -> Result<Vec<FeedQuote>, String> {
     let config = get_config(conn).unwrap_or_default();
     if !config.is_configured() {
@@ -541,11 +723,13 @@ pub fn query(conn: &rusqlite::Connection, sku: &str) -> Result<Vec<FeedQuote>, S
                 .into(),
         );
     }
-    let items = fetch_items(&config.cliente, None, None, None, Some(sku.trim()))?;
+    let items = fetch_items(&config.cliente, None, None, None, Some(query_code(sku)))?;
     Ok(items
         .iter()
         .map(|i| FeedQuote {
-            sku: i.codigo_fabricante.clone(),
+            sku: split_code(&i.codigo_fabricante).sku,
+            codigo: i.codigo_fabricante.clone(),
+            clave: i.clave.clone(),
             description: i.descripcion.clone(),
             group: i.grupo.clone(),
             brand: i.marca.clone(),
@@ -774,5 +958,290 @@ mod tests {
         let empty = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><articulos></articulos>";
         assert!(parse_xml(empty).unwrap().is_empty());
         let _ = Specs::default();
+    }
+
+    /// Artículo armado a mano, en pesos y con existencia en una sola sucursal.
+    fn item(clave: &str, codigo: &str, descripcion: &str, precio: &str, existencia: i64) -> CvaItem {
+        CvaItem {
+            clave: clave.into(),
+            codigo_fabricante: codigo.into(),
+            descripcion: descripcion.into(),
+            grupo: "ACCESORIOS DE COMPUTO".into(),
+            marca: "TEST".into(),
+            precio: precio.into(),
+            moneda: "Pesos".into(),
+            sucursales: vec![("RETAIL_CDMX".into(), existencia)],
+            ..Default::default()
+        }
+    }
+
+    fn skus(items: &[CvaItem]) -> Vec<String> {
+        items
+            .iter()
+            .map(|i| to_parsed_product(i).unwrap().sku)
+            .collect()
+    }
+
+    /// Dos publicaciones del mismo código con la misma descripción (la
+    /// variante va en la clave): queda una, la más barata ENTRE LAS QUE
+    /// TIENEN existencia, aunque haya otra más barata sin existencia.
+    #[test]
+    fn repeated_code_same_description_keeps_cheapest_in_stock() {
+        let (vivos, omitidas) = resolve_repeated(vec![
+            item("CL-1", "COD-1", "CABLE HDMI 2.1 3M", "1000", 0),
+            item("CL-1-CTO", "COD-1", "CABLE HDMI 2.1 3M", "1050", 3),
+        ]);
+        assert_eq!(omitidas, 1);
+        assert_eq!(skus(&vivos), ["COD-1"]);
+        assert_eq!(vivos[0].clave, "CL-1-CTO", "gana la más barata con existencia");
+        assert_eq!(vivos[0].sku_final, None, "una sola descripción: el SKU no lleva clave");
+        assert_eq!(to_parsed_product(&vivos[0]).unwrap().supplier_key.as_deref(), Some("CL-1-CTO"));
+
+        // Da igual el orden de llegada.
+        let (vivos, omitidas) = resolve_repeated(vec![
+            item("CL-1-CTO", "COD-1", "CABLE HDMI 2.1 3M", "1050", 3),
+            item("CL-1", "COD-1", "CABLE HDMI 2.1 3M", "1000", 0),
+        ]);
+        assert_eq!((skus(&vivos), omitidas), (vec!["COD-1".to_string()], 1));
+        assert_eq!(vivos[0].clave, "CL-1-CTO");
+    }
+
+    /// Sin ninguna con existencia, la más barata; con existencia, la más
+    /// barata de esas; empate de precio, la clave menor.
+    #[test]
+    fn repeated_code_without_stock_keeps_cheapest() {
+        let (vivos, omitidas) = resolve_repeated(vec![
+            item("CL-A", "COD-1", "CABLE DE PRUEBA", "1200", 0),
+            item("CL-B", "COD-1", "CABLE DE PRUEBA", "950", 0),
+            item("CL-C", "COD-1", "CABLE DE PRUEBA", "1100", 0),
+        ]);
+        assert_eq!(omitidas, 2);
+        assert_eq!(vivos.len(), 1);
+        assert_eq!(vivos[0].clave, "CL-B", "ninguna tiene: la más barata");
+        assert_eq!(to_parsed_product(&vivos[0]).unwrap().price_amount, Decimal::from(950));
+
+        let (vivos, _) = resolve_repeated(vec![
+            item("CL-A", "COD-1", "CABLE DE PRUEBA", "1000", 0),
+            item("CL-B", "COD-1", "CABLE DE PRUEBA", "1100", 5),
+            item("CL-C", "COD-1", "CABLE DE PRUEBA", "1050", 2),
+        ]);
+        assert_eq!(vivos[0].clave, "CL-C", "la más barata de las que tienen existencia");
+
+        let (vivos, _) = resolve_repeated(vec![
+            item("CL-B", "COD-1", "CABLE DE PRUEBA", "1000", 1),
+            item("CL-A", "COD-1", "CABLE DE PRUEBA", "1000", 4),
+        ]);
+        assert_eq!(vivos[0].clave, "CL-A", "empate: la clave menor");
+
+        // El precio que compara es el efectivo: con promo manda la promo.
+        let mut con_promo = item("CL-P", "COD-1", "CABLE DE PRUEBA", "2000", 1);
+        con_promo.promo = Some(CvaPromo {
+            precio_descuento: Some("900".into()),
+            moneda: Some("Pesos".into()),
+            ..Default::default()
+        });
+        let (vivos, _) = resolve_repeated(vec![
+            con_promo,
+            item("CL-L", "COD-1", "CABLE DE PRUEBA", "950", 1),
+        ]);
+        assert_eq!(vivos[0].clave, "CL-P", "la promo la deja en 900, por debajo de 950");
+    }
+
+    /// Un código repetido que mezcla monedas: gana la publicada en pesos
+    /// aunque convertida sea más cara (decisión D-07).
+    #[test]
+    fn repeated_code_with_mixed_currencies_prefers_pesos() {
+        let mut usd = item("CL-USD", "COD-M", "CABLE DE PRUEBA", "100", 0);
+        usd.moneda = "Dolares".into();
+        let (vivos, omitidas) = resolve_repeated(vec![
+            usd,
+            item("CL-MXP", "COD-M", "CABLE DE PRUEBA", "1800", 0),
+        ]);
+        assert_eq!(omitidas, 1);
+        assert_eq!(vivos[0].clave, "CL-MXP");
+        assert_eq!(parse_moneda(&vivos[0].moneda), Currency::Mxp);
+    }
+
+    /// Un SKU con dos o más descripciones es un producto por descripción y
+    /// cada uno lleva la clave de su publicación en el SKU. Descripciones que
+    /// solo difieren en mayúsculas, acentos o espacios son la misma.
+    #[test]
+    fn repeated_code_with_two_descriptions_gets_the_clave_in_the_sku() {
+        let (vivos, omitidas) = resolve_repeated(vec![
+            item("AC-1", "COD-2", "MEMORIA USB DE PRUEBA 64GB", "200", 1),
+            item("AC-3", "COD-2", "  memoria usb de prueba 64gb ", "180", 2),
+            item("AC-2", "COD-2", "MEMORIA USB DE PRUEBA 128GB", "350", 0),
+        ]);
+        assert_eq!(omitidas, 1, "la tercera publicación de la primera descripción se absorbe");
+        assert_eq!(skus(&vivos), ["COD-2 [AC-3]", "COD-2 [AC-2]"]);
+        assert_eq!(vivos[0].sku_final.as_deref(), Some("COD-2 [AC-3]"), "la más barata con existencia");
+        assert_eq!(to_parsed_product(&vivos[0]).unwrap().supplier_key.as_deref(), Some("AC-3"));
+
+        // Con una sola descripción el SKU no lleva clave, aunque haya varias publicaciones.
+        let (vivos, _) = resolve_repeated(vec![
+            item("AC-9", "COD-3", "CABLE DE PRUEBA", "10", 1),
+            item("AC-8", "COD-3", "CABLE DE PRUEBA", "12", 1),
+        ]);
+        assert_eq!(skus(&vivos), ["COD-3"]);
+
+        // El mismo inicio de código cuenta como el mismo SKU.
+        let (vivos, _) = resolve_repeated(vec![
+            item("CN-1", "MOD-X,MOD-X/MX", "IMPRESORA DE PRUEBA", "5000", 1),
+            item("CN-2", "MOD-X", "IMPRESORA DE PRUEBA WIFI", "5300", 1),
+        ]);
+        assert_eq!(skus(&vivos), ["MOD-X [CN-1]", "MOD-X [CN-2]"]);
+    }
+
+    /// Los artículos sin código no se importan y se cuentan. El mismo
+    /// artículo traído dos veces (filtros de grupo que se solapan) no cuenta
+    /// como repetición absorbida.
+    #[test]
+    fn resolve_repeated_skips_codeless_articles() {
+        let (vivos, omitidas) = resolve_repeated(vec![
+            item("S-1", "N/A", "POLIZA DE PRUEBA", "100", 1),
+            item("CL-1", "COD-1", "CABLE DE PRUEBA", "10", 1),
+            item("S-2", "NA", "SERVICIO DE PRUEBA", "100", 1),
+            item("S-3", " n/a ", "OTRO SERVICIO", "100", 1),
+            item("S-4", "", "SIN CODIGO", "100", 1),
+            item("CL-2", "COD-2", "CABLE DISTINTO", "12", 1),
+        ]);
+        assert_eq!(omitidas, 4, "cuatro artículos sin código");
+        assert_eq!(skus(&vivos), ["COD-1", "COD-2"], "conserva el orden original");
+
+        let (vivos, omitidas) = resolve_repeated(vec![
+            item("CL-1", "COD-1", "CABLE DE PRUEBA", "10", 1),
+            item("CL-1", "COD-1", "CABLE DE PRUEBA", "10", 1),
+        ]);
+        assert_eq!((vivos.len(), omitidas), (1, 0), "es el mismo artículo, no una repetición");
+
+        // Sin clave no se puede saber que es el mismo: se resuelve como repetición.
+        let (vivos, omitidas) = resolve_repeated(vec![
+            item("", "COD-1", "CABLE DE PRUEBA", "10", 1),
+            item("", "COD-1", "CABLE DE PRUEBA", "10", 1),
+        ]);
+        assert_eq!((vivos.len(), omitidas), (1, 1));
+        let (vacios, omitidas) = resolve_repeated(Vec::new());
+        assert!(vacios.is_empty());
+        assert_eq!(omitidas, 0);
+    }
+
+    /// La publicación de un producto guardado se elige por su clave; sin
+    /// clave (dato antiguo), por el SKU que resulta del código. Una clave que
+    /// ya no viene no se sustituye por otra publicación.
+    #[test]
+    fn pick_publication_prefers_the_clave() {
+        let feed = [
+            item("AC-1", "COD-2", "DESC A", "10", 1),
+            item("AC-2", "COD-2", "DESC B", "12", 1),
+            item("AC-3", "OTRO-1,7501234567890", "CON COMA", "10", 1),
+            item("AC-4", "OTRO-2", "SIN COMA", "10", 1),
+        ];
+        let clave = |pubs: Option<&CvaItem>| pubs.map(|i| i.clave.clone());
+        // Por la clave, sin distinguir mayúsculas, aunque haya dos del mismo código.
+        assert_eq!(clave(pick_publication(&feed, Some("ac-2"), "COD-2 [AC-2]")).as_deref(), Some("AC-2"));
+        assert_eq!(clave(pick_publication(&feed, Some("AC-1"), "COD-2 [AC-1]")).as_deref(), Some("AC-1"));
+        // La clave ya no existe: no encontrada, no se sustituye por la otra.
+        assert!(pick_publication(&feed, Some("AC-9"), "COD-2 [AC-9]").is_none());
+        // Sin clave: el SKU que resulta del código, con o sin coma.
+        assert_eq!(clave(pick_publication(&feed, None, "OTRO-1")).as_deref(), Some("AC-3"));
+        assert_eq!(clave(pick_publication(&feed, None, "OTRO-1,7501234567890")).as_deref(), Some("AC-3"));
+        assert_eq!(clave(pick_publication(&feed, Some("  "), "OTRO-2")).as_deref(), Some("AC-4"));
+        assert!(pick_publication(&feed, None, "FANTASMA").is_none());
+        assert!(pick_publication(&[], None, "COD-2").is_none());
+    }
+
+    /// Lo que se manda al feed como `codigo`: sin la coma ni la clave.
+    #[test]
+    fn query_code_strips_the_comma_and_the_clave() {
+        assert_eq!(query_code("ABC-1,7501234567890"), "ABC-1");
+        assert_eq!(query_code("ABC-1 , 7501234567890"), "ABC-1");
+        assert_eq!(query_code("COD-2 [AC-1]"), "COD-2");
+        assert_eq!(query_code("ABC-1"), "ABC-1");
+        assert_eq!(query_code("  ABC-1  "), "ABC-1");
+        assert_eq!(query_code(""), "");
+        // Con las dos cosas manda la que venga primero.
+        assert_eq!(query_code("ABC-1,0123 [X]"), "ABC-1");
+        assert_eq!(query_code("ABC [X],0123"), "ABC");
+        // La coma de una clave no cuenta: « [» corta antes.
+        assert_eq!(query_code("ABC-1 [K,2]"), "ABC-1");
+    }
+
+    /// Código con coma en el feed: el SKU es lo que va antes, el código de
+    /// barras el trozo de 12 a 14 dígitos, la clave queda en la oferta y la
+    /// clasificación ve el SKU limpio (la terminación WOF sigue aplicando).
+    #[test]
+    fn comma_codes_split_into_sku_barcode_and_key() {
+        let xml = r#"<articulos>
+            <item>
+                <clave>CAB-1</clave>
+                <codigo_fabricante>HD-21,7501234567890</codigo_fabricante>
+                <descripcion>CABLE HDMI 2.1 3M</descripcion>
+                <grupo>CABLES</grupo>
+                <marca>TEST</marca>
+                <precio>150</precio>
+                <moneda>Pesos</moneda>
+                <RETAIL_CDMX>9</RETAIL_CDMX>
+            </item>
+            <item>
+                <clave>FAN-1</clave>
+                <codigo_fabricante>FAN-12X,02121881</codigo_fabricante>
+                <descripcion>VENTILADOR 120MM</descripcion>
+                <grupo>VENTILADORES</grupo>
+                <marca>TEST</marca>
+                <precio>90</precio>
+                <moneda>Pesos</moneda>
+                <RETAIL_CDMX>4</RETAIL_CDMX>
+            </item>
+            <item>
+                <clave>CPU-1</clave>
+                <codigo_fabricante>100-000001WOF,7501234567890</codigo_fabricante>
+                <descripcion>PROCESADOR DE PRUEBA 6 NUCLEOS S-AM4</descripcion>
+                <grupo>PROCESADORES</grupo>
+                <marca>TEST</marca>
+                <precio>120</precio>
+                <moneda>Dolares</moneda>
+                <RETAIL_CDMX>2</RETAIL_CDMX>
+            </item>
+            <item>
+                <clave>SIN-1</clave>
+                <codigo_fabricante>N/A</codigo_fabricante>
+                <descripcion>SERVICIO DE INSTALACION</descripcion>
+                <grupo>SERVICIOS</grupo>
+                <marca>TEST</marca>
+                <precio>300</precio>
+                <moneda>Pesos</moneda>
+            </item>
+        </articulos>"#;
+        let (vivos, omitidas) = resolve_repeated(parse_xml(xml).unwrap());
+        assert_eq!(omitidas, 1, "el artículo sin código no se importa");
+        assert_eq!(skus(&vivos), ["HD-21", "FAN-12X", "100-000001WOF"], "conserva el orden de llegada");
+
+        let parsed: Vec<ParsedProduct> = vivos
+            .iter()
+            .map(|i| to_parsed_product(i).unwrap())
+            .collect();
+        let por_sku = |sku: &str| parsed.iter().find(|p| p.sku == sku).cloned();
+        let cable = por_sku("HD-21").unwrap();
+        assert_eq!(cable.barcode.as_deref(), Some("7501234567890"));
+        assert_eq!(cable.supplier_key.as_deref(), Some("CAB-1"));
+        assert_eq!(cable.kind_override, Some(ComponentKind::Other), "cables no son pieza de ensamble");
+        // La clave viaja hasta la oferta del componente.
+        assert_eq!(
+            cable.into_component().offers[0].supplier_key.as_deref(),
+            Some("CAB-1")
+        );
+
+        let fan = por_sku("FAN-12X").unwrap();
+        assert_eq!(fan.barcode, None, "8 dígitos forman parte del modelo");
+        assert_eq!(fan.supplier_key.as_deref(), Some("FAN-1"));
+
+        let cpu = por_sku("100-000001WOF").unwrap();
+        assert_eq!(cpu.barcode.as_deref(), Some("7501234567890"));
+        assert_eq!(cpu.kind_override, Some(ComponentKind::Cpu));
+        assert_eq!(
+            cpu.specs.includes_cooler,
+            Some(false),
+            "la terminación WOF se ve en el SKU limpio, no tras la coma"
+        );
     }
 }

@@ -99,6 +99,15 @@ pub struct RefreshItem {
     pub promo_description: Option<String>,
 }
 
+/// Un SKU de CVA que hay que consultar en el feed, con la clave de su oferta.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CvaRef {
+    /// El SKU del producto, tal como está guardado.
+    pub sku: String,
+    /// Clave de CVA guardada en la oferta; `None` en datos anteriores a ella.
+    pub clave: Option<String>,
+}
+
 /// Reporte completo de la actualización de una cotización.
 #[derive(Debug, Clone, Serialize)]
 pub struct AssemblyRefreshReport {
@@ -430,36 +439,20 @@ impl AppState {
             .collect();
         let full_import = group_filters.is_empty();
 
-        let mut products: Vec<crate::suppliers::ParsedProduct> = Vec::new();
-        let mut promos: BTreeMap<String, Option<db::OfferPromoRow>> = BTreeMap::new();
-        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // `collect` solo acumula: las publicaciones repetidas de un código se
+        // resuelven sobre TODO lo bajado al terminar, porque el mismo código
+        // puede venir en más de un grupo.
+        let mut items: Vec<crate::cva_feed::CvaItem> = Vec::new();
         let mut groups: Vec<(String, usize)> = Vec::new();
-        let mut skipped = 0usize;
 
         let mut collect = |grupo: Option<&str>| -> Result<(), String> {
-            let items =
+            let bajados =
                 crate::cva_feed::fetch_items(&config.cliente, marca, grupo, None, None)?;
             let label = grupo
                 .map(|g| g.trim_matches('%').to_string())
                 .unwrap_or_else(|| "%".to_string());
-            groups.push((label, items.len()));
-            for item in items {
-                if !seen.insert(item.codigo_fabricante.clone()) {
-                    continue;
-                }
-                // Un artículo con precio inválido se omite y se cuenta; no
-                // tumba toda la corrida.
-                match crate::cva_feed::to_parsed_product(&item) {
-                    Ok(parsed) => {
-                        promos.insert(item.codigo_fabricante.clone(), item.promo_row());
-                        products.push(parsed);
-                    }
-                    Err(e) => {
-                        skipped += 1;
-                        eprintln!("[CVA] omitido: {e}");
-                    }
-                }
-            }
+            groups.push((label, bajados.len()));
+            items.extend(bajados);
             Ok(())
         };
 
@@ -468,6 +461,24 @@ impl AppState {
         } else {
             for g in &group_filters {
                 collect(Some(&format!("%{g}%")))?;
+            }
+        }
+
+        let (items, mut skipped) = crate::cva_feed::resolve_repeated(items);
+        let mut products: Vec<crate::suppliers::ParsedProduct> = Vec::new();
+        let mut promos: BTreeMap<String, Option<db::OfferPromoRow>> = BTreeMap::new();
+        for item in &items {
+            // Un artículo con precio inválido se omite y se cuenta; no
+            // tumba toda la corrida.
+            match crate::cva_feed::to_parsed_product(item) {
+                Ok(parsed) => {
+                    promos.insert(parsed.sku.clone(), item.promo_row());
+                    products.push(parsed);
+                }
+                Err(e) => {
+                    skipped += 1;
+                    eprintln!("[CVA] omitido: {e}");
+                }
             }
         }
 
@@ -826,9 +837,10 @@ impl AppState {
     }
 
     /// SKUs de la cotización cuya oferta ELEGIDA es CVA (renglón fijado o,
-    /// si no, la mejor oferta), deduplicados en orden de aparición.
+    /// si no, la mejor oferta), deduplicados en orden de aparición, con la
+    /// clave de CVA guardada en esa oferta.
     /// Los arroba los actualiza el XLSX y los pch/manual la aprobación.
-    pub fn assembly_cva_skus(&self, id: Uuid) -> Vec<String> {
+    pub fn assembly_cva_skus(&self, id: Uuid) -> Vec<CvaRef> {
         let Some(asm) = self.assemblies.get(&id) else {
             return Vec::new();
         };
@@ -843,11 +855,17 @@ impl AppState {
                     .supplier
                     .clone()
                     .unwrap_or_else(|| c.supplier.clone());
-                if elegido == "cva"
-                    && c.offers.iter().any(|o| o.supplier == "cva")
-                    && seen.insert(c.sku.clone())
-                {
-                    out.push(c.sku.clone());
+                if elegido != "cva" {
+                    continue;
+                }
+                let Some(oferta) = c.offers.iter().find(|o| o.supplier == "cva") else {
+                    continue;
+                };
+                if seen.insert(c.sku.clone()) {
+                    out.push(CvaRef {
+                        sku: c.sku.clone(),
+                        clave: oferta.supplier_key.clone(),
+                    });
                 }
             }
         }
@@ -882,19 +900,26 @@ impl AppState {
         let mut skipped = 0usize;
         let mut not_found = 0usize;
 
-        for sku in &skus {
-            let feed = crate::cva_feed::fetch_items(&config.cliente, marca, None, None, Some(sku));
+        for referencia in &skus {
+            let sku = referencia.sku.as_str();
+            // Se pregunta por el código sin coma ni clave: es lo que entiende
+            // el servicio. La publicación se elige por la clave guardada.
+            let feed = crate::cva_feed::fetch_items(
+                &config.cliente,
+                marca,
+                None,
+                None,
+                Some(crate::cva_feed::query_code(sku)),
+            );
             let feed = match feed {
                 Ok(f) => f,
                 Err(e) => return Err(e),
             };
-            let Some(item) = feed
-                .iter()
-                .find(|i| i.codigo_fabricante.eq_ignore_ascii_case(sku))
+            let Some(item) = crate::cva_feed::pick_publication(&feed, referencia.clave.as_deref(), sku)
             else {
                 not_found += 1;
                 items.push(RefreshItem {
-                    sku: sku.clone(),
+                    sku: sku.to_string(),
                     found: false,
                     description: String::new(),
                     price: String::new(),
@@ -906,10 +931,14 @@ impl AppState {
                 continue;
             };
             match crate::cva_feed::to_parsed_product(item) {
-                Ok(parsed) => {
-                    promos.insert(sku.clone(), item.promo_row());
+                Ok(mut parsed) => {
+                    // Se actualiza el PRODUCTO, no la publicación: conserva
+                    // su SKU (con la clave entre corchetes si la tiene) para
+                    // que el alta no cree un duplicado con el código pelado.
+                    parsed.sku = sku.to_string();
+                    promos.insert(sku.to_string(), item.promo_row());
                     items.push(RefreshItem {
-                        sku: item.codigo_fabricante.clone(),
+                        sku: sku.to_string(),
                         found: true,
                         description: item.descripcion.clone(),
                         price: parsed.price_amount.to_string(),
@@ -929,7 +958,7 @@ impl AppState {
                 Err(_) => {
                     skipped += 1;
                     items.push(RefreshItem {
-                        sku: sku.clone(),
+                        sku: sku.to_string(),
                         found: false,
                         description: String::new(),
                         price: String::new(),
@@ -2845,6 +2874,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Pipeline del feed con publicaciones repetidas (sin red): lo bajado
+    /// pasa por `resolve_repeated` y el resultado por `apply_import`. Un
+    /// código repetido deja un producto por descripción; la clave de CVA de
+    /// la publicación elegida queda en la oferta.
+    #[test]
+    fn cva_import_absorbs_repeated_publications() {
+        use crate::cva_feed::CvaItem;
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let publicacion = |clave: &str, codigo: &str, descripcion: &str, precio: &str, existencia: i64| CvaItem {
+            clave: clave.into(),
+            codigo_fabricante: codigo.into(),
+            descripcion: descripcion.into(),
+            grupo: "VIDEO".into(),
+            marca: "TEST".into(),
+            precio: precio.into(),
+            moneda: "Pesos".into(),
+            sucursales: vec![("RETAIL_CDMX".into(), existencia)],
+            ..Default::default()
+        };
+        let (vivos, omitidas) = crate::cva_feed::resolve_repeated(vec![
+            publicacion("CL-1", "GPU-REP", "TARJETA DE VIDEO DE PRUEBA 8GB", "5000", 0),
+            publicacion("CL-1-CTO", "GPU-REP", "TARJETA DE VIDEO DE PRUEBA 8GB", "5200", 4),
+            publicacion("CL-2", "GPU-REP", "TARJETA DE VIDEO DE PRUEBA 12GB", "9000", 2),
+            publicacion("SIN-1", "N/A", "SERVICIO DE PRUEBA", "300", 1),
+        ]);
+        assert_eq!(omitidas, 2, "la publicación absorbida y el artículo sin código");
+
+        let mut components = Vec::new();
+        let mut promos: BTreeMap<String, Option<db::OfferPromoRow>> = BTreeMap::new();
+        for item in &vivos {
+            let parsed = crate::cva_feed::to_parsed_product(item).unwrap();
+            promos.insert(parsed.sku.clone(), item.promo_row());
+            components.push(parsed.into_component());
+        }
+        let (_, inserted, _) = state
+            .apply_import(
+                components,
+                None,
+                "2026-12-10".into(),
+                "Feed XML CVA (prueba de repetidos)".into(),
+                None,
+                Some(&promos),
+            )
+            .unwrap();
+        assert_eq!(inserted, 2, "dos descripciones = dos productos");
+
+        // El código tiene dos descripciones: los dos productos llevan la
+        // clave en el SKU. El de la primera se queda con la publicación que
+        // tiene existencia (la más cara), y su clave viaja hasta la oferta.
+        assert!(
+            state.find_by_sku("GPU-REP").is_none(),
+            "con dos descripciones no queda ningún producto con el SKU pelado"
+        );
+        let ocho = state
+            .find_by_sku("GPU-REP [CL-1-CTO]")
+            .expect("el producto de la primera descripción");
+        assert_eq!(ocho.price.amount, rust_decimal_macros::dec!(5200));
+        assert_eq!(ocho.stock_ensamble_total, 4);
+        assert_eq!(
+            ocho.offers[0].supplier_key.as_deref(),
+            Some("CL-1-CTO"),
+            "la clave viaja hasta la base"
+        );
+        let doce = state
+            .find_by_sku("GPU-REP [CL-2]")
+            .expect("el producto de la segunda descripción");
+        assert_eq!(doce.price.amount, rust_decimal_macros::dec!(9000));
+        assert_eq!(doce.offers[0].supplier_key.as_deref(), Some("CL-2"));
+        assert!(
+            state.find_by_sku("GPU-REP [CL-1]").is_none(),
+            "la publicación absorbida no deja producto"
+        );
+        // El artículo sin código no entra, y no hay SKU con coma.
+        assert!(state.find_by_sku("N/A").is_none());
+        let con_coma: i64 = state
+            .db()
+            .query_row("SELECT COUNT(*) FROM products WHERE instr(sku, ',') > 0", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(con_coma, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Renovar un preensamble CADUCADO lo re-fecha (nueva vigencia), limpia
     /// la confirmación y conserva contenido y folio; la fecha sobrevive el
     /// upsert (regresión: el UPDATE no tocaba created_at).
@@ -2930,8 +3042,8 @@ mod tests {
             let conn = &state.db;
             conn.execute(
                 "INSERT OR IGNORE INTO product_offers (sku, supplier, price_amount, price_currency,
-                    on_promotion, cd_only, updated_at)
-                 VALUES ('DUAL-SKU', 'cva', '50.00', 'USD', 0, 0, datetime('now'))",
+                    on_promotion, cd_only, supplier_key, updated_at)
+                 VALUES ('DUAL-SKU', 'cva', '50.00', 'USD', 0, 0, 'CV-DUAL', datetime('now'))",
                 [],
             ).unwrap();
             let wid: i64 = conn.query_row("SELECT id FROM warehouses WHERE name='disp'", [], |r| r.get(0)).unwrap();
@@ -2949,7 +3061,9 @@ mod tests {
         state.set_assembly_item(asm.id, Slot::Motherboard, mb_arroba.id, 1, None).unwrap();
 
         let skus = state.assembly_cva_skus(asm.id);
-        assert_eq!(skus, vec!["DUAL-SKU".to_string()], "solo la oferta cva elegida");
+        assert_eq!(skus.len(), 1, "solo la oferta cva elegida: {skus:?}");
+        assert_eq!(skus[0].sku, "DUAL-SKU");
+        assert_eq!(skus[0].clave.as_deref(), Some("CV-DUAL"), "viaja la clave guardada en la oferta");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3347,7 +3461,12 @@ mod tests {
         state.set_assembly_item(asm, Slot::Extra, acc_id, 3, None).unwrap();
         assert!(state.set_assembly_item(asm, Slot::Ram, acc_id, 1, None).is_err());
         assert!(state.validate(asm).unwrap().is_valid);
-        assert!(state.assembly_cva_skus(asm).contains(&"ACC-SOLO-GDL".to_string()));
+        assert!(
+            state
+                .assembly_cva_skus(asm)
+                .iter()
+                .any(|r| r.sku == "ACC-SOLO-GDL")
+        );
 
         // Con existencia suficiente no se reporta, aunque no se pueda ensamblar.
         let before = state.snapshot_live_items();

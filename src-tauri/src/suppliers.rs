@@ -53,6 +53,8 @@ pub struct ParsedProduct {
     /// Tipo explícito del importador (feed CVA); si viene, manda sobre la
     /// clasificación por departamento/descripción.
     pub kind_override: Option<ComponentKind>,
+    /// Clave propia del proveedor (CVA: su clave interna); viaja a la oferta.
+    pub supplier_key: Option<String>,
 }
 
 impl ParsedProduct {
@@ -107,7 +109,7 @@ impl ParsedProduct {
                 stock_overridden: false,
                 list_price: None,
                 list_stock: None,
-                supplier_key: None,
+                supplier_key: self.supplier_key.clone(),
             }],
             overrides: Default::default(),
             list_kind: kind,
@@ -235,6 +237,32 @@ pub fn normalize(s: &str) -> String {
         }
     }
     out.trim().to_string()
+}
+
+/// Código de fabricante partido: el SKU es lo que va antes de la primera
+/// coma; el código de barras, el primer trozo posterior de 12 a 14 dígitos.
+pub struct SplitCode {
+    pub sku: String,
+    pub barcode: Option<String>,
+}
+
+/// Identidad del SKU de CVA; las dos vías (Excel y feed) pasan por aquí.
+/// Sin coma, el SKU es el código completo y no hay código de barras. Lo que
+/// sigue a la coma solo es código de barras si son exactamente dígitos del 0
+/// al 9 y miden de 12 a 14: un trozo más corto forma parte del modelo.
+pub fn split_code(raw: &str) -> SplitCode {
+    let mut partes = raw.split(',');
+    let sku = partes.next().unwrap_or("").trim().to_string();
+    let barcode = partes
+        .map(str::trim)
+        .find(|trozo| (12..=14).contains(&trozo.len()) && trozo.bytes().all(|b| b.is_ascii_digit()))
+        .map(str::to_string);
+    SplitCode { sku, barcode }
+}
+
+/// Un artículo sin código utilizable (vacío, «N/A», «NA») no se importa.
+pub fn is_codeless(sku: &str) -> bool {
+    matches!(sku.trim().to_ascii_uppercase().as_str(), "" | "N/A" | "NA")
 }
 
 fn contains(headers: &[String], needle: &str) -> bool {
@@ -744,18 +772,27 @@ pub fn import_xlsx(path: &Path) -> Result<ParsedCatalog, String> {
         let get = |col: Option<usize>| col.map(|i| cell_text(&row[i])).unwrap_or_default();
         let mut sku = get(Some(map.sku));
         let description = get(Some(map.description));
+        let mut barcode = map
+            .barcode
+            .map(|i| get(Some(i)))
+            .filter(|s| !s.is_empty());
         // CVA: el SKU real es el "Codigo de Fabricante" (la Clave es su
-        // código interno). El SKU es índice obligatorio: filas sin él, fuera.
-        if adapter.id() == "cva" {
-            let headers: Vec<String> = rows[header_idx]
-                .iter()
-                .map(|c| normalize(&cell_text(c)))
-                .collect();
+        // código interno) y manda la regla de identidad: lo que va antes de
+        // la primera coma. El código de barras es el de la columna UPC y, si
+        // no trae, el que vaya tras la coma.
+        let es_cva = adapter.id() == "cva";
+        if es_cva {
             if let Some(pos) = headers.iter().position(|h| h.contains("CODIGO DE FABRICANTE")) {
-                sku = get(Some(pos));
+                let partido = split_code(&get(Some(pos)));
+                sku = partido.sku;
+                if barcode.is_none() {
+                    barcode = partido.barcode;
+                }
             }
         }
-        if sku.is_empty() || description.is_empty() {
+        // El SKU es índice obligatorio: filas sin él, fuera. Un artículo de
+        // CVA sin código utilizable («N/A») tampoco se importa.
+        if sku.is_empty() || description.is_empty() || (es_cva && is_codeless(&sku)) {
             continue;
         }
         let cost = cell_decimal(&row[map.cost]).unwrap_or(Decimal::ZERO);
@@ -822,7 +859,7 @@ pub fn import_xlsx(path: &Path) -> Result<ParsedCatalog, String> {
         }
         products.push(ParsedProduct {
             sku,
-            barcode: map.barcode.map(|i| get(Some(i))).filter(|s| !s.is_empty()),
+            barcode,
             description,
             brand: map
                 .brand
@@ -870,6 +907,7 @@ pub fn import_xlsx(path: &Path) -> Result<ParsedCatalog, String> {
             stock_individual,
             cd_only,
             kind_override: None,
+            supplier_key: None,
         });
     }
 
@@ -914,6 +952,8 @@ mod tests {
     const GENERICO: &[u8] = include_bytes!("../tests/fixtures/lista_generico.xlsx");
     const CVA: &[u8] = include_bytes!("../tests/fixtures/lista_cva_sample.xls");
     const CVA_XLSX: &[u8] = include_bytes!("../tests/fixtures/lista_cva.xlsx");
+    /// Códigos de fabricante con coma (identidad del SKU) y una fila sin código.
+    const CVA_COMAS: &[u8] = include_bytes!("../tests/fixtures/lista_cva_comas.xlsx");
 
     /// El portal de CVA también publica .xlsx: el mismo adaptador debe
     /// reconocerlo por sus encabezados sin importar el formato del libro.
@@ -1041,5 +1081,99 @@ mod tests {
         // Sin columna de departamento: la descripción se husmea igual.
         assert_eq!(sniff_department("MICROSOFT WINDOWS 11 PRO LICENCIA SOFTWARE"), "SOFTWARE");
         assert_eq!(sniff_department("MONITOR LED 24 CON SOFTWARE DE CALIBRACION"), "MONITORES");
+    }
+
+    /// Identidad del SKU de CVA: lo que va antes de la primera coma. El
+    /// código de barras es el primer trozo posterior de 12 a 14 dígitos.
+    #[test]
+    fn split_code_keeps_the_text_before_the_first_comma() {
+        // Con coma y código de barras de 13 dígitos.
+        let partido = split_code("ABC-1,7501234567890");
+        assert_eq!(partido.sku, "ABC-1");
+        assert_eq!(partido.barcode.as_deref(), Some("7501234567890"));
+        // Lo que sigue no es un UPC: se guarda el SKU y nada más.
+        let partido = split_code("MODELO-X,ALTERNO-1");
+        assert_eq!(partido.sku, "MODELO-X");
+        assert_eq!(partido.barcode, None);
+        // 8 dígitos forman parte del modelo: no es código de barras.
+        let partido = split_code("MOD-8,02121881");
+        assert_eq!(partido.sku, "MOD-8");
+        assert_eq!(partido.barcode, None);
+        // El primer trozo de 12 a 14 dígitos; los demás se ignoran.
+        let partido = split_code("P/2,0123456789012,ALT");
+        assert_eq!(partido.sku, "P/2");
+        assert_eq!(partido.barcode.as_deref(), Some("0123456789012"));
+        // Sin coma, el SKU es el código completo.
+        let partido = split_code("100-100000457BOX");
+        assert_eq!(partido.sku, "100-100000457BOX");
+        assert_eq!(partido.barcode, None);
+
+        // Recorta espacios en los extremos de cada trozo.
+        let partido = split_code("  ABC-1 , 7501234567890 ");
+        assert_eq!(partido.sku, "ABC-1");
+        assert_eq!(partido.barcode.as_deref(), Some("7501234567890"));
+
+        // Solo dígitos del 0 al 9, de 12 a 14.
+        for (codigo, esperado) in [
+            ("A,75012345678901", Some("75012345678901")), // 14
+            ("A,750123456789", Some("750123456789")),     // 12
+            ("A,750123456789012", None),                   // 15
+            ("A,75012345678A", None),                      // letra
+            ("A,7501234567８9", None),                     // dígito no ASCII
+            ("A,ABC-7501234567890", None),                 // no son solo dígitos
+        ] {
+            assert_eq!(split_code(codigo).barcode.as_deref(), esperado, "{codigo}");
+        }
+        assert_eq!(split_code("").sku, "");
+        assert_eq!(split_code(",7501234567890").sku, "", "el SKU puede quedar vacío");
+    }
+
+    /// Un artículo sin código utilizable no se importa.
+    #[test]
+    fn codeless_codes_are_detected() {
+        for codigo in ["", "   ", "N/A", "n/a", " NA ", "NA"] {
+            assert!(is_codeless(codigo), "{codigo:?} debe detectarse como sin código");
+        }
+        for codigo in ["ABC-1", "N/A-1", "NA-2", "XNA", "0", "-"] {
+            assert!(!is_codeless(codigo), "{codigo:?} es un código utilizable");
+        }
+        assert!(is_codeless(&split_code("N/A").sku));
+        assert!(is_codeless(&split_code(" ,7501234567890").sku), "sin SKU antes de la coma");
+        assert!(!is_codeless(&split_code("ABC-1,7501234567890").sku));
+    }
+
+    /// El Excel de CVA pasa por la misma regla de identidad del SKU. El
+    /// fixture trae una fila por caso: código de barras propio en el código,
+    /// columna UPC que manda, trozo que es parte del modelo, tres trozos,
+    /// una fila sin código («N/A») y un código sin coma.
+    #[test]
+    fn cva_excel_splits_comma_codes() {
+        let cat = import_fixture(CVA_COMAS).expect("parsear CVA con comas");
+        assert_eq!(cat.products.len(), 5, "la fila sin código queda fuera");
+        let producto = |sku: &str| {
+            cat.products
+                .iter()
+                .find(|p| p.sku == sku)
+                .unwrap_or_else(|| panic!("falta {sku}"))
+        };
+
+        // El código de barras sale del código cuando la columna UPC viene vacía.
+        assert_eq!(producto("CAB-FAB-1").barcode.as_deref(), Some("7501234567890"));
+        // La columna UPC manda sobre el trozo del código (que aquí no es un UPC).
+        assert_eq!(producto("ADAP-FAB-1").barcode.as_deref(), Some("7501234567893"));
+        // Un trozo de 8 dígitos forma parte del modelo: no es código de barras.
+        assert_eq!(producto("FAN-FAB-1").barcode, None);
+        // El primer trozo de 12 a 14 dígitos; los demás se ignoran.
+        assert_eq!(producto("KIT-FAB-1").barcode.as_deref(), Some("0123456789012"));
+        // Sin coma no cambia nada.
+        assert_eq!(producto("MON-FAB-1").barcode.as_deref(), Some("7501234567895"));
+        assert!(
+            cat.products.iter().all(|p| !p.sku.contains(',')),
+            "ningún SKU queda con coma: {:?}",
+            cat.products.iter().map(|p| p.sku.as_str()).collect::<Vec<_>>()
+        );
+        // Las existencias del Excel no cambian: ensamble usa Disp.
+        assert_eq!(producto("CAB-FAB-1").stock_ensamble, 9);
+        assert_eq!(producto("ADAP-FAB-1").stock_individual, 5);
     }
 }
