@@ -19,6 +19,7 @@ use uuid::Uuid;
 use crate::domain::component::{
     Component, ComponentKind, ComponentSource, Condition, Specs, Stock, StorageKind,
 };
+use crate::domain::classification::{kind_of, normalize_key};
 use std::collections::BTreeMap;
 use crate::domain::money::{Currency, Money};
 use crate::domain::taxonomy::Subcategory;
@@ -505,6 +506,273 @@ fn capacity_from_desc(desc: &str) -> Option<(String, i64)> {
                     return Some((raw, gb));
                 }
             }
+        }
+    }
+    None
+}
+
+// ---------------------------------------------------------------------
+// Especificaciones por subcategoría y por texto
+// ---------------------------------------------------------------------
+
+/// Especificaciones a partir de la subcategoría y del texto. Solo las
+/// subcategorías con tipo de ensamble tienen especificaciones propias.
+#[allow(dead_code)] // lo llaman los importadores desde que se cablean (tarea 8 del plan)
+pub fn extract_specs(sub: Subcategory, descripcion: &str, sku: &str) -> Specs {
+    let d = descripcion.to_uppercase();
+    let sku_up = sku.to_uppercase();
+    let mut specs = Specs::default();
+
+    match kind_of(sub) {
+        ComponentKind::Cpu => {
+            specs.socket = socket_from(descripcion).or_else(|| socket_from_generation(descripcion));
+            if d.contains("SIN DISIPADOR") || d.contains("NO INCLUYE DISIPADOR") {
+                specs.includes_cooler = Some(false);
+            } else if sku_up.ends_with("WOF") {
+                specs.includes_cooler = Some(false);
+            } else if d.contains("CON DISIPADOR") || d.contains("INCLUYE DISIPADOR") || sku_up.ends_with("BOX") {
+                specs.includes_cooler = Some(true);
+            }
+        }
+        ComponentKind::Motherboard => {
+            specs.socket = socket_from(descripcion).or_else(|| socket_from_chipset(descripcion));
+            specs.form_factor = if d.contains("MINI ITX") {
+                Some("MINI ITX".into())
+            } else if d.contains("MICRO ATX") || d.contains("MATX") {
+                Some("MICRO ATX".into())
+            } else if d.contains(" ATX") {
+                Some("ATX".into())
+            } else {
+                None
+            };
+        }
+        ComponentKind::Ram => {
+            if let Some(s) = regex_first(&d, "ddr") {
+                specs.ddr = Some(s);
+            }
+            if let Some((raw, gb)) = capacity_from_desc(&d) {
+                specs.capacity_gb = Some(gb.min(i64::from(u16::MAX)) as u16);
+                if specs.capacity_raw.is_none() {
+                    specs.capacity_raw = Some(raw);
+                }
+            }
+            specs.ram_form = Some(if d.contains("SODIMM") { "SODIMM".into() } else { "DIMM".into() });
+        }
+        ComponentKind::Gpu => {
+            if let Some((raw, _)) = capacity_from_desc(&d) {
+                specs.capacity_raw = Some(raw);
+            }
+            specs.vram = capacity_from_desc(&d).map(|(raw, _)| raw);
+        }
+        ComponentKind::Monitor => {
+            // pulgadas: \d\d(\.\d)? seguido de IN o P
+            let chars: Vec<char> = d.chars().collect();
+            for i in 0..chars.len().saturating_sub(1) {
+                if chars[i].is_ascii_digit()
+                    && chars[i + 1].is_ascii_digit()
+                    && (chars.get(i + 2) == Some(&'I') && chars.get(i + 3) == Some(&'N')
+                        || chars.get(i + 2) == Some(&'P'))
+                {
+                    specs.inches = Some(chars[i..=i + 1].iter().collect());
+                    break;
+                }
+            }
+        }
+        ComponentKind::Psu => {
+            if let Some(w) = regex_first(&d, "wattage") {
+                specs.wattage = w.parse().ok();
+            }
+        }
+        // El tipo de disco y que sea interno salen de la subcategoría, no
+        // del departamento: un SSD en «DISCO DURO» sigue siendo SSD.
+        ComponentKind::Storage => {
+            specs.storage_kind = Some(if sub == Subcategory::InternalHdd { StorageKind::Hdd } else { StorageKind::Ssd });
+            specs.internal = Some(true);
+        }
+        ComponentKind::Case => {
+            if d.contains("SIN FUENTE") {
+                specs.includes_psu = Some(false);
+            } else if d.contains("CON FUENTE") || d.contains("INCLUYE FUENTE") || d.contains("FUENTE INCLUIDA") {
+                specs.includes_psu = Some(true);
+                // Los watts que siguen a la palabra FUENTE.
+                if let Some(pos) = d.find("FUENTE") {
+                    if let Some(w) = regex_first(&d[pos..], "wattage") {
+                        specs.psu_watts = w.parse().ok();
+                    }
+                }
+            } else {
+                specs.includes_psu = Some(false);
+            }
+        }
+        ComponentKind::ExpansionCard => {
+            if sub == Subcategory::NetworkCards {
+                specs.card_type = Some("red".into());
+            }
+        }
+        _ => {}
+    }
+    specs
+}
+
+/// Socket dicho en el texto, en su valor canónico. En orden: la forma
+/// explícita (`LGA1700`, `AM4`), la de CVA (`S-1700`, `S-AM4`) y cualquier
+/// otro `LGA` de 3 a 4 dígitos. Vacío si el texto no lo dice.
+fn socket_from(descripcion: &str) -> Option<String> {
+    let d = descripcion.to_uppercase();
+    for key in ["LGA1151", "LGA1200", "LGA1700", "LGA1851", "AM4", "AM5"] {
+        if d.contains(key) {
+            return Some(key.to_string());
+        }
+    }
+    // La forma de CVA va sobre el texto normalizado, con espacio de borde.
+    let t = format!(" {} ", normalize_key(descripcion));
+    for (forma, socket) in [
+        ("S 1151", "LGA1151"),
+        ("S 1200", "LGA1200"),
+        ("S 1700", "LGA1700"),
+        ("S 1851", "LGA1851"),
+        ("S AM4", "AM4"),
+        ("S AM5", "AM5"),
+    ] {
+        if t.contains(&format!(" {forma} ")) {
+            return Some(socket.to_string());
+        }
+    }
+    for token in d.split_whitespace() {
+        if !token.starts_with("LGA") {
+            continue;
+        }
+        let digits: String = token.chars().skip(3).take_while(|c| c.is_ascii_digit()).collect();
+        if (3..=4).contains(&digits.len()) {
+            return Some(format!("LGA{digits}"));
+        }
+    }
+    None
+}
+
+/// Chipsets comunes → socket. `B840` no va: existe para Intel y para AMD.
+const CHIPSET_SOCKETS: &[(&str, &str)] = &[
+    ("B760", "LGA1700"),
+    ("H610", "LGA1700"),
+    ("H670", "LGA1700"),
+    ("Z690", "LGA1700"),
+    ("Z790", "LGA1700"),
+    ("Q670", "LGA1700"),
+    ("W680", "LGA1700"),
+    ("B860", "LGA1851"),
+    ("H810", "LGA1851"),
+    ("Q870", "LGA1851"),
+    ("W880", "LGA1851"),
+    ("Z890", "LGA1851"),
+    ("B460", "LGA1200"),
+    ("H410", "LGA1200"),
+    ("H470", "LGA1200"),
+    ("Q470", "LGA1200"),
+    ("W480", "LGA1200"),
+    ("Z490", "LGA1200"),
+    ("B365", "LGA1151"),
+    ("B360", "LGA1151"),
+    ("C246", "LGA1151"),
+    ("H310", "LGA1151"),
+    ("H370", "LGA1151"),
+    ("Z390", "LGA1151"),
+    ("Z370", "LGA1151"),
+    ("A320", "AM4"),
+    ("A520", "AM4"),
+    ("B450", "AM4"),
+    ("B550", "AM4"),
+    ("X470", "AM4"),
+    ("X570", "AM4"),
+    ("A620", "AM5"),
+    ("B650", "AM5"),
+    ("B850", "AM5"),
+    ("X670", "AM5"),
+    ("X870", "AM5"),
+];
+
+/// Socket por chipset, solo para tarjetas madre. El token empieza por el
+/// chipset y lo que sigue son solo letras (`B760M`, `X670E`); un guion
+/// corta el token, así que `B760M-A` también cuenta.
+fn socket_from_chipset(descripcion: &str) -> Option<String> {
+    for token in normalize_key(descripcion).split(' ') {
+        for (chipset, socket) in CHIPSET_SOCKETS {
+            if let Some(resto) = token.strip_prefix(chipset) {
+                if resto.chars().all(|c| c.is_ascii_uppercase()) {
+                    return Some((*socket).to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Un token normalizado (`12400F`) partido en sus dígitos y las letras que
+/// los siguen; vacío si no son solo dígitos y letras.
+fn modelo_y_sufijo(token: &str) -> Option<(&str, &str)> {
+    let corte = token.bytes().position(|b| !b.is_ascii_digit()).unwrap_or(token.len());
+    let (numero, sufijo) = token.split_at(corte);
+    if numero.is_empty() || !sufijo.bytes().all(|b| b.is_ascii_uppercase()) {
+        return None;
+    }
+    Some((numero, sufijo))
+}
+
+/// Socket de un «CORE I3/I5/I7/I9-<modelo>» de escritorio: el sufijo del
+/// modelo es vacío, `K`, `KF`, `F` o `T`. Los modelos de portátil traen
+/// `H`, `U`, `G7`... y no se infieren. Tampoco los de primera generación
+/// (`I5-650`), que son de 3 dígitos y usaban otro socket.
+fn socket_core_i(tokens: &[&str]) -> Option<&'static str> {
+    let [_, serie, ..] = tokens else { return None };
+    let modelo = match ["I3", "I5", "I7", "I9"].iter().find_map(|s| serie.strip_prefix(s)) {
+        // «CORE I5-12400»: el modelo viene aparte...
+        Some("") => *tokens.get(2)?,
+        // ...o pegado a la serie («CORE I512400F»).
+        Some(pegado) => pegado,
+        None => return None,
+    };
+    let (numero, sufijo) = modelo_y_sufijo(modelo)?;
+    if !matches!(sufijo, "" | "K" | "KF" | "F" | "T") {
+        return None;
+    }
+    // `numero` son solo dígitos ASCII: cortar por bytes no parte ningún carácter.
+    let primeros = match numero.len() {
+        4 => &numero[..1],
+        5 => &numero[..2],
+        _ => return None,
+    };
+    Some(match (numero.len(), primeros) {
+        (4, "6" | "7" | "8" | "9") => "LGA1151",
+        (5, "10" | "11") => "LGA1200",
+        (5, "12" | "13" | "14") => "LGA1700",
+        _ => return None,
+    })
+}
+
+/// Socket de un «CORE ULTRA 5/7/9 2xxK» (Arrow Lake-S, escritorio). Los
+/// modelos de portátil traen `H`, `HX` o `V` y no se infieren.
+fn socket_core_ultra(tokens: &[&str]) -> Option<&'static str> {
+    let [_, linea, serie, modelo, ..] = tokens else { return None };
+    if *linea != "ULTRA" || !matches!(*serie, "5" | "7" | "9") {
+        return None;
+    }
+    match modelo_y_sufijo(modelo)? {
+        (n, "K" | "KF") if n.len() == 3 && n.starts_with('2') => Some("LGA1851"),
+        _ => None,
+    }
+}
+
+/// Socket por generación, solo para procesadores Intel de escritorio. De
+/// AMD no se infiere nada.
+fn socket_from_generation(descripcion: &str) -> Option<String> {
+    let normalizado = normalize_key(descripcion);
+    let tokens: Vec<&str> = normalizado.split(' ').filter(|t| !t.is_empty()).collect();
+    for (i, token) in tokens.iter().enumerate() {
+        if *token != "CORE" {
+            continue;
+        }
+        let resto = &tokens[i..];
+        if let Some(socket) = socket_core_i(resto).or_else(|| socket_core_ultra(resto)) {
+            return Some(socket.to_string());
         }
     }
     None
@@ -1177,5 +1445,176 @@ mod tests {
         // Las existencias del Excel no cambian: ensamble usa Disp.
         assert_eq!(producto("CAB-FAB-1").stock_ensamble, 9);
         assert_eq!(producto("ADAP-FAB-1").stock_individual, 5);
+    }
+
+    /// Especificaciones de una subcategoría sin SKU (la terminación del SKU
+    /// solo importa para el disipador incluido).
+    fn specs_de(sub: Subcategory, descripcion: &str) -> Specs {
+        extract_specs(sub, descripcion, "")
+    }
+
+    /// Lo que el texto dice del socket, en su valor canónico: la forma
+    /// explícita, la de CVA y cualquier otro LGA de 3 a 4 dígitos.
+    #[test]
+    fn socket_reads_the_cva_form() {
+        for (descripcion, esperado) in [
+            ("PROCESADOR PRUEBA S-1700", Some("LGA1700")),
+            ("PROCESADOR PRUEBA S-AM4", Some("AM4")),
+            ("MB PRUEBA S-1851", Some("LGA1851")),
+            ("MB PRUEBA (S-1151)", Some("LGA1151")),
+            ("PROCESADOR PRUEBA LGA1200 2.5GHZ", Some("LGA1200")),
+            ("MB PRUEBA SOCKET AM5", Some("AM5")),
+            ("MB PRUEBA SOCKET LGA2011-3", Some("LGA2011")),
+            ("PROCESADOR PRUEBA LGA3647", Some("LGA3647")),
+            // No se dice nada: vacío. Ni un número suelto ni un guion sin forma.
+            ("PROCESADOR PRUEBA 2.5GHZ", None),
+            ("PROCESADOR PRUEBA S1700", None),
+            ("PROCESADOR PRUEBA S-17000", None),
+        ] {
+            assert_eq!(socket_from(descripcion).as_deref(), esperado, "{descripcion}");
+        }
+    }
+
+    /// Si el texto no dice el socket, una tarjeta madre lo infiere por su
+    /// chipset. Fuera de tarjetas madre no se infiere.
+    #[test]
+    fn socket_from_chipset_on_motherboards() {
+        let socket = |d: &str| specs_de(Subcategory::Motherboards, d).socket;
+        assert_eq!(socket("MB PRUEBA B760M / MICRO ATX").as_deref(), Some("LGA1700"));
+        assert_eq!(socket("MB PRUEBA X670E").as_deref(), Some("AM5"));
+        assert_eq!(socket("MB PRUEBA H410M").as_deref(), Some("LGA1200"));
+        assert!(socket("MB PRUEBA B840").is_none(), "B840 existe para Intel y para AMD");
+
+        // El guion corta el token: «B760M-A» cuenta como B760.
+        assert_eq!(socket("MB PRUEBA B760M-A AX6").as_deref(), Some("LGA1700"));
+        // Lo que sigue al chipset son solo letras.
+        assert!(socket("MB PRUEBA B7602").is_none());
+        // Un chipset que no está en la tabla no se adivina.
+        assert!(socket("MB PRUEBA H110M").is_none());
+        // Lo que dice el texto manda sobre el chipset.
+        assert_eq!(socket("MB PRUEBA B760M S-1200").as_deref(), Some("LGA1200"));
+
+        // Solo en tarjetas madre.
+        assert!(specs_de(Subcategory::Cpus, "PROCESADOR PRUEBA B760M").socket.is_none());
+        assert!(specs_de(Subcategory::Cases, "GABINETE PRUEBA B760M").socket.is_none());
+    }
+
+    /// Si el texto no dice el socket, un procesador Intel de escritorio lo
+    /// infiere por su generación. Portátiles, AMD y lo demás quedan vacíos.
+    #[test]
+    fn socket_from_intel_desktop_generation_only() {
+        let socket = |d: &str| specs_de(Subcategory::Cpus, d).socket;
+        assert_eq!(socket("PROCESADOR INTEL CORE I5-12400 2.5GHZ").as_deref(), Some("LGA1700"));
+        assert_eq!(socket("INTEL CORE I9-10900K").as_deref(), Some("LGA1200"));
+        assert_eq!(socket("INTEL CORE ULTRA 7 265K").as_deref(), Some("LGA1851"));
+        assert!(socket("INTEL CORE I5-1135G7").is_none(), "portátil: no se adivina");
+        assert!(socket("AMD RYZEN 5 5500").is_none(), "de AMD no se infiere nada");
+
+        // Generaciones y sufijos de escritorio.
+        assert_eq!(socket("PROCESADOR INTEL CORE I5-9400F").as_deref(), Some("LGA1151"));
+        assert_eq!(socket("PROCESADOR INTEL CORE I5-6600").as_deref(), Some("LGA1151"));
+        assert_eq!(socket("PROCESADOR INTEL CORE I7-11700T").as_deref(), Some("LGA1200"));
+        assert_eq!(socket("PROCESADOR INTEL CORE I7-14700KF").as_deref(), Some("LGA1700"));
+        assert_eq!(socket("PROCESADOR INTEL CORE ULTRA 5 245KF").as_deref(), Some("LGA1851"));
+
+        // Portátiles y generaciones viejas, cuyo socket era otro.
+        assert!(socket("PROCESADOR INTEL CORE I5-1235U").is_none());
+        assert!(socket("PROCESADOR INTEL CORE I7-13700H").is_none());
+        assert!(socket("PROCESADOR INTEL CORE ULTRA 7 155H").is_none());
+        assert!(socket("PROCESADOR INTEL CORE I5-650").is_none(), "primera generación");
+        assert!(socket("PROCESADOR INTEL CORE I7-2600K").is_none(), "segunda generación");
+        assert_eq!(socket("PROCESADOR INTEL CORE I5-12400").as_deref(), Some("LGA1700"), "sufijo vacío");
+
+        // Lo que dice el texto manda sobre la generación.
+        assert_eq!(socket("PROCESADOR INTEL CORE I5-12400 S-1200").as_deref(), Some("LGA1200"));
+
+        // Solo en procesadores.
+        assert!(specs_de(Subcategory::Motherboards, "MB PRUEBA CORE I5-12400").socket.is_none());
+        assert!(specs_de(Subcategory::Cases, "GABINETE CORE I5-12400").socket.is_none());
+    }
+
+    /// El tipo de disco y que sea interno salen de la subcategoría.
+    #[test]
+    fn storage_kind_follows_the_subcategory() {
+        let hdd = specs_de(Subcategory::InternalHdd, "DISCO DURO 2TB 7200RPM");
+        assert_eq!((hdd.storage_kind, hdd.internal), (Some(StorageKind::Hdd), Some(true)));
+
+        let ssd = specs_de(Subcategory::InternalSsd, "SSD 480GB SATA");
+        assert_eq!((ssd.storage_kind, ssd.internal), (Some(StorageKind::Ssd), Some(true)));
+
+        let usb = specs_de(Subcategory::UsbDrives, "MEMORIA USB 64GB 3.0");
+        assert_eq!((usb.storage_kind, usb.internal), (None, None));
+    }
+
+    /// La fuente del gabinete se lee del texto.
+    #[test]
+    fn case_with_and_without_psu() {
+        let sin = specs_de(Subcategory::Cases, "GABINETE ATX SIN FUENTE DE PODER");
+        assert_eq!((sin.includes_psu, sin.psu_watts), (Some(false), None));
+        let con = specs_de(Subcategory::Cases, "GABINETE ATX CON FUENTE DE PODER DE 500W");
+        assert_eq!((con.includes_psu, con.psu_watts), (Some(true), Some(500)));
+        let mudo = specs_de(Subcategory::Cases, "GABINETE ATX");
+        assert_eq!((mudo.includes_psu, mudo.psu_watts), (Some(false), None));
+
+        for descripcion in ["GABINETE ATX INCLUYE FUENTE 700W", "GABINETE ATX FUENTE INCLUIDA DE 700 W"] {
+            let g = specs_de(Subcategory::Cases, descripcion);
+            assert_eq!((g.includes_psu, g.psu_watts), (Some(true), Some(700)), "{descripcion}");
+        }
+        // Dice que la incluye pero no cuántos watts.
+        let sin_watts = specs_de(Subcategory::Cases, "GABINETE ATX CON FUENTE");
+        assert_eq!((sin_watts.includes_psu, sin_watts.psu_watts), (Some(true), None));
+    }
+
+    /// Lo que ya se leía hoy se sigue leyendo igual, con la función nueva.
+    #[test]
+    fn specs_keep_their_current_behavior() {
+        // Procesador: socket y disipador incluido.
+        let caja = extract_specs(Subcategory::Cpus, "PROCESADOR INTEL CORE I5-12400 S-1700 CON DISIPADOR", "PRUEBA-1");
+        assert_eq!(caja.socket.as_deref(), Some("LGA1700"));
+        assert_eq!(caja.includes_cooler, Some(true));
+        assert_eq!(extract_specs(Subcategory::Cpus, "PROCESADOR PRUEBA 2.5GHZ", "PRUEBA-12400-BOX").includes_cooler, Some(true));
+        assert_eq!(extract_specs(Subcategory::Cpus, "PROCESADOR PRUEBA 2.5GHZ", "prueba-12400-wof").includes_cooler, Some(false));
+        assert_eq!(specs_de(Subcategory::Cpus, "PROCESADOR PRUEBA SIN DISIPADOR").includes_cooler, Some(false));
+        assert_eq!(specs_de(Subcategory::Cpus, "PROCESADOR PRUEBA NO INCLUYE DISIPADOR").includes_cooler, Some(false));
+        assert_eq!(specs_de(Subcategory::Cpus, "PROCESADOR PRUEBA").includes_cooler, None);
+
+        // Memoria: DDR, capacidad y forma.
+        let ram = specs_de(Subcategory::Ram, "MEMORIA DDR4 16GB 3200MHZ DIMM");
+        assert_eq!(
+            (ram.ddr.as_deref(), ram.capacity_gb, ram.capacity_raw.as_deref(), ram.ram_form.as_deref()),
+            (Some("DDR4"), Some(16), Some("16GB"), Some("DIMM"))
+        );
+        let sodimm = specs_de(Subcategory::Ram, "MEMORIA SODIMM DDR5 8GB");
+        assert_eq!(
+            (sodimm.ddr.as_deref(), sodimm.capacity_gb, sodimm.ram_form.as_deref()),
+            (Some("DDR5"), Some(8), Some("SODIMM"))
+        );
+
+        // Monitor: pulgadas.
+        assert_eq!(specs_de(Subcategory::Monitors, "MONITOR LED 24IN 5MS HDMI").inches.as_deref(), Some("24"));
+
+        // Fuente: vatiaje.
+        assert_eq!(specs_de(Subcategory::Psus, "FUENTE DE PODER 650W 80 PLUS BRONZE").wattage, Some(650));
+
+        // Tarjeta de video: VRAM.
+        let gpu = specs_de(Subcategory::Gpus, "GPU PRUEBA RTX 4060 8GB GDDR6");
+        assert_eq!((gpu.vram.as_deref(), gpu.capacity_raw.as_deref()), (Some("8GB"), Some("8GB")));
+    }
+
+    /// Lo que ya se leía hoy de la tarjeta madre y la tarjeta de expansión.
+    #[test]
+    fn motherboard_and_card_specs_keep_their_current_behavior() {
+        // RF-08, CA-1.
+        let mb = specs_de(Subcategory::Motherboards, "MB PRUEBA B760 S-1700 / MICRO ATX");
+        assert_eq!(mb.socket.as_deref(), Some("LGA1700"));
+        assert_eq!(mb.form_factor.as_deref(), Some("MICRO ATX"));
+        assert_eq!(specs_de(Subcategory::Motherboards, "MB PRUEBA MINI ITX").form_factor.as_deref(), Some("MINI ITX"));
+        assert_eq!(specs_de(Subcategory::Motherboards, "MB PRUEBA ATX").form_factor.as_deref(), Some("ATX"));
+        assert_eq!(specs_de(Subcategory::Motherboards, "MB PRUEBA MATX").form_factor.as_deref(), Some("MICRO ATX"));
+        assert_eq!(specs_de(Subcategory::Motherboards, "MB PRUEBA").form_factor, None);
+
+        // Solo la tarjeta de red es «red»; otra tarjeta de expansión no.
+        assert_eq!(specs_de(Subcategory::NetworkCards, "TARJETA DE RED PCI EXPRESS GIGABIT").card_type.as_deref(), Some("red"));
+        assert_eq!(specs_de(Subcategory::ExpansionCards, "TARJETA PCI EXPRESS USB 3.0 2 PUERTOS").card_type, None);
     }
 }
