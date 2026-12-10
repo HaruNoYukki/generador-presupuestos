@@ -1066,6 +1066,7 @@ mod tests {
             stock_overridden: false,
             list_price: None,
             list_stock: None,
+            supplier_key: None,
         }];
         cat.map.insert(psu.id, psu.clone());
         asm.set_quantity(Slot::Psu, &psu, 1, Some("pch".into())).unwrap();

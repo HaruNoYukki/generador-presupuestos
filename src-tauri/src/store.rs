@@ -1466,6 +1466,7 @@ impl AppState {
             stock_overridden: false,
             list_price: None,
             list_stock: None,
+            supplier_key: None,
         }];
         db::upsert_master(&self.db, &c, true).map_err(|e| e.to_string())?;
         db::upsert_offer(&self.db, &c).map_err(|e| e.to_string())?;
@@ -2918,6 +2919,7 @@ mod tests {
             stock_overridden: false,
             list_price: None,
             list_stock: None,
+            supplier_key: None,
         });
         // Maestro primero (FK de product_offers → products.sku), luego oferta.
         {

@@ -84,6 +84,8 @@ export interface Offer {
   /** Precio/existencia de la lista, presentes solo con override activo. */
   list_price: Money | null;
   list_stock: number | null;
+  /** Clave propia del proveedor (CVA: su clave interna). */
+  supplier_key?: string | null;
 }
 
 /** Correcciones manuales protegidas de la importación de listas. */

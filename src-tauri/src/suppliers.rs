@@ -107,6 +107,7 @@ impl ParsedProduct {
                 stock_overridden: false,
                 list_price: None,
                 list_stock: None,
+                supplier_key: None,
             }],
             overrides: Default::default(),
             list_kind: kind,

@@ -289,11 +289,12 @@ flowchart LR
 
 ```
 src-tauri/src/
-├── db.rs           SQLite (v13): maestro + ofertas + existencias 3FN/BCNF,
+├── db.rs           SQLite (v14): maestro + ofertas + existencias 3FN/BCNF,
 │                   overrides manuales y promos protegidos del import,
 │                   datos de la hoja (cliente y marca de usado por partida),
 │                   cotizaciones individuales con su carrito,
-│                   claves foráneas de partidas, folio único e índices
+│                   claves foráneas de partidas, folio único e índices,
+│                   subcategoría del producto y clave del proveedor
 ├── cva_feed.rs     Consultas e importación al feed XML de CVA
 ├── domain/         Dominio puro: componente, dinero, ensamble, costo,
 │                   ganancias, carrito, notas de venta, precio de la
@@ -327,8 +328,10 @@ las listas reales de proveedores no se publican en el repositorio.
 SQLite en modo WAL: `presupuestos.db` en el directorio de datos de la app
 (macOS: `~/Library/Application Support/com.harunoyukki.generador-presupuestos/`).
 Migraciones automáticas con control de versión (`PRAGMA user_version`,
-esquema actual: **v13** — claves foráneas de partidas con borrado en
-cascada, folio de cotización único e índices secundarios). El diagrama
+esquema actual: **v14** — claves foráneas de partidas con borrado en
+cascada, folio de cotización único e índices secundarios; la v14 agrega la
+subcategoría de catálogo del producto y la clave propia del proveedor en la
+oferta). El diagrama
 completo está en [docs/esquema.mmd](docs/esquema.mmd).
 
 ## 📄 Licencia

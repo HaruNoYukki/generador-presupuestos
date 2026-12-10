@@ -257,6 +257,9 @@ pub struct Offer {
     /// Existencia de la lista; presente solo con override activo.
     #[serde(default)]
     pub list_stock: Option<u32>,
+    /// Clave propia del proveedor (CVA: su clave interna).
+    #[serde(default)]
+    pub supplier_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -162,7 +162,10 @@ fn migrate_to(conn: &Connection, target: Option<i64>) -> rusqlite::Result<()> {
     if version < 13 && 13 <= tope {
         migrate_v13_integrity(conn)?;
     }
-    conn.pragma_update(None, "user_version", target.unwrap_or(13))?;
+    if version < 14 && 14 <= tope {
+        migrate_v14_taxonomy(conn)?;
+    }
+    conn.pragma_update(None, "user_version", target.unwrap_or(14))?;
     Ok(())
 }
 
@@ -455,6 +458,60 @@ fn migrate_v8_overrides(conn: &Connection) -> rusqlite::Result<()> {
             "ALTER TABLE products ADD COLUMN overrides TEXT NOT NULL DEFAULT '{}'",
             [],
         )?;
+    }
+    Ok(())
+}
+
+/// v14: subcategoría del maestro (taxonomía de catálogo) y clave propia
+/// del proveedor en la oferta (CVA: su «clave»). Lo ya guardado recibe la
+/// subcategoría propia de su tipo hasta que el usuario reclasifique; «otro»
+/// queda en «Sin clasificar».
+///
+/// Los literales son los que serializa serde: `ComponentKind` y
+/// `StorageKind` van en snake_case.
+fn migrate_v14_taxonomy(conn: &Connection) -> rusqlite::Result<()> {
+    let columna = |tabla: &str, nombre: &str| -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+            params![tabla, nombre],
+            |r| r.get(0),
+        )
+        .unwrap_or(0)
+    };
+    if columna("products", "subcategory") == 0 {
+        // En una sola transacción: si el relleno falla, no queda la columna
+        // creada a medias y el siguiente arranque lo reintenta.
+        // `json_valid` resguarda la migración: una fila con specs ilegibles
+        // no debe impedir que la app arranque (cae en SSD interno).
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE products ADD COLUMN subcategory TEXT NOT NULL DEFAULT '';
+             UPDATE products SET subcategory = CASE kind
+                 WHEN 'cpu'               THEN 'cpus'
+                 WHEN 'motherboard'       THEN 'motherboards'
+                 WHEN 'ram'               THEN 'ram'
+                 WHEN 'storage'           THEN CASE
+                     WHEN json_valid(specs) AND json_extract(specs, '$.storage_kind') = 'hdd'
+                         THEN 'internal_hdd'
+                     ELSE 'internal_ssd' END
+                 WHEN 'psu'               THEN 'psus'
+                 WHEN 'case'              THEN 'cases'
+                 WHEN 'cooler_air'        THEN 'air_coolers'
+                 WHEN 'cooler_liquid'     THEN 'liquid_coolers'
+                 WHEN 'gpu'               THEN 'gpus'
+                 WHEN 'monitor'           THEN 'monitors'
+                 WHEN 'keyboard'          THEN 'keyboards'
+                 WHEN 'mouse'             THEN 'mice'
+                 WHEN 'keyboard_mouse_kit' THEN 'keyboard_mouse_kits'
+                 WHEN 'expansion_card'    THEN 'expansion_cards'
+                 WHEN 'software'          THEN 'software_licenses'
+                 ELSE 'unclassified'
+             END;
+             COMMIT;",
+        )?;
+    }
+    if columna("product_offers", "supplier_key") == 0 {
+        conn.execute_batch("ALTER TABLE product_offers ADD COLUMN supplier_key TEXT;")?;
     }
     Ok(())
 }
@@ -954,16 +1011,23 @@ pub fn upsert_master(conn: &Connection, c: &Component, update_details: bool) -> 
 /// desglose de existencias por almacén (3FN). Clave de conflicto:
 /// (sku, supplier).
 pub fn upsert_offer(conn: &Connection, c: &Component) -> rusqlite::Result<()> {
+    // La clave propia del proveedor viaja en la oferta del componente.
+    let supplier_key = c
+        .offers
+        .iter()
+        .find(|o| o.supplier == c.supplier)
+        .and_then(|o| o.supplier_key.clone());
     let mut up = conn.prepare_cached(
         "INSERT INTO product_offers (sku, supplier, barcode, price_amount, price_currency,
-            on_promotion, cd_only, updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7, datetime('now'))
+            on_promotion, cd_only, supplier_key, updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8, datetime('now'))
          ON CONFLICT(sku, supplier) DO UPDATE SET
             barcode         = excluded.barcode,
             price_amount    = excluded.price_amount,
             price_currency  = excluded.price_currency,
             on_promotion    = excluded.on_promotion,
             cd_only         = excluded.cd_only,
+            supplier_key    = excluded.supplier_key,
             updated_at      = datetime('now')",
     )?;
     up.execute(params![
@@ -974,6 +1038,7 @@ pub fn upsert_offer(conn: &Connection, c: &Component) -> rusqlite::Result<()> {
         serde_json::to_value(c.price.currency).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
         c.on_promotion as i64,
         c.cd_only_best as i64,
+        supplier_key,
     ])?;
     let mut del = conn.prepare_cached(
         "DELETE FROM offer_stock WHERE sku = ?1 AND supplier = ?2",
@@ -1037,6 +1102,8 @@ fn load_products_filtered(
         condition: Condition,
         specs: Specs,
         overrides: Overrides,
+        /// Código guardado en la columna; vacío si nunca se clasificó.
+        subcategory: Option<String>,
     }
     struct OfferRow {
         supplier: String,
@@ -1051,6 +1118,7 @@ fn load_products_filtered(
         stock_overridden: bool,
         list_price: Option<Money>,
         list_stock: Option<u32>,
+        supplier_key: Option<String>,
         /// Etiqueta fija cuando un override de existencia la reemplaza.
         stock_label_override: Option<String>,
     }
@@ -1103,7 +1171,7 @@ fn load_products_filtered(
     let mut stmt = conn.prepare(&format!(
         "SELECT p.id, p.sku, p.barcode, p.description,
                 b.name AS brand_name, d.name AS department_name,
-                p.kind, p.condition, p.specs, p.overrides
+                p.kind, p.condition, p.specs, p.overrides, p.subcategory
          FROM products p
          JOIN brands b ON b.id = p.brand_id
          JOIN departments d ON d.id = p.department_id{filtro_maestro}
@@ -1129,6 +1197,7 @@ fn load_products_filtered(
                     .unwrap_or(Condition::Nuevo),
                 specs: serde_json::from_str(&specs_s).unwrap_or_default(),
                 overrides: serde_json::from_str(&overrides_s).unwrap_or_default(),
+                subcategory: row.get("subcategory")?,
             },
         );
         Ok(())
@@ -1138,7 +1207,7 @@ fn load_products_filtered(
 
     let mut stmt = conn.prepare(&format!(
         "SELECT o.sku, o.supplier, o.barcode, o.price_amount, o.price_currency,
-                o.on_promotion, o.cd_only, w.name, os.quantity
+                o.on_promotion, o.cd_only, o.supplier_key, w.name, os.quantity
          FROM product_offers o
          LEFT JOIN offer_stock os ON os.sku = o.sku AND os.supplier = o.supplier
          LEFT JOIN warehouses w ON w.id = os.warehouse_id{filtro_ofertas}
@@ -1172,6 +1241,7 @@ fn load_products_filtered(
                 stock_overridden: false,
                 list_price: None,
                 list_stock: None,
+                supplier_key: row.get("supplier_key")?,
                 stock_label_override: None,
             });
         }
@@ -1292,6 +1362,13 @@ fn load_products_filtered(
 
         let effective_kind = master.overrides.kind.unwrap_or(master.kind);
         let effective_specs = master.overrides.apply_specs(&master.specs);
+        // Subcategoría efectiva: la corregida a mano; si no, la guardada; y
+        // si nunca se clasificó (vacía o código desconocido), la de su tipo.
+        let subcategory = master
+            .overrides
+            .subcategory
+            .or_else(|| master.subcategory.as_deref().and_then(Subcategory::from_code))
+            .unwrap_or_else(|| Subcategory::fallback_for(effective_kind, &effective_specs));
         out.push(Component {
             id: master.id,
             sku,
@@ -1300,7 +1377,7 @@ fn load_products_filtered(
             brand: master.brand,
             department: master.department,
             kind: effective_kind,
-            subcategory: Subcategory::fallback_for(effective_kind, &effective_specs),
+            subcategory,
             condition: master.condition,
             price,
             on_promotion,
@@ -1333,6 +1410,7 @@ fn load_products_filtered(
                     stock_overridden: o.stock_overridden,
                     list_price: o.list_price.clone(),
                     list_stock: o.list_stock,
+                    supplier_key: o.supplier_key.clone(),
                 })
                 .collect(),
             overrides: master.overrides,
@@ -2163,6 +2241,54 @@ mod tests {
         c
     }
 
+    /// Conexión cruda a una base detenida en v13 (sin subcategoría ni clave
+    /// del proveedor) para probar la migración v14.
+    fn conn_v13() -> Connection {
+        let dir = std::env::temp_dir().join(format!("genpresu-db-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = Connection::open(dir.join(DB_FILE)).unwrap();
+        migrate_to(&c, Some(13)).unwrap();
+        let _ = std::thread::spawn(move || drop(dir));
+        c
+    }
+
+    /// Mete un maestro tal como quedó en una base v13: sin subcategoría.
+    /// `kind` es el literal que serializa serde (snake_case).
+    fn insertar_maestro_v13(c: &Connection, sku: &str, kind: &str, specs: &str) {
+        c.execute(
+            "INSERT INTO products (id, sku, description, brand_id, department_id,
+                 kind, condition, specs)
+             VALUES (?1, ?2, ?3, 1, 1, ?4, 'nuevo', ?5)",
+            params![
+                Uuid::new_v4().to_string(),
+                sku,
+                format!("Producto de prueba {sku}"),
+                kind,
+                specs
+            ],
+        )
+        .unwrap();
+    }
+
+    /// La marca y el departamento que referencian los maestros de prueba.
+    fn catalogos_de_prueba(c: &Connection) {
+        c.execute_batch(
+            "INSERT INTO brands (name) VALUES ('TEST');
+             INSERT INTO departments (name) VALUES ('TEST');",
+        )
+        .unwrap();
+    }
+
+    /// Código de subcategoría guardado en la columna.
+    fn subcategory_guardada(c: &Connection, sku: &str) -> String {
+        c.query_row(
+            "SELECT subcategory FROM products WHERE sku = ?1",
+            params![sku],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
     fn product(sku: &str, price: &str, desc: &str) -> Component {
         Component {
             id: Uuid::new_v4(),
@@ -2190,6 +2316,28 @@ mod tests {
             overrides: Default::default(),
             list_kind: ComponentKind::Psu,
             list_specs: Specs { wattage: Some(650), ..Default::default() },
+        }
+    }
+
+    /// Oferta suelta de un proveedor (sin almacenes), con o sin clave propia.
+    fn oferta(supplier: &str, price: &str, clave: Option<&str>) -> Offer {
+        Offer {
+            supplier: supplier.into(),
+            price: Money::new(
+                rust_decimal::Decimal::from_str_exact(price).unwrap(),
+                Currency::Usd,
+            ),
+            on_promotion: false,
+            stocks: BTreeMap::new(),
+            stock_label: String::new(),
+            stock_ensamble: 0,
+            stock_individual: 0,
+            cd_only: false,
+            price_overridden: false,
+            stock_overridden: false,
+            list_price: None,
+            list_stock: None,
+            supplier_key: clave.map(str::to_string),
         }
     }
 
@@ -2645,7 +2793,7 @@ mod tests {
     }
 
     /// Migrar dos veces no cambia nada ni falla; en una base nueva
-    /// `user_version` termina en 13 y todos los índices nuevos existen.
+    /// `user_version` termina en 14 y todos los índices nuevos existen.
     #[test]
     fn migration_v13_is_idempotent_and_creates_indexes() {
         let c = conn_v12();
@@ -2661,7 +2809,7 @@ mod tests {
         let version: i64 = c
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 13);
+        assert_eq!(version, 14);
         let ensambles: i64 = c
             .query_row("SELECT COUNT(*) FROM assemblies", [], |r| r.get(0))
             .unwrap();
@@ -2690,6 +2838,239 @@ mod tests {
                 .unwrap();
             assert_eq!(n, 1, "falta el índice {nombre}");
         }
+    }
+
+    /// Una base v13 gana las dos columnas de la taxonomía y queda en v14;
+    /// volver a migrar no las duplica.
+    #[test]
+    fn migration_v14_adds_subcategory_and_supplier_key() {
+        let c = conn_v13();
+        let columnas = |tabla: &str, nombre: &str| -> i64 {
+            c.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+                params![tabla, nombre],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(columnas("products", "subcategory"), 0, "v13 no tiene la columna");
+        assert_eq!(columnas("product_offers", "supplier_key"), 0, "v13 no tiene la columna");
+
+        migrate_to(&c, None).unwrap();
+
+        let (tipo, notnull, por_omision): (String, i64, Option<String>) = c
+            .query_row(
+                "SELECT \"type\", \"notnull\", dflt_value FROM pragma_table_info('products')
+                 WHERE name = 'subcategory'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(tipo, "TEXT");
+        assert_eq!(notnull, 1);
+        assert_eq!(por_omision.as_deref(), Some("''"), "nace vacía, no en NULL");
+        let (tipo, notnull): (String, i64) = c
+            .query_row(
+                "SELECT \"type\", \"notnull\" FROM pragma_table_info('product_offers')
+                 WHERE name = 'supplier_key'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(tipo, "TEXT");
+        assert_eq!(notnull, 0, "la clave es opcional: solo CVA la trae");
+        let version: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 14);
+
+        migrate_to(&c, None).unwrap();
+        assert_eq!(columnas("products", "subcategory"), 1, "migrar dos veces no duplica la columna");
+        assert_eq!(columnas("product_offers", "supplier_key"), 1);
+
+        // Una base nueva arranca directamente en 14.
+        let nueva = conn();
+        let version: i64 = nueva
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 14);
+    }
+
+    /// Lo ya guardado recibe la subcategoría propia de su tipo, con los 16
+    /// tipos de ensamble; el disco se separa por el tipo que traía en sus
+    /// especificaciones y «otro» queda sin clasificar. El relleno corre una
+    /// sola vez: no pisa lo que después se corrija.
+    ///
+    /// El literal de cada tipo sale de serde: así el `CASE` de la migración
+    /// se mide contra lo que de verdad se guarda, no contra lo que se leyó.
+    #[test]
+    fn migration_v14_fills_subcategory_by_kind() {
+        let casos = [
+            (ComponentKind::Cpu, r#"{"socket":"AM4"}"#, Subcategory::Cpus),
+            (ComponentKind::Motherboard, "{}", Subcategory::Motherboards),
+            (ComponentKind::Ram, r#"{"ddr":"DDR4"}"#, Subcategory::Ram),
+            (
+                ComponentKind::Storage,
+                r#"{"storage_kind":"hdd","internal":true}"#,
+                Subcategory::InternalHdd,
+            ),
+            (
+                ComponentKind::Storage,
+                r#"{"storage_kind":"ssd","internal":true}"#,
+                Subcategory::InternalSsd,
+            ),
+            (ComponentKind::Storage, "{}", Subcategory::InternalSsd),
+            (ComponentKind::Psu, r#"{"wattage":650}"#, Subcategory::Psus),
+            (ComponentKind::Case, r#"{"includes_psu":false}"#, Subcategory::Cases),
+            (ComponentKind::CoolerAir, "{}", Subcategory::AirCoolers),
+            (ComponentKind::CoolerLiquid, "{}", Subcategory::LiquidCoolers),
+            (ComponentKind::Gpu, r#"{"vram":"8GB"}"#, Subcategory::Gpus),
+            (ComponentKind::Monitor, r#"{"inches":"24"}"#, Subcategory::Monitors),
+            (ComponentKind::Keyboard, "{}", Subcategory::Keyboards),
+            (ComponentKind::Mouse, "{}", Subcategory::Mice),
+            (ComponentKind::KeyboardMouseKit, "{}", Subcategory::KeyboardMouseKits),
+            (ComponentKind::ExpansionCard, "{}", Subcategory::ExpansionCards),
+            (ComponentKind::Software, "{}", Subcategory::SoftwareLicenses),
+            (ComponentKind::Other, "{}", Subcategory::Unclassified),
+        ];
+        let c = conn_v13();
+        catalogos_de_prueba(&c);
+        for (i, (kind, specs, _)) in casos.iter().enumerate() {
+            let literal = serde_json::to_value(kind).unwrap();
+            insertar_maestro_v13(&c, &format!("MIG-{i}"), literal.as_str().unwrap(), specs);
+        }
+        // Especificaciones ilegibles y un tipo que la app ya no conoce: no
+        // deben impedir que la app arranque.
+        insertar_maestro_v13(&c, "ROTO-JSON", "storage", "{no es json");
+        insertar_maestro_v13(&c, "ROTO-TIPO", "tipo-retirado", "{}");
+
+        migrate_to(&c, None).unwrap();
+
+        for (i, (kind, specs, esperada)) in casos.iter().enumerate() {
+            let sku = format!("MIG-{i}");
+            assert_eq!(subcategory_guardada(&c, &sku), esperada.code(), "{kind:?} con {specs}");
+            // El relleno coincide con lo que el cargador deduce para una fila
+            // sin subcategoría: migrar o no migrar da el mismo resultado.
+            let specs: Specs = serde_json::from_str(specs).unwrap();
+            assert_eq!(Subcategory::fallback_for(*kind, &specs), *esperada, "{kind:?}");
+        }
+        assert_eq!(subcategory_guardada(&c, "ROTO-JSON"), "internal_ssd");
+        assert_eq!(subcategory_guardada(&c, "ROTO-TIPO"), "unclassified");
+
+        // Migrar otra vez no vuelve a rellenar.
+        c.execute("UPDATE products SET subcategory = 'mice' WHERE sku = 'MIG-0'", [])
+            .unwrap();
+        migrate_to(&c, None).unwrap();
+        assert_eq!(subcategory_guardada(&c, "MIG-0"), "mice");
+    }
+
+    /// Un renglón que nunca se clasificó (columna vacía, o con un código que
+    /// la taxonomía ya no conoce) carga con la subcategoría propia de su tipo.
+    #[test]
+    fn load_products_falls_back_to_the_kind_subcategory() {
+        let c = conn();
+        for (sku, kind, specs, esperada) in [
+            ("VACIA-FUENTE", ComponentKind::Psu, Specs::default(), Subcategory::Psus),
+            (
+                "VACIA-HDD",
+                ComponentKind::Storage,
+                Specs {
+                    storage_kind: Some(crate::domain::component::StorageKind::Hdd),
+                    ..Default::default()
+                },
+                Subcategory::InternalHdd,
+            ),
+            ("VACIA-SSD", ComponentKind::Storage, Specs::default(), Subcategory::InternalSsd),
+            ("VACIA-OTRO", ComponentKind::Other, Specs::default(), Subcategory::Unclassified),
+        ] {
+            let mut p = product(sku, "10", "Producto sin clasificar");
+            p.kind = kind;
+            p.specs = specs.clone();
+            p.list_kind = kind;
+            p.list_specs = specs;
+            upsert_master(&c, &p, true).unwrap();
+            assert_eq!(subcategory_guardada(&c, sku), "", "{sku}: la columna nace vacía");
+            let cargado = find_by_sku(&c, sku, &rate(dec!(19))).unwrap().unwrap();
+            assert_eq!(cargado.subcategory, esperada, "{sku}");
+        }
+
+        c.execute(
+            "UPDATE products SET subcategory = 'codigo-retirado' WHERE sku = 'VACIA-OTRO'",
+            [],
+        )
+        .unwrap();
+        let cargado = find_by_sku(&c, "VACIA-OTRO", &rate(dec!(19))).unwrap().unwrap();
+        assert_eq!(
+            cargado.subcategory,
+            Subcategory::Unclassified,
+            "un código desconocido no rompe la carga"
+        );
+    }
+
+    /// La columna manda sobre la propia del tipo, y una subcategoría
+    /// corregida a mano manda sobre la columna.
+    #[test]
+    fn load_products_reads_the_stored_subcategory_and_the_override_wins() {
+        let c = conn();
+        let p = product("COL-RED", "10", "Tarjeta de red");
+        upsert_master(&c, &p, true).unwrap();
+        let carga = || find_by_sku(&c, "COL-RED", &rate(dec!(19))).unwrap().unwrap();
+
+        c.execute(
+            "UPDATE products SET subcategory = 'network_cards' WHERE sku = 'COL-RED'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(carga().subcategory, Subcategory::NetworkCards);
+        assert_eq!(carga().overrides.subcategory, None, "sin corrección no hay protección");
+
+        c.execute(
+            r#"UPDATE products SET overrides = '{"subcategory":"mice"}' WHERE sku = 'COL-RED'"#,
+            [],
+        )
+        .unwrap();
+        let cargado = carga();
+        assert_eq!(cargado.subcategory, Subcategory::Mice, "la corrección gana sobre la columna");
+        assert_eq!(cargado.overrides.subcategory, Some(Subcategory::Mice));
+        assert_eq!(
+            cargado.kind,
+            ComponentKind::Psu,
+            "sin corrección de tipo, el tipo sigue siendo el de la lista"
+        );
+    }
+
+    /// La clave propia del proveedor se guarda con la oferta y se vuelve a
+    /// leer, también al reimportar con otra clave.
+    #[test]
+    fn upsert_offer_keeps_the_supplier_key() {
+        let c = conn();
+        let mut p = product("CLAVE-1", "10", "Producto de CVA con clave");
+        p.supplier = "cva".into();
+        p.offers = vec![oferta("cva", "10", Some("AC-1"))];
+        upsert_master(&c, &p, true).unwrap();
+        upsert_offer(&c, &p).unwrap();
+        let clave = || {
+            find_by_sku(&c, "CLAVE-1", &rate(dec!(19)))
+                .unwrap()
+                .unwrap()
+                .offers[0]
+                .supplier_key
+                .clone()
+        };
+        assert_eq!(clave().as_deref(), Some("AC-1"));
+
+        // Reimportar con otra clave la actualiza: no deja la vieja.
+        p.offers[0].supplier_key = Some("AC-2".into());
+        upsert_offer(&c, &p).unwrap();
+        assert_eq!(clave().as_deref(), Some("AC-2"));
+
+        // Un proveedor sin clave la deja vacía.
+        let mut s = product("SIN-CLAVE", "10", "Producto de arroba");
+        s.offers = vec![oferta("arroba", "10", None)];
+        upsert_master(&c, &s, true).unwrap();
+        upsert_offer(&c, &s).unwrap();
+        let sin = find_by_sku(&c, "SIN-CLAVE", &rate(dec!(19))).unwrap().unwrap();
+        assert_eq!(sin.offers[0].supplier_key, None);
     }
 
     /// Atomicidad de la nota ligada (cierre de la Tarea 2): si la segunda
