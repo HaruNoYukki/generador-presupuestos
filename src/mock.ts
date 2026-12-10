@@ -3,6 +3,7 @@
 // data/catalog_seed.json. En la app real (Tauri) este archivo nunca se usa:
 // api.ts enruta a los comandos Rust cuando window.__TAURI_INTERNALS__ existe.
 import { SLOTS } from './meta';
+import { TAXONOMY } from './mockTaxonomy';
 import type {
   AlcanceRedondeo,
   Assembly,
@@ -401,6 +402,33 @@ function cartReportMock(
   return report;
 }
 
+/** Subcategoría propia del tipo de ensamble (la semilla del navegador no
+ *  trae la suya). Es la de `Subcategory::fallback_for` en Rust, salvo que el
+ *  tipo «otro» cae en «Otros»: aquí no hay productos sin clasificar. */
+const SUBCATEGORIA_PROPIA: Record<string, string> = {
+  cpu: 'cpus',
+  motherboard: 'motherboards',
+  ram: 'ram',
+  storage: 'internal_ssd',
+  psu: 'psus',
+  case: 'cases',
+  cooler_air: 'air_coolers',
+  cooler_liquid: 'liquid_coolers',
+  gpu: 'gpus',
+  monitor: 'monitors',
+  keyboard: 'keyboards',
+  mouse: 'mice',
+  keyboard_mouse_kit: 'keyboard_mouse_kits',
+  expansion_card: 'expansion_cards',
+  software: 'software_licenses',
+  other: 'misc',
+};
+
+function subcategoryForKind(kind: string, specs: Record<string, unknown>): string {
+  if (kind === 'storage' && specs.storage_kind === 'hdd') return 'internal_hdd';
+  return SUBCATEGORIA_PROPIA[kind] ?? 'unclassified';
+}
+
 function asDto(c: SeedComponent): ComponentDto {
   const stock = {
     a_cen: c.stock?.a_cen ?? 0,
@@ -417,6 +445,7 @@ function asDto(c: SeedComponent): ComponentDto {
   return {
     ...c,
     specs: c.specs ?? {},
+    subcategory: subcategoryForKind(c.kind, c.specs ?? {}),
     price,
     stock,
     supplier: c.supplier ?? 'arroba',
@@ -1129,6 +1158,9 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       asm.confirmed_at = new Date().toISOString();
       return asm;
     }
+    case 'catalog_taxonomy':
+      // Misma taxonomía que el comando de escritorio (copia generada).
+      return TAXONOMY;
     case 'catalog_filters': {
       const brands = [...new Set(state.components.map((c) => c.brand))].sort();
       const departments = [...new Set(state.components.map((c) => c.department))].sort();

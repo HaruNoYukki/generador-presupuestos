@@ -21,6 +21,7 @@ use crate::domain::component::{
 };
 use std::collections::BTreeMap;
 use crate::domain::money::{Currency, Money};
+use crate::domain::taxonomy::Subcategory;
 
 /// Mismo namespace que el script de Python para ids estables por SKU+desc.
 const UUID_NS: Uuid = Uuid::from_bytes([
@@ -82,6 +83,7 @@ impl ParsedProduct {
             brand: self.brand,
             department: self.department,
             kind,
+            subcategory: Subcategory::fallback_for(kind, &self.specs),
             condition: Condition::Nuevo,
             price: Money::new(self.price_amount, self.price_currency),
             on_promotion: self.on_promotion,

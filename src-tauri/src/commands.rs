@@ -20,6 +20,7 @@ use crate::domain::money::{Currency, ExchangeRate, Money};
 use crate::domain::quote::{
     MESES_DISPONIBLES, PrecioLista, QuoteSettings, precio_lista, precio_lista_con_redondeo,
 };
+use crate::domain::taxonomy::Category;
 use crate::store::{parse_uuid, AppState, CmdResult, DirectQuoteSummary, ListLoadStatus, OutOfStockHit, SharedState};
 
 /// Componente + precio convertido a pesos (regla: T.C redondeado hacia arriba).
@@ -35,6 +36,49 @@ fn dto(c: &Component, rate: &ExchangeRate) -> ComponentDto {
         component: c.clone(),
         price_mxp: c.price_mxp(rate),
     }
+}
+
+/// Una categoría del catálogo con sus subcategorías.
+#[derive(Serialize)]
+pub struct CategoryDto {
+    pub code: &'static str,
+    pub label: &'static str,
+    pub subcategories: Vec<SubcategoryDto>,
+}
+
+#[derive(Serialize)]
+pub struct SubcategoryDto {
+    pub code: &'static str,
+    pub label: &'static str,
+    /// Tipo de ensamble que habita; `None` si no entra al selector de piezas.
+    pub kind: Option<ComponentKind>,
+}
+
+/// La taxonomía en el orden en que se muestra.
+pub fn taxonomy_dto() -> Vec<CategoryDto> {
+    Category::ALL
+        .iter()
+        .map(|cat| CategoryDto {
+            code: cat.code(),
+            label: cat.label(),
+            subcategories: cat
+                .subcategories()
+                .iter()
+                .map(|sub| SubcategoryDto {
+                    code: sub.code(),
+                    label: sub.label(),
+                    kind: sub.kind(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
+/// La taxonomía del catálogo (categorías → subcategorías). No toma el
+/// estado: es la misma durante toda la sesión.
+#[tauri::command(async)]
+pub fn catalog_taxonomy() -> Vec<CategoryDto> {
+    taxonomy_dto()
 }
 
 #[derive(Serialize)]
@@ -1099,5 +1143,32 @@ mod tests {
         assert!(!json.contains("zai_key"), "el campo con la clave no debe existir: {json}");
         assert!(!json.contains("sk-secreto-1234"), "el texto de la clave no debe aparecer: {json}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// La taxonomía viaja completa y en el orden en que se muestra.
+    #[test]
+    fn taxonomy_dto_follows_the_display_order() {
+        let dto = taxonomy_dto();
+        let orden: Vec<&str> = dto.iter().map(|c| c.code).collect();
+        assert_eq!(
+            orden,
+            [
+                "components", "peripherals", "displays", "storage", "power", "networking",
+                "printing", "software_services", "servers", "security", "accessories", "pos",
+                "devices", "gaming", "home", "other",
+            ]
+        );
+        assert_eq!(dto[0].label, "Componentes de cómputo");
+        assert_eq!(dto.iter().map(|c| c.subcategories.len()).sum::<usize>(), 123);
+
+        // Los códigos y el tipo viajan como los espera la interfaz; los que
+        // no entran al selector de piezas van como `null`.
+        assert_eq!(dto[0].subcategories[1].code, "motherboards");
+        assert_eq!(dto[0].subcategories[1].kind, Some(ComponentKind::Motherboard));
+        assert_eq!(dto[10].subcategories[0].code, "cables");
+        assert_eq!(dto[10].subcategories[0].kind, None);
+        let json = serde_json::to_string(&dto).unwrap();
+        assert!(json.contains(r#""code":"internal_ssd""#), "{json}");
+        assert!(json.contains(r#""kind":null"#), "{json}");
     }
 }

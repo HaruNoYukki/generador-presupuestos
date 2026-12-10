@@ -62,6 +62,7 @@ mod tests {
     use crate::domain::component::{
         Component, ComponentKind, ComponentSource, Condition, Specs,
     };
+    use crate::domain::taxonomy::Subcategory;
     use rust_decimal_macros::dec;
     use std::collections::{BTreeMap, HashMap};
     use uuid::Uuid;
@@ -75,6 +76,7 @@ mod tests {
             brand: "TEST".into(),
             department: "TEST".into(),
             kind,
+            subcategory: Subcategory::Unclassified,
             condition: Condition::Nuevo,
             price: Money::new(amount, currency),
             on_promotion: false,

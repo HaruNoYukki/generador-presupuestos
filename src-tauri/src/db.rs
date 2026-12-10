@@ -27,6 +27,7 @@ use crate::domain::component::{
 use crate::domain::direct_quote::{DirectQuote, DirectQuoteItem};
 use crate::domain::money::{Currency, ExchangeRate, Money};
 use crate::domain::sale::SaleNoteRecord;
+use crate::domain::taxonomy::Subcategory;
 
 pub const DB_FILE: &str = "presupuestos.db";
 
@@ -1299,6 +1300,7 @@ fn load_products_filtered(
             brand: master.brand,
             department: master.department,
             kind: effective_kind,
+            subcategory: Subcategory::fallback_for(effective_kind, &effective_specs),
             condition: master.condition,
             price,
             on_promotion,
@@ -1526,6 +1528,7 @@ pub fn update_master_manual(
         let list_specs: Specs = serde_json::from_str(&list_specs_s).unwrap_or_default();
         let overrides = Overrides {
             kind: (kind != list_kind).then_some(kind),
+            subcategory: None,
             specs: Overrides::diff_specs(&list_specs, specs),
         };
         let overrides_s = serde_json::to_string(&overrides).unwrap_or_else(|_| "{}".into());
@@ -2169,6 +2172,7 @@ mod tests {
             brand: "TEST".into(),
             department: "TEST".into(),
             kind: ComponentKind::Psu,
+            subcategory: Subcategory::Psus,
             condition: Condition::Nuevo,
             price: Money::new(
                 rust_decimal::Decimal::from_str_exact(price).unwrap(),

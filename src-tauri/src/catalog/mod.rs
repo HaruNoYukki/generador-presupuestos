@@ -10,6 +10,7 @@ use crate::domain::component::{
     Component, ComponentKind, ComponentSource, Condition, Specs,
 };
 use crate::domain::money::{Currency, ExchangeRate, Money};
+use crate::domain::taxonomy::Subcategory;
 use std::collections::BTreeMap;
 
 /// Estructura del archivo data/catalog_seed.json generado por
@@ -180,6 +181,7 @@ impl Catalog {
             brand: input.brand.unwrap_or_else(|| "SIN MARCA".into()),
             department: "CAPTURA MANUAL".into(),
             kind: input.kind,
+            subcategory: Subcategory::fallback_for(input.kind, &input.specs),
             condition: input.condition,
             price: Money::new(amount, input.price_currency),
             on_promotion: false,

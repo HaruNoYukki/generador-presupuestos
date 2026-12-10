@@ -89,8 +89,17 @@ export interface Offer {
 /** Correcciones manuales protegidas de la importación de listas. */
 export interface Overrides {
   kind?: Kind | null;
+  /** Subcategoría corregida a mano: gana sobre la de la lista. */
+  subcategory?: string | null;
   /** Claves de `Specs` corregidas a mano (valor tal como se serializa). */
   specs?: Partial<Record<keyof Specs, unknown>>;
+}
+
+/** Una categoría del catálogo con sus subcategorías (comando `catalog_taxonomy`). */
+export interface TaxonomyEntry {
+  code: string;
+  label: string;
+  subcategories: { code: string; label: string; kind: Kind | null }[];
 }
 
 export interface Component {
@@ -101,6 +110,8 @@ export interface Component {
   brand: string;
   department: string;
   kind: Kind;
+  /** Subcategoría efectiva: la de la lista o la corregida a mano. */
+  subcategory: string;
   condition: 'nuevo' | 'usado';
   /** Precio de la MEJOR oferta (menor precio disponible). */
   price: Money;

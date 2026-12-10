@@ -21,6 +21,7 @@ import type {
   QuoteSettings,
   QuoteSettingsDto,
   RateInfo,
+  TaxonomyEntry,
   ValidationReport,
   XlsxImportSummary,
 } from './types';
@@ -41,6 +42,9 @@ let filtersCache: Promise<{ brands: string[]; departments: string[] }> | null = 
 export function clearCatalogFiltersCache(): void {
   filtersCache = null;
 }
+
+// La taxonomía vive en el código: no cambia durante la sesión, se memoiza.
+let taxonomyCache: Promise<TaxonomyEntry[]> | null = null;
 
 export interface NewManualComponent {
   description: string;
@@ -85,6 +89,18 @@ export const api = {
         });
     }
     return filtersCache;
+  },
+
+  /** Categorías → subcategorías del catálogo, en el orden en que se muestran. */
+  catalogTaxonomy: () => {
+    if (!taxonomyCache) {
+      taxonomyCache = call<TaxonomyEntry[]>('catalog_taxonomy').catch((e) => {
+        // No perpetuar un fallo: la siguiente llamada reintenta.
+        taxonomyCache = null;
+        throw e;
+      });
+    }
+    return taxonomyCache;
   },
 
   listSpecOptions: (kind: string) => call<string[]>('list_spec_options', { kind }),

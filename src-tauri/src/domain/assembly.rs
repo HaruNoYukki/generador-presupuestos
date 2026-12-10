@@ -790,6 +790,7 @@ mod tests {
         Component, ComponentKind, ComponentSource, Condition, Specs,
     };
     use crate::domain::money::{Currency, ExchangeRate, Money};
+    use crate::domain::taxonomy::Subcategory;
     use rust_decimal_macros::dec;
     use std::collections::HashMap;
 
@@ -802,6 +803,7 @@ mod tests {
             brand: "TEST".into(),
             department: "TEST".into(),
             kind,
+            subcategory: Subcategory::Unclassified,
             condition: Condition::Nuevo,
             price: Money::new(dec!(100), Currency::Usd),
             on_promotion: false,

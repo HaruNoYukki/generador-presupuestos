@@ -11,3 +11,4 @@ pub mod money;
 pub mod profit;
 pub mod quote;
 pub mod sale;
+pub mod taxonomy;

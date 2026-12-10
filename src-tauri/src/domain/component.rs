@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 use super::money::{ExchangeRate, Money};
+use super::taxonomy::Subcategory;
 
 /// Tipo de componente. Distingue los roles que puede jugar dentro de un
 /// ensamble (slot) y los subtipos que la lista de precios maneja por
@@ -180,6 +181,9 @@ pub struct Specs {
 pub struct Overrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<ComponentKind>,
+    /// Subcategoría corregida a mano: gana sobre la de la lista.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcategory: Option<Subcategory>,
     /// Claves de `Specs` corregidas a mano (valor JSON tal como se
     /// serializa `Specs`, puede ser `null` para "desconocido").
     #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
@@ -264,6 +268,9 @@ pub struct Component {
     pub brand: String,
     pub department: String,
     pub kind: ComponentKind,
+    /// Subcategoría efectiva: la de la lista o la corregida a mano.
+    #[serde(default)]
+    pub subcategory: Subcategory,
     pub condition: Condition,
     /// Precio de la MEJOR oferta (menor precio con disponibilidad).
     pub price: Money,
