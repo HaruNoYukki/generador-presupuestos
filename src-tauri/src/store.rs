@@ -2824,17 +2824,26 @@ mod tests {
                 Some(&promos),
             )
             .unwrap();
-        assert_eq!(inserted, 4);
+        assert_eq!(inserted, 6);
 
         // CPU: precio de promo como efectivo, sucursales, departamento mapeado.
         let cpu = state.find_by_sku("100-100000457BOX").unwrap();
         assert_eq!(cpu.kind, crate::domain::component::ComponentKind::Cpu);
         assert_eq!(cpu.price.amount, rust_decimal_macros::dec!(72.63));
         assert!(cpu.on_promotion);
-        assert_eq!(cpu.stock_ensamble_total, 856);
-        assert_eq!(cpu.stock_individual_total, 863);
-        assert_eq!(cpu.offers[0].stock_label, "CDM 856 · Retail CDMX 0 (+1 suc.)");
+        // Ensamble = disponible 5 + CD México 856; venta suma también
+        // disponibleCD 2 y Guadalajara 7.
+        assert_eq!(cpu.stock_ensamble_total, 861);
+        assert_eq!(cpu.stock_individual_total, 870);
+        assert_eq!(
+            cpu.offers[0].stock_label,
+            "Disp 5 · Disp CD 2 · CDM 856 · Retail CDMX 0 (+1 suc.)"
+        );
         assert_eq!(cpu.department, "PROCESADORES");
+
+        // Lo que se guardó por almacén recarga con la misma regla.
+        assert_eq!(cpu.offer_stocks.get("disp"), Some(&5));
+        assert_eq!(cpu.offer_stocks.get("disp_cd"), Some(&2));
 
         // Fuente: marca canónica sin (OEM) y watts de la descripción.
         let psu = state.find_by_sku("GP-P450B").unwrap();
@@ -2846,6 +2855,17 @@ mod tests {
         let usb = state.find_by_sku("USB-128").unwrap();
         assert_eq!(usb.kind, crate::domain::component::ComponentKind::Other);
         assert_eq!(usb.stock_individual_total, 50);
+
+        // La bocina solo tiene en una sucursal de estado: sin existencia para
+        // ensamble y marcada como «solo CD».
+        let bocina = state.find_by_sku("SPK-ESTADO").unwrap();
+        assert_eq!((bocina.stock_ensamble_total, bocina.stock_individual_total), (0, 6));
+        assert!(bocina.offers[0].cd_only);
+        assert!(bocina.cd_only_best, "su mejor oferta no sirve para ensamble");
+        // El micrófono: disponibleCD negativo no resta.
+        let mic = state.find_by_sku("MIC-USB-PRUEBA").unwrap();
+        assert_eq!((mic.stock_ensamble_total, mic.stock_individual_total), (5, 5));
+        assert!(!mic.offers[0].cd_only);
 
         // RAM con «Sin Descuento»: precio de lista, sin promo.
         let ram = state.find_by_sku("MEM-DDR4-8").unwrap();

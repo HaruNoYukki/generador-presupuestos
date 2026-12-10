@@ -111,6 +111,10 @@ pub struct CvaItem {
     pub marca: String,
     pub precio: String,
     pub moneda: String,
+    /// `<disponible>`: existencia general; puede venir negativa.
+    pub disponible: i64,
+    /// `<disponibleCD>`: existencia en el centro de distribución.
+    pub disponible_cd: i64,
     pub promo: Option<CvaPromo>,
     /// (etiqueta original, cantidad) — p. ej. ("RETAIL_CDMX", 5).
     pub sucursales: Vec<(String, i64)>,
@@ -138,23 +142,42 @@ impl CvaItem {
             .unwrap_or(0)
     }
 
-    /// Existencia para ENSAMBLES: Retail CDMX + Centro de Distribución México.
+    /// Existencia para ENSAMBLES: disponible + Retail CDMX + Centro de
+    /// Distribución México. Un almacén que viene negativo cuenta como 0.
     pub fn stock_ensamble(&self) -> u32 {
-        self.branch_qty("RETAIL_CDMX") + self.branch_qty("CENTRO_DE_DISTRIBUCION_MEXICO")
+        self.disponible.max(0) as u32
+            + self.branch_qty("RETAIL_CDMX")
+            + self.branch_qty("CENTRO_DE_DISTRIBUCION_MEXICO")
     }
 
-    /// Existencia para VENTA INDIVIDUAL: cualquier sucursal sirve.
+    /// Existencia para VENTA INDIVIDUAL: todos los almacenes — disponible,
+    /// disponibleCD y las sucursales —, cada uno con su negativo recortado.
     pub fn stock_individual(&self) -> u32 {
-        self.sucursales.iter().map(|(_, q)| (*q).max(0) as u32).sum()
+        self.disponible.max(0) as u32
+            + self.disponible_cd.max(0) as u32
+            + self
+                .sucursales
+                .iter()
+                .map(|(_, q)| (*q).max(0) as u32)
+                .sum::<u32>()
     }
 
-    /// Sucursales como mapa de almacenes (solo cantidades > 0).
+    /// Almacenes con existencia (solo cantidades > 0): las sucursales y los
+    /// dos propios del feed, `disp` y `disp_cd`.
     pub fn offer_stocks(&self) -> std::collections::BTreeMap<String, u32> {
-        self.sucursales
+        let mut out: std::collections::BTreeMap<String, u32> = self
+            .sucursales
             .iter()
             .filter(|(_, q)| *q > 0)
             .map(|(tag, q)| (Self::warehouse_key(tag), (*q).max(0) as u32))
-            .collect()
+            .collect();
+        if self.disponible > 0 {
+            out.insert("disp".into(), self.disponible as u32);
+        }
+        if self.disponible_cd > 0 {
+            out.insert("disp_cd".into(), self.disponible_cd as u32);
+        }
+        out
     }
 
     /// Precio de la promo SOLO si `PrecioDescuento` es un número válido.
@@ -361,6 +384,9 @@ fn assign_scalar(item: &mut CvaItem, tag: &str, text: &str) {
         "marca" => item.marca = text.to_string(),
         "precio" => item.precio = text.to_string(),
         "moneda" => item.moneda = text.to_string(),
+        // Los dos almacenes propios del feed; un texto que no es entero cuenta como 0.
+        "disponible" => item.disponible = text.trim().parse().unwrap_or(0),
+        "disponiblecd" => item.disponible_cd = text.trim().parse().unwrap_or(0),
         _ => {}
     }
 }
@@ -705,7 +731,8 @@ pub fn to_parsed_product(item: &CvaItem) -> Result<ParsedProduct, String> {
         offer_stocks: item.offer_stocks(),
         stock_ensamble: item.stock_ensamble(),
         stock_individual: item.stock_individual(),
-        cd_only: false,
+        // Sin existencia para ensamble pero sí para venta: solo sirve suelto.
+        cd_only: item.stock_ensamble() == 0 && item.stock_individual() > 0,
         // El tipo del grupo de CVA manda sobre la clasificación por texto.
         kind_override: Some(kind),
         // La clave de CVA identifica a la publicación exacta.
@@ -748,8 +775,10 @@ pub fn query(conn: &rusqlite::Connection, sku: &str) -> Result<Vec<FeedQuote>, S
 }
 
 /// Fixture XML sintético con los dos ejemplos reales del feed que dio
-/// el usuario (procesador con promo + fuente con subgrupo) más una
-/// memoria USB (no-ensamble → «otro»). Solo para pruebas.
+/// el usuario (procesador con promo + fuente con subgrupo) más una memoria
+/// RAM, una memoria USB (no-ensamble → «otro»), una bocina que solo tiene
+/// existencia en una sucursal de estado y un micrófono con `disponibleCD`
+/// negativo. Solo para pruebas.
 #[cfg(test)]
 pub(crate) const SAMPLE_FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
     <articulos>
@@ -763,13 +792,13 @@ pub(crate) const SAMPLE_FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
             <marca>AMD</marca>
             <garantia>1 ANIO</garantia>
             <clase>AC</clase>
-            <disponible>0</disponible>
+            <disponible>5</disponible>
             <precio>133.73</precio>
             <moneda>Dolares</moneda>
             <ficha_tecnica></ficha_tecnica>
             <ficha_comercial></ficha_comercial>
             <imagen>http://www.grupocva.com/detalle_articulo/10312566.jpg</imagen>
-            <disponibleCD>0</disponibleCD>
+            <disponibleCD>2</disponibleCD>
             <TotalDescuento></TotalDescuento>
             <MonedaDescuento>Dolares</MonedaDescuento>
             <PrecioDescuento>72.63</PrecioDescuento>
@@ -796,7 +825,7 @@ pub(crate) const SAMPLE_FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
             <marca>GIGABYTE (OEM)</marca>
             <garantia>1 ANIO</garantia>
             <clase>AC</clase>
-            <disponible>0</disponible>
+            <disponible>-3</disponible>
             <precio>29.34</precio>
             <moneda>Dolares</moneda>
             <disponibleCD>0</disponibleCD>
@@ -817,6 +846,8 @@ pub(crate) const SAMPLE_FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
             <grupo>MEMORIAS</grupo>
             <subgrupo>MEMORIA RAM</subgrupo>
             <marca>KINGSTON</marca>
+            <disponible>0</disponible>
+            <disponibleCD>0</disponibleCD>
             <precio>18.50</precio>
             <moneda>Dolares</moneda>
             <PrecioDescuento>Sin Descuento</PrecioDescuento>
@@ -834,9 +865,35 @@ pub(crate) const SAMPLE_FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
             <grupo>MEMORIAS</grupo>
             <subgrupo>MEMORIAS USB</subgrupo>
             <marca>KINGSTON</marca>
+            <disponible>0</disponible>
+            <disponibleCD>0</disponibleCD>
             <precio>10.00</precio>
             <moneda>Dolares</moneda>
             <RETAIL_CDMX>50</RETAIL_CDMX>
+        </item>
+        <item>
+            <clave>BOC-777</clave>
+            <codigo_fabricante>SPK-ESTADO</codigo_fabricante>
+            <descripcion>BOCINA PORTATIL DE PRUEBA BLUETOOTH</descripcion>
+            <grupo>BOCINAS</grupo>
+            <marca>TEST</marca>
+            <disponible>0</disponible>
+            <disponibleCD>0</disponibleCD>
+            <precio>25.00</precio>
+            <moneda>Dolares</moneda>
+            <VENTAS_GUADALAJARA>6</VENTAS_GUADALAJARA>
+        </item>
+        <item>
+            <clave>MIC-778</clave>
+            <codigo_fabricante>MIC-USB-PRUEBA</codigo_fabricante>
+            <descripcion>MICROFONO DE PRUEBA USB</descripcion>
+            <grupo>PERIFERICOS</grupo>
+            <marca>TEST</marca>
+            <disponible>2</disponible>
+            <disponibleCD>-7</disponibleCD>
+            <precio>15.00</precio>
+            <moneda>Dolares</moneda>
+            <RETAIL_CDMX>3</RETAIL_CDMX>
         </item>
     </articulos>"#;
 
@@ -849,7 +906,7 @@ mod tests {
     #[test]
     fn parses_items_promos_and_branches() {
         let items = parse_xml(SAMPLE_FEED).unwrap();
-        assert_eq!(items.len(), 4);
+        assert_eq!(items.len(), 6);
 
         let cpu = &items[0];
         assert_eq!(cpu.codigo_fabricante, "100-100000457BOX");
@@ -859,13 +916,16 @@ mod tests {
         assert_eq!(promo.precio_descuento.as_deref(), Some("72.63"));
         assert_eq!(promo.disponible, Some(101));
         assert_eq!(promo.vencimiento.as_deref(), Some("Por Cantidad"));
-        assert_eq!(cpu.stock_ensamble(), 856, "retail_cdmx 0 + cdm 856");
-        assert_eq!(cpu.stock_individual(), 856 + 7, "todas las sucursales");
-        // Etiquetas escalares numéricas NO son sucursales.
-        assert!(!cpu
-            .sucursales
-            .iter()
-            .any(|(t, _)| t == "IdDepartamento" || t == "DisponibleEnPromocion" || t == "disponible"));
+        // Los dos almacenes propios del feed se leen como escalares, no como
+        // sucursales; el resto de etiquetas numéricas escalares tampoco.
+        assert_eq!((cpu.disponible, cpu.disponible_cd), (5, 2));
+        assert!(!cpu.sucursales.iter().any(|(t, _)| {
+            t == "IdDepartamento"
+                || t == "DisponibleEnPromocion"
+                || t == "disponible"
+                || t == "disponibleCD"
+        }));
+        assert_eq!(cpu.sucursales.len(), 4, "CDM, MTY, Retail CDMX y Guadalajara");
     }
 
     #[test]
@@ -878,10 +938,12 @@ mod tests {
         // Precio efectivo = promo (decisión 2).
         assert_eq!(cpu.price_amount, Decimal::from_str_exact("72.63").unwrap());
         assert!(cpu.on_promotion);
-        assert_eq!(cpu.stock_ensamble, 856);
-        assert_eq!(cpu.stock_individual, 863);
+        assert_eq!(cpu.stock_ensamble, 861);
+        assert_eq!(cpu.stock_individual, 870);
         assert_eq!(cpu.offer_stocks.get("cdm_mexico"), Some(&856));
         assert_eq!(cpu.offer_stocks.get("ventas_guadalajara"), Some(&7));
+        assert_eq!(cpu.offer_stocks.get("disp"), Some(&5));
+        assert_eq!(cpu.offer_stocks.get("disp_cd"), Some(&2));
         assert_eq!(cpu.department, "PROCESADORES");
 
         let psu = to_parsed_product(&items[1]).unwrap();
@@ -902,6 +964,113 @@ mod tests {
         assert_eq!(ram.price_amount, Decimal::from_str_exact("18.50").unwrap());
         assert!(!ram.on_promotion);
         assert!(items[3].promo_row().is_none());
+    }
+
+    /// Existencia de CVA, una sola regla: ensamble = disponible + CD México +
+    /// Retail CDMX; venta individual = todos los almacenes.
+    #[test]
+    fn assembly_stock_sums_disponible_cd_mexico_and_retail_cdmx() {
+        let items = parse_xml(SAMPLE_FEED).unwrap();
+        // disponible 5 + retail 0 + CDM 856.
+        assert_eq!(items[0].stock_ensamble(), 861);
+        // disponible 5 + disponibleCD 2 + CDM 856 + Guadalajara 7.
+        assert_eq!(items[0].stock_individual(), 870);
+        // disponible −3 (cuenta 0) + retail 4 + CDM 0.
+        assert_eq!(items[1].stock_ensamble(), 4);
+        assert_eq!(items[1].stock_individual(), 4);
+        // Monterrey está en 0: no suma.
+        assert_eq!(items[0].branch_qty("CENTRO_DE_DISTRIBUCION_MONTERREY"), 0);
+        // La conversión lleva las mismas cifras.
+        assert_eq!(to_parsed_product(&items[0]).unwrap().stock_ensamble, 861);
+        assert_eq!(to_parsed_product(&items[0]).unwrap().stock_individual, 870);
+
+        // Un artículo armado a mano sigue la misma regla.
+        let mut manual = item("CL-1", "COD-1", "CABLE DE PRUEBA", "10", 3);
+        manual.sucursales.push(("CENTRO_DE_DISTRIBUCION_MEXICO".into(), 2));
+        manual.disponible = 4;
+        manual.disponible_cd = 1;
+        assert_eq!(manual.stock_ensamble(), 3 + 2 + 4);
+        assert_eq!(manual.stock_individual(), 3 + 2 + 4 + 1);
+    }
+
+    /// Un almacén que viene negativo cuenta como cero, en cada suma.
+    #[test]
+    fn negative_feed_stock_is_clamped_to_zero() {
+        let items = parse_xml(SAMPLE_FEED).unwrap();
+        // disponibleCD −7 no resta ni en venta individual.
+        assert_eq!(items[5].stock_ensamble(), 2 + 3);
+        assert_eq!(items[5].stock_individual(), 2 + 3);
+        // disponible −3 no resta al ensamble.
+        assert_eq!(items[1].stock_ensamble(), 4);
+        // Un texto que no es entero cuenta como 0.
+        let xml = r#"<articulos><item>
+            <clave>X-1</clave><codigo_fabricante>X-1</codigo_fabricante>
+            <descripcion>CABLE</descripcion><grupo>CABLES</grupo><marca>TEST</marca>
+            <disponible>muchos</disponible><disponibleCD></disponibleCD>
+            <precio>10</precio><moneda>Pesos</moneda><RETAIL_CDMX>2</RETAIL_CDMX>
+        </item></articulos>"#;
+        let items = parse_xml(xml).unwrap();
+        assert_eq!((items[0].disponible, items[0].disponible_cd), (0, 0));
+        assert_eq!(items[0].stock_ensamble(), 2);
+
+        // Todo negativo: cero, no un entero sin signo gigante.
+        let mut todo_neg = item("CL-N", "COD-N", "CABLE", "10", -5);
+        todo_neg.disponible = -9;
+        todo_neg.disponible_cd = -1;
+        assert_eq!((todo_neg.stock_ensamble(), todo_neg.stock_individual()), (0, 0));
+    }
+
+    /// El desglose que se guarda incluye `disp` y `disp_cd` cuando son
+    /// mayores que 0; los negativos y los ceros no se guardan.
+    #[test]
+    fn xml_offer_stocks_include_disp_and_disp_cd() {
+        let items = parse_xml(SAMPLE_FEED).unwrap();
+        let cpu = items[0].offer_stocks();
+        assert_eq!(cpu.get("disp"), Some(&5));
+        assert_eq!(cpu.get("disp_cd"), Some(&2));
+        assert_eq!(cpu.get("cdm_mexico"), Some(&856));
+        assert_eq!(cpu.get("retail_cdmx"), None, "está en 0 y no se guarda");
+        assert_eq!(cpu.get("cdm_monterrey"), None);
+        assert_eq!(cpu.len(), 4);
+
+        // Negativos y ceros fuera.
+        let psu = items[1].offer_stocks();
+        assert_eq!(psu.get("disp"), None, "disponible −3 no se guarda");
+        assert_eq!(psu.get("disp_cd"), None);
+        assert_eq!(psu.get("retail_cdmx"), Some(&4));
+        let mic = items[5].offer_stocks();
+        assert_eq!(mic.get("disp"), Some(&2));
+        assert_eq!(mic.get("disp_cd"), None, "disponibleCD −7 no se guarda");
+    }
+
+    /// «Solo CD» pasa a significar «sin existencia para ensamble»: un
+    /// artículo que solo tiene en una sucursal de estado no sirve en
+    /// ensambles y queda marcado.
+    #[test]
+    fn solo_cd_when_nothing_for_assembly_but_something_for_sale() {
+        let items = parse_xml(SAMPLE_FEED).unwrap();
+        let bocina = to_parsed_product(&items[4]).unwrap();
+        assert_eq!(bocina.stock_ensamble, 0);
+        assert_eq!(bocina.stock_individual, 6);
+        assert!(bocina.cd_only, "solo tiene en una sucursal de estado");
+        // Con existencia para ensamble no se marca.
+        assert!(!to_parsed_product(&items[0]).unwrap().cd_only);
+        // Sin existencia en ningún lado tampoco: no es «solo CD», está agotado.
+        let agotado = to_parsed_product(&item("CL-S", "COD-S", "CABLE", "10", 0)).unwrap();
+        assert!(!agotado.cd_only);
+        // Solo disponible o solo CD México cuentan para ensamble.
+        let mut solo_disp = item("CL-D", "COD-D", "CABLE", "10", 0);
+        solo_disp.disponible = 1;
+        assert!(!to_parsed_product(&solo_disp).unwrap().cd_only);
+        let mut solo_cd_mexico = item("CL-M", "COD-M", "CABLE", "10", 0);
+        solo_cd_mexico.sucursales = vec![("CENTRO_DE_DISTRIBUCION_MEXICO".into(), 1)];
+        assert!(!to_parsed_product(&solo_cd_mexico).unwrap().cd_only);
+        // Disp CD sí es «solo CD»: suma a la venta, no al ensamble.
+        let mut solo_disp_cd = item("CL-C", "COD-C", "CABLE", "10", 0);
+        solo_disp_cd.disponible_cd = 3;
+        let solo_disp_cd = to_parsed_product(&solo_disp_cd).unwrap();
+        assert_eq!((solo_disp_cd.stock_ensamble, solo_disp_cd.stock_individual), (0, 3));
+        assert!(solo_disp_cd.cd_only);
     }
 
     #[test]

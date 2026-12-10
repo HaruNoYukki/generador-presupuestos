@@ -1264,19 +1264,14 @@ fn load_products_filtered(
             // Reglas por proveedor sobre el desglose de almacenes
             match o.supplier.as_str() {
                 "cva" => {
-                    // Dos formatos según el origen de la oferta:
-                    // - Excel (disp/disp_cd): ensamble = Disp; venta = Disp + Disp CD.
-                    // - Feed XML (sucursales=1): ensamble = Retail CDMX + CDM México;
-                    //   venta individual = suma de TODAS las sucursales.
-                    if o.stocks.contains_key("disp") || o.stocks.contains_key("disp_cd") {
-                        o.stock_ensamble = *o.stocks.get("disp").unwrap_or(&0);
-                        o.stock_individual =
-                            o.stock_ensamble + o.stocks.get("disp_cd").copied().unwrap_or(0);
-                    } else {
-                        o.stock_ensamble = o.stocks.get("retail_cdmx").copied().unwrap_or(0)
-                            + o.stocks.get("cdm_mexico").copied().unwrap_or(0);
-                        o.stock_individual = o.stocks.values().sum();
-                    }
+                    // Una sola regla para las dos vías: ensamble = Disp +
+                    // Retail CDMX + CD México; venta individual = todos los
+                    // almacenes. Una oferta del Excel solo trae `disp` y
+                    // `disp_cd`, así que da lo mismo que siempre.
+                    o.stock_ensamble = o.stocks.get("disp").copied().unwrap_or(0)
+                        + o.stocks.get("retail_cdmx").copied().unwrap_or(0)
+                        + o.stocks.get("cdm_mexico").copied().unwrap_or(0);
+                    o.stock_individual = o.stocks.values().sum();
                 }
                 "arroba" => {
                     let s: u32 = ["a_cen", "ave_2", "cedis"]
@@ -1425,26 +1420,23 @@ fn load_products_filtered(
 fn stock_label(supplier: &str, stocks: &BTreeMap<String, u32>) -> String {
     match supplier {
         "cva" => {
-            if stocks.contains_key("disp") || stocks.contains_key("disp_cd") {
-                format!(
-                    "Disp {} · Disp CD {}",
-                    stocks.get("disp").copied().unwrap_or(0),
-                    stocks.get("disp_cd").copied().unwrap_or(0)
-                )
-            } else {
-                // Feed XML: todas las sucursales (solo las con existencia).
-                let cdm = stocks.get("cdm_mexico").copied().unwrap_or(0);
-                let retail = stocks.get("retail_cdmx").copied().unwrap_or(0);
-                let otras = stocks
-                    .keys()
-                    .filter(|k| k.as_str() != "cdm_mexico" && k.as_str() != "retail_cdmx")
-                    .count();
-                let mut s = format!("CDM {cdm} · Retail CDMX {retail}");
-                if otras > 0 {
-                    s.push_str(&format!(" (+{otras} suc.)"));
-                }
-                s
+            // Una sola etiqueta para las dos vías (Excel y feed): los cuatro
+            // almacenes propios y, si las hay, cuántas sucursales más suman.
+            let otras = stocks
+                .keys()
+                .filter(|k| !matches!(k.as_str(), "disp" | "disp_cd" | "cdm_mexico" | "retail_cdmx"))
+                .count();
+            let mut s = format!(
+                "Disp {} · Disp CD {} · CDM {} · Retail CDMX {}",
+                stocks.get("disp").copied().unwrap_or(0),
+                stocks.get("disp_cd").copied().unwrap_or(0),
+                stocks.get("cdm_mexico").copied().unwrap_or(0),
+                stocks.get("retail_cdmx").copied().unwrap_or(0)
+            );
+            if otras > 0 {
+                s.push_str(&format!(" (+{otras} suc.)"));
             }
+            s
         }
         "arroba" => format!(
             "CEN {} · AVE-2 {} · CEDIS {}",
@@ -3071,6 +3063,49 @@ mod tests {
         upsert_offer(&c, &s).unwrap();
         let sin = find_by_sku(&c, "SIN-CLAVE", &rate(dec!(19))).unwrap().unwrap();
         assert_eq!(sin.offers[0].supplier_key, None);
+    }
+
+    /// Una sola regla de existencia de CVA para las dos vías: ensamble =
+    /// Disp + Retail CDMX + CD México; venta individual = todos los almacenes.
+    #[test]
+    fn cva_stock_rule_is_one_for_both_origins() {
+        let c = conn();
+        let oferta_cva = |sku: &str, almacenes: &[(&str, u32)]| {
+            let mut p = product(sku, "10", "Producto de CVA");
+            p.supplier = "cva".into();
+            for (almacen, cantidad) in almacenes {
+                p.offer_stocks.insert((*almacen).to_string(), *cantidad);
+            }
+            upsert_master(&c, &p, true).unwrap();
+            upsert_offer(&c, &p).unwrap();
+        };
+        // Vía feed: Disp, CD México y una sucursal.
+        oferta_cva(
+            "CVA-FEED",
+            &[("disp", 3), ("retail_cdmx", 0), ("cdm_mexico", 2), ("ventas_guadalajara", 7)],
+        );
+        // Vía Excel: solo trae Disp y Disp CD.
+        oferta_cva("CVA-EXCEL", &[("disp", 4), ("disp_cd", 6)]);
+        // Solo en una sucursal de estado: nada para ensamble.
+        oferta_cva("CVA-ESTADO", &[("ventas_monterrey", 9)]);
+
+        let carga = |sku: &str| find_by_sku(&c, sku, &rate(dec!(19))).unwrap().unwrap();
+        let feed = carga("CVA-FEED");
+        assert_eq!(feed.stock_ensamble_total, 5, "3 de Disp + 2 de CD México");
+        assert_eq!(feed.stock_individual_total, 12, "todos los almacenes");
+        assert_eq!(
+            feed.offers[0].stock_label,
+            "Disp 3 · Disp CD 0 · CDM 2 · Retail CDMX 0 (+1 suc.)"
+        );
+
+        let excel = carga("CVA-EXCEL");
+        assert_eq!(excel.stock_ensamble_total, 4, "igual que siempre: Disp");
+        assert_eq!(excel.stock_individual_total, 10, "Disp + Disp CD");
+        assert_eq!(excel.offers[0].stock_label, "Disp 4 · Disp CD 6 · CDM 0 · Retail CDMX 0");
+
+        let estado = carga("CVA-ESTADO");
+        assert_eq!((estado.stock_ensamble_total, estado.stock_individual_total), (0, 9));
+        assert_eq!(estado.offers[0].stock_label, "Disp 0 · Disp CD 0 · CDM 0 · Retail CDMX 0 (+1 suc.)");
     }
 
     /// Atomicidad de la nota ligada (cierre de la Tarea 2): si la segunda

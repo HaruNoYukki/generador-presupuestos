@@ -231,17 +231,19 @@ pub struct Offer {
     pub price: Money,
     pub on_promotion: bool,
     /// Existencias por almacén del proveedor (3FN: tabla offer_stock).
-    /// Claves: 'a_cen','ave_2','cedis','cmal','gdl' (arroba) o
-    /// 'disp','disp_cd' (CVA).
+    /// Claves: 'a_cen','ave_2','cedis','cmal','gdl' (arroba); 'disp' y
+    /// 'disp_cd' (CVA) y, cuando viene del feed de CVA, además
+    /// 'retail_cdmx', 'cdm_mexico' y las sucursales.
     pub stocks: BTreeMap<String, u32>,
     /// Etiqueta legible del desglose, construida por la base.
     pub stock_label: String,
-    /// Existencia elegible para ENSAMBLES (arroba: CEN+AVE-2+CEDIS; CVA: Disp).
+    /// Existencia elegible para ENSAMBLES (arroba: CEN+AVE-2+CEDIS; CVA:
+    /// Disp + Retail CDMX + CD México).
     pub stock_ensamble: u32,
-    /// Existencia para VENTA INDIVIDUAL (arroba: igual que ensamble;
-    /// CVA: Disp + Disp CD).
+    /// Existencia para VENTA INDIVIDUAL (arroba: igual que ensamble; CVA:
+    /// todos los almacenes, incluidos Disp y Disp CD).
     pub stock_individual: u32,
-    /// Solo tiene disponibilidad en CD: no usable en ensambles.
+    /// Sin existencia para ensamble pero sí para venta: no sirve en ensambles.
     pub cd_only: bool,
     /// Precio corregido a mano (protegido del import: la corrección de un
     /// dato que la lista trae incompleto, p. ej. CVA).

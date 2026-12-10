@@ -174,8 +174,8 @@ impl SupplierAdapter for NykniuAdapter {
 }
 
 /// CVA: lista en .xls con Clave/Marca/Grupo/Descripción/Precio/Moneda/
-/// Promos/Disp/Disp CD/UPC. Disp es la existencia con prioridad de
-/// ensambles; Disp CD solo suma para venta individual.
+/// Promos/Disp/Disp CD/UPC. El Excel no trae sucursales: con la regla única
+/// de CVA queda ensamble = Disp y venta individual = Disp + Disp CD.
 pub struct CvaAdapter;
 
 impl SupplierAdapter for CvaAdapter {
@@ -876,8 +876,10 @@ pub fn import_xlsx(path: &Path) -> Result<ParsedCatalog, String> {
             specs,
             supplier: adapter.id().to_string(),
             // Regla por proveedor: 'arroba' vende por CEN+AVE-2+CEDIS (ambos
-            // flujos). 'cva' usa Disp para ensambles y Disp+Disp CD para
-            // venta individual; solo-CD se marca para no usarlo en ensambles.
+            // flujos). 'cva' guarda Disp y Disp CD: con la regla única de CVA
+            // (ensamble = Disp + Retail CDMX + CD México) queda ensamble = Disp
+            // y venta = Disp + Disp CD; sin existencia para ensamble se marca
+            // solo-CD para no usarlo en ensambles.
             // Otros proveedores: sin stock conocido (0).
             offer_stocks: if adapter.id() == "cva" {
                 let mut m = BTreeMap::new();
