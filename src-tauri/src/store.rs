@@ -1548,6 +1548,7 @@ impl AppState {
             brand,
             input.condition,
             input.kind,
+            input.subcategory.unwrap_or(existing.subcategory),
             &input.specs,
             existing.has_list_offer(),
         )
@@ -2510,6 +2511,108 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// El alta manual toma el tipo de la subcategoría elegida (D-13); si la
+    /// subcategoría no trae tipo de ensamble, queda el del formulario.
+    #[test]
+    fn manual_capture_takes_the_kind_of_its_subcategory() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let alta = |state: &mut AppState, sku: &str, kind, subcategory| {
+            state
+                .add_manual_component(NewComponentInput {
+                    description: "PRODUCTO DE PRUEBA CAPTURADO A MANO".into(),
+                    sku: Some(sku.into()),
+                    brand: None,
+                    kind,
+                    subcategory,
+                    price_amount: "10".into(),
+                    price_currency: crate::domain::money::Currency::Mxp,
+                    condition: crate::domain::component::Condition::Nuevo,
+                    specs: Specs::default(),
+                    supplier: None,
+                    stock: None,
+                })
+                .unwrap()
+        };
+        // Subcategoría «mice» con tipo «otro» en el formulario → tipo Mouse.
+        let mouse = alta(&mut state, "MANUAL-SUG-MOUSE", ComponentKind::Other, Some(Subcategory::Mice));
+        assert_eq!((mouse.kind, mouse.subcategory), (ComponentKind::Mouse, Subcategory::Mice));
+        // Una subcategoría sin tipo de ensamble deja el del formulario.
+        let cable = alta(&mut state, "MANUAL-SUG-CABLE", ComponentKind::Other, Some(Subcategory::Cables));
+        assert_eq!((cable.kind, cable.subcategory), (ComponentKind::Other, Subcategory::Cables));
+        // La subcategoría manda aunque el formulario traiga otro tipo.
+        let teclado =
+            alta(&mut state, "MANUAL-SUG-TECLADO", ComponentKind::Cpu, Some(Subcategory::Keyboards));
+        assert_eq!((teclado.kind, teclado.subcategory), (ComponentKind::Keyboard, Subcategory::Keyboards));
+
+        // Así queda guardado.
+        let reloaded = AppState::load(Some(SEED), dir.clone());
+        let por_sku = |sku: &str| reloaded.find_by_sku(sku).unwrap();
+        assert_eq!(por_sku("MANUAL-SUG-MOUSE").kind, ComponentKind::Mouse);
+        assert_eq!(por_sku("MANUAL-SUG-CABLE").subcategory, Subcategory::Cables);
+        assert_eq!(por_sku("MANUAL-SUG-TECLADO").kind, ComponentKind::Keyboard);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Si el formulario no envía subcategoría se conserva la del producto;
+    /// enviarla la cambia y la protege.
+    #[test]
+    fn update_component_keeps_the_subcategory_when_not_sent() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let case = state.find_by_sku("EV-1015").unwrap();
+        assert_eq!(case.subcategory, Subcategory::Cases);
+
+        let mut input = edit_input(&case);
+        input.subcategory = None;
+        input.kind = ComponentKind::Other;
+        let edited = state.update_component(case.id, input).unwrap();
+        assert_eq!(edited.subcategory, Subcategory::Cases, "sin envío se conserva");
+        assert_eq!(edited.overrides.subcategory, None, "igual a la lista: no hay corrección");
+        assert_eq!(edited.overrides.kind, Some(ComponentKind::Other));
+
+        let mut input = edit_input(&edited);
+        input.kind = ComponentKind::Other;
+        input.subcategory = Some(Subcategory::Bags);
+        let edited = state.update_component(case.id, input).unwrap();
+        assert_eq!(edited.subcategory, Subcategory::Bags);
+        assert_eq!(edited.overrides.subcategory, Some(Subcategory::Bags));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Una subcategoría corregida a mano se protege igual que el tipo: la
+    /// importación de arroba y la de CVA no la pisan.
+    #[test]
+    fn manual_subcategory_override_survives_both_imports() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let sku = "EV-1015";
+        let case = state.find_by_sku(sku).unwrap();
+        assert_eq!((case.kind, case.subcategory), (ComponentKind::Case, Subcategory::Cases));
+        let mut input = edit_input(&case);
+        // El usuario dice que no es un gabinete sino una bolsa para laptop.
+        input.kind = ComponentKind::Other;
+        input.subcategory = Some(Subcategory::Bags);
+        let edited = state.update_component(case.id, input).unwrap();
+        assert_eq!(edited.subcategory, Subcategory::Bags);
+        assert_eq!(edited.overrides.subcategory, Some(Subcategory::Bags));
+
+        let path = write_fixture(&dir);
+        state.import_xlsx_catalog(&path).unwrap();
+        let tras_arroba = state.find_by_sku(sku).unwrap();
+        assert_eq!(tras_arroba.subcategory, Subcategory::Bags, "arroba no la pisa");
+        assert_eq!(tras_arroba.kind, ComponentKind::Other);
+        assert_eq!(tras_arroba.list_kind, ComponentKind::Case);
+
+        let item = item_cva("CL-GAB", sku, "GABINETES", "GABINETE DE PRUEBA ATX SIN FUENTE DE PODER");
+        importar_item_cva(&mut state, &item).unwrap();
+        let tras_cva = state.find_by_sku(sku).unwrap();
+        assert_eq!(tras_cva.subcategory, Subcategory::Bags, "CVA tampoco");
+        assert_eq!(tras_cva.overrides.subcategory, Some(Subcategory::Bags));
+        assert_eq!(state.db().query_row("SELECT subcategory FROM products WHERE sku = ?1", rusqlite::params![sku], |r| r.get::<_, String>(0)).unwrap(), "cases", "lo que trajo la lista no cambia");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// La captura manual nace con la subcategoría propia del tipo que se
     /// eligió, y así se guarda.
     #[test]
@@ -2541,6 +2644,7 @@ mod tests {
                     sku: Some(sku.clone()),
                     brand: None,
                     kind,
+                    subcategory: None,
                     price_amount: "10".into(),
                     price_currency: crate::domain::money::Currency::Mxp,
                     condition: crate::domain::component::Condition::Usado,
@@ -2573,6 +2677,7 @@ mod tests {
                 sku: Some("EV-1015,7501234567890".into()),
                 brand: None,
                 kind: ComponentKind::Case,
+                subcategory: None,
                 price_amount: "100".into(),
                 price_currency: crate::domain::money::Currency::Mxp,
                 condition: crate::domain::component::Condition::Nuevo,
@@ -2629,6 +2734,7 @@ mod tests {
                 sku: None,
                 brand: Some("INTEL".into()),
                 kind: crate::domain::component::ComponentKind::Cpu,
+                subcategory: None,
                 price_amount: "4200".into(),
                 price_currency: crate::domain::money::Currency::Mxp,
                 condition: crate::domain::component::Condition::Nuevo,
@@ -2670,6 +2776,7 @@ mod tests {
                 sku: None,
                 brand: None,
                 kind: crate::domain::component::ComponentKind::Gpu,
+                subcategory: None,
                 price_amount: "500".into(),
                 price_currency: crate::domain::money::Currency::Mxp,
                 condition: crate::domain::component::Condition::Usado,
@@ -2699,6 +2806,7 @@ mod tests {
                 sku: Some("MANUAL-EN-USO".into()),
                 brand: None,
                 kind: crate::domain::component::ComponentKind::Gpu,
+                subcategory: None,
                 price_amount: "500".into(),
                 price_currency: crate::domain::money::Currency::Mxp,
                 condition: crate::domain::component::Condition::Usado,
@@ -2713,6 +2821,7 @@ mod tests {
                 sku: Some("MANUAL-LIBRE".into()),
                 brand: None,
                 kind: crate::domain::component::ComponentKind::Gpu,
+                subcategory: None,
                 price_amount: "600".into(),
                 price_currency: crate::domain::money::Currency::Mxp,
                 condition: crate::domain::component::Condition::Nuevo,
@@ -2763,6 +2872,7 @@ mod tests {
             sku: Some("DUP-1".into()),
             brand: Some("INTEL".into()),
             kind: crate::domain::component::ComponentKind::Cpu,
+            subcategory: None,
             price_amount: "4200".into(),
             price_currency: crate::domain::money::Currency::Mxp,
             condition: crate::domain::component::Condition::Nuevo,
@@ -2779,6 +2889,7 @@ mod tests {
                 sku: base.sku.clone(),
                 brand: None,
                 kind: crate::domain::component::ComponentKind::Cpu,
+                subcategory: None,
                 price_amount: "999".into(),
                 price_currency: crate::domain::money::Currency::Mxp,
                 condition: crate::domain::component::Condition::Nuevo,
@@ -2796,6 +2907,7 @@ mod tests {
                 sku: base.sku.clone(),
                 brand: Some("INTEL".into()),
                 kind: crate::domain::component::ComponentKind::Cpu,
+                subcategory: None,
                 price_amount: "3900".into(),
                 price_currency: crate::domain::money::Currency::Mxp,
                 condition: crate::domain::component::Condition::Nuevo,
@@ -2869,6 +2981,7 @@ mod tests {
             description: c.description.clone(),
             brand: Some(c.brand.clone()),
             kind: c.kind,
+            subcategory: None,
             condition: c.condition,
             specs: c.specs.clone(),
             supplier: None,
@@ -2950,6 +3063,7 @@ mod tests {
                 sku: Some("USADA-GPU".into()),
                 brand: None,
                 kind: crate::domain::component::ComponentKind::Gpu,
+                subcategory: None,
                 price_amount: "500".into(),
                 price_currency: crate::domain::money::Currency::Mxp,
                 condition: crate::domain::component::Condition::Usado,
@@ -3004,6 +3118,7 @@ mod tests {
                 sku: Some(sku.into()),
                 brand: Some(existing.brand.clone()),
                 kind: existing.kind,
+                subcategory: None,
                 price_amount: "250".into(),
                 price_currency: Currency::Mxp,
                 condition: crate::domain::component::Condition::Nuevo,
@@ -3499,6 +3614,7 @@ mod tests {
                 sku: Some("GPU-USADA-1".into()),
                 brand: None,
                 kind: crate::domain::component::ComponentKind::Gpu,
+                subcategory: None,
                 price_amount: "500".into(),
                 price_currency: crate::domain::money::Currency::Mxp,
                 condition: crate::domain::component::Condition::Usado,
@@ -3559,6 +3675,7 @@ mod tests {
                 sku: Some("GPU-USADA-1".into()),
                 brand: None,
                 kind: crate::domain::component::ComponentKind::Gpu,
+                subcategory: None,
                 price_amount: "500".into(),
                 price_currency: crate::domain::money::Currency::Mxp,
                 condition: crate::domain::component::Condition::Usado,

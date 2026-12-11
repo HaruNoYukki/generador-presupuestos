@@ -44,6 +44,10 @@ pub struct NewComponentInput {
     #[serde(default)]
     pub brand: Option<String>,
     pub kind: ComponentKind,
+    /// Subcategoría elegida (o sugerida) en la captura; si trae tipo de
+    /// ensamble, manda sobre `kind`.
+    #[serde(default)]
+    pub subcategory: Option<Subcategory>,
     /// Precio tal como se capturó, con su moneda.
     pub price_amount: String,
     pub price_currency: Currency,
@@ -74,6 +78,9 @@ pub struct UpdateComponentInput {
     #[serde(default)]
     pub brand: Option<String>,
     pub kind: ComponentKind,
+    /// Subcategoría corregida; si no se envía se conserva la del producto.
+    #[serde(default)]
+    pub subcategory: Option<Subcategory>,
     pub condition: Condition,
     #[serde(default)]
     pub specs: Specs,
@@ -173,6 +180,11 @@ impl Catalog {
             return Err(CatalogError::InvalidPrice);
         }
 
+        // El tipo es el de la subcategoría si lo trae, y si no el del
+        // formulario; la subcategoría, la recibida o la propia del tipo.
+        let kind = input.subcategory.and_then(Subcategory::kind).unwrap_or(input.kind);
+        let subcategory = input.subcategory.unwrap_or_else(|| Subcategory::fallback_for(kind, &input.specs));
+
         let component = Component {
             id: Uuid::new_v4(),
             sku: input.sku.unwrap_or_else(|| format!("MANUAL-{}", chrono::Utc::now().format("%Y%m%d%H%M%S"))),
@@ -180,8 +192,8 @@ impl Catalog {
             description: input.description.trim().to_string(),
             brand: input.brand.unwrap_or_else(|| "SIN MARCA".into()),
             department: "CAPTURA MANUAL".into(),
-            kind: input.kind,
-            subcategory: Subcategory::fallback_for(input.kind, &input.specs),
+            kind,
+            subcategory,
             condition: input.condition,
             price: Money::new(amount, input.price_currency),
             on_promotion: false,
@@ -343,6 +355,7 @@ mod tests {
                 sku: Some("USADA-1".into()),
                 brand: Some("ASUS".into()),
                 kind: ComponentKind::Gpu,
+                subcategory: None,
                 price_amount: "3500".into(),
                 price_currency: Currency::Mxp,
                 condition: Condition::Usado,

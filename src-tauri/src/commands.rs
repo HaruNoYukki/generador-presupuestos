@@ -14,14 +14,16 @@ use uuid::Uuid;
 
 use crate::catalog::{NewComponentInput, UpdateComponentInput};
 use crate::domain::assembly::{Assembly, ComponentLookup, Slot, ValidationReport};
-use crate::domain::component::{Component, ComponentKind};
+use crate::domain::classification::{classify_text, kind_of};
+use crate::domain::component::{Component, ComponentKind, Specs};
 use crate::domain::direct_quote::DirectQuote;
 use crate::domain::money::{Currency, ExchangeRate, Money};
 use crate::domain::quote::{
     MESES_DISPONIBLES, PrecioLista, QuoteSettings, precio_lista, precio_lista_con_redondeo,
 };
-use crate::domain::taxonomy::Category;
+use crate::domain::taxonomy::{Category, Subcategory};
 use crate::store::{parse_uuid, AppState, CmdResult, DirectQuoteSummary, ListLoadStatus, OutOfStockHit, SharedState};
+use crate::suppliers::{extract_specs, with_general_capacity};
 
 /// Componente + precio convertido a pesos (regla: T.C redondeado hacia arriba).
 #[derive(Serialize)]
@@ -79,6 +81,29 @@ pub fn taxonomy_dto() -> Vec<CategoryDto> {
 #[tauri::command(async)]
 pub fn catalog_taxonomy() -> Vec<CategoryDto> {
     taxonomy_dto()
+}
+
+/// Lo que sugiere la app al capturar un producto a mano.
+#[derive(Serialize)]
+pub struct ClassificationSuggestion {
+    pub subcategory: Subcategory,
+    pub kind: ComponentKind,
+    pub specs: Specs,
+}
+
+/// Sugerencia por texto: mismas reglas que una lista sin departamento.
+pub fn suggest(description: &str) -> ClassificationSuggestion {
+    let subcategory = classify_text(description);
+    ClassificationSuggestion {
+        kind: kind_of(subcategory),
+        specs: with_general_capacity(extract_specs(subcategory, description, ""), description),
+        subcategory,
+    }
+}
+
+#[tauri::command(async)]
+pub fn suggest_classification(descripcion: String) -> ClassificationSuggestion {
+    suggest(&descripcion)
 }
 
 #[derive(Serialize)]
@@ -1186,5 +1211,33 @@ mod tests {
         let json = serde_json::to_string(&dto).unwrap();
         assert!(json.contains(r#""code":"internal_ssd""#), "{json}");
         assert!(json.contains(r#""kind":null"#), "{json}");
+    }
+
+    /// La sugerencia de la captura manual clasifica por el texto de la
+    /// descripción, como una lista sin departamento, y de ahí salen el tipo
+    /// y las especificaciones.
+    #[test]
+    fn suggestion_classifies_by_text() {
+        let teclado = suggest("TECLADO MECANICO PRUEBA TKM-1");
+        assert_eq!(teclado.subcategory, Subcategory::Keyboards);
+        assert_eq!(teclado.kind, ComponentKind::Keyboard);
+
+        let cable = suggest("CABLE HDMI 2.1 3M");
+        assert_eq!(cable.subcategory, Subcategory::Cables);
+        assert_eq!(cable.kind, ComponentKind::Other);
+
+        // Las especificaciones son las que leería la importación.
+        let memoria = suggest("MEMORIA DDR4 16GB 3200MHZ DIMM PRUEBA");
+        assert_eq!(memoria.subcategory, Subcategory::Ram);
+        assert_eq!(memoria.kind, ComponentKind::Ram);
+        assert_eq!(memoria.specs.ddr.as_deref(), Some("DDR4"));
+        assert_eq!(memoria.specs.capacity_gb, Some(16));
+        assert_eq!(memoria.specs.ram_form.as_deref(), Some("DIMM"));
+
+        // Un texto que no dice nada cae en «sin clasificar», sin tipo.
+        let vacio = suggest("");
+        assert_eq!(vacio.subcategory, Subcategory::Unclassified);
+        assert_eq!(vacio.kind, ComponentKind::Other);
+        assert_eq!(vacio.specs, Specs::default());
     }
 }

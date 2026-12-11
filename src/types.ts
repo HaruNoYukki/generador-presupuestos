@@ -104,6 +104,13 @@ export interface TaxonomyEntry {
   subcategories: { code: string; label: string; kind: Kind | null }[];
 }
 
+/** Lo que sugiere la app al capturar un producto a mano (comando `suggest_classification`). */
+export interface ClassificationSuggestion {
+  subcategory: string;
+  kind: Kind;
+  specs: Partial<Specs>;
+}
+
 export interface Component {
   id: string;
   sku: string;

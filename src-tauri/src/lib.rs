@@ -60,6 +60,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::catalog_overview,
             commands::catalog_taxonomy,
+            commands::suggest_classification,
             commands::list_components,
             commands::get_component,
             commands::add_manual_component,

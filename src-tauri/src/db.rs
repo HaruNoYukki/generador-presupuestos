@@ -1592,11 +1592,11 @@ pub fn upsert_offer_promo(
 }
 
 /// Edición manual del maestro desde el catálogo. Descripción, marca y
-/// condición se escriben directo. Para `kind` y `specs`:
-/// - si el SKU tiene oferta de lista (`has_list_offer`), `products.kind` y
-///   `products.specs` quedan intactos y solo se guardan en `overrides` las
-///   claves que difieren de lo que trajo la lista, así la próxima
-///   importación sigue actualizando lo que NO se corrigió a mano;
+/// condición se escriben directo. Para `kind`, `subcategory` y `specs`:
+/// - si el SKU tiene oferta de lista (`has_list_offer`), `products.kind`,
+///   `products.subcategory` y `products.specs` quedan intactos y solo se
+///   guardan en `overrides` lo que difiere de lo que trajo la lista, así la
+///   próxima importación sigue actualizando lo que NO se corrigió a mano;
 /// - si es captura manual/PCH pura, se escriben directo y los overrides se
 ///   limpian (no hay import del que protegerse).
 /// Un título editado a mano se marca `title_source='manual'` para que la IA
@@ -1609,6 +1609,7 @@ pub fn update_master_manual(
     brand: &str,
     condition: Condition,
     kind: ComponentKind,
+    subcategory: Subcategory,
     specs: &Specs,
     has_list_offer: bool,
 ) -> rusqlite::Result<()> {
@@ -1623,19 +1624,22 @@ pub fn update_master_manual(
     let kind_s = enum_str(serde_json::to_value(kind));
 
     if has_list_offer {
-        let (list_kind_s, list_specs_s): (Option<String>, String) = conn.query_row(
-            "SELECT kind, specs FROM products WHERE id = ?1",
-            params![id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+        let (list_kind_s, list_specs_s, list_sub_s): (Option<String>, String, Option<String>) =
+            conn.query_row(
+                "SELECT kind, specs, subcategory FROM products WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
         let list_kind = list_kind_s
             .as_deref()
             .and_then(ComponentKind::parse)
             .unwrap_or(ComponentKind::Other);
         let list_specs: Specs = serde_json::from_str(&list_specs_s).unwrap_or_default();
+        // Vacía o con un código que ya no existe cuenta como distinta.
+        let list_subcategory = list_sub_s.as_deref().and_then(Subcategory::from_code);
         let overrides = Overrides {
             kind: (kind != list_kind).then_some(kind),
-            subcategory: None,
+            subcategory: (Some(subcategory) != list_subcategory).then_some(subcategory),
             specs: Overrides::diff_specs(&list_specs, specs),
         };
         let overrides_s = serde_json::to_string(&overrides).unwrap_or_else(|_| "{}".into());
@@ -1658,12 +1662,13 @@ pub fn update_master_manual(
                 brand_id     = ?3,
                 condition    = ?4,
                 kind         = ?5,
+                subcategory  = ?7,
                 specs        = ?6,
                 overrides    = '{}',
                 title_source = CASE WHEN description != ?2 THEN 'manual' ELSE title_source END,
                 updated_at   = datetime('now')
              WHERE id = ?1",
-            params![id, description, brand_id, condition_s, kind_s, specs_s],
+            params![id, description, brand_id, condition_s, kind_s, specs_s, subcategory.code()],
         )?;
     }
     Ok(())
@@ -2217,7 +2222,7 @@ fn reclasificar(conn: &Connection, aplicar: bool) -> rusqlite::Result<Reclassify
         };
 
         let correccion = serde_json::from_str::<Overrides>(&f.overrides).unwrap_or_default();
-        if correccion.kind.is_some() || !correccion.specs.is_empty() {
+        if correccion.kind.is_some() || correccion.subcategory.is_some() || !correccion.specs.is_empty() {
             reporte.con_correccion_manual += 1;
         }
 
@@ -3695,6 +3700,100 @@ mod tests {
         );
     }
 
+    /// Editar la subcategoría de un SKU de lista la protege igual que el
+    /// tipo: la que difiere de la lista queda en `overrides` y la carga la
+    /// respeta; la que coincide no deja corrección. En una captura manual
+    /// (sin oferta de lista) se escribe directo.
+    #[test]
+    fn manual_subcategory_is_protected_as_an_override() {
+        let c = conn();
+        let mut p = product("SUB-LISTA", "10", "PRODUCTO DE PRUEBA SUB LISTA");
+        p.kind = ComponentKind::Other;
+        p.subcategory = Subcategory::Unclassified;
+        p.specs = Specs::default();
+        p.list_kind = ComponentKind::Other;
+        p.list_specs = Specs::default();
+        upsert_master(&c, &p, true, true).unwrap();
+        let carga = || find_by_sku(&c, "SUB-LISTA", &rate(dec!(19))).unwrap().unwrap();
+        let editar = |kind: ComponentKind, subcategory: Subcategory| {
+            update_master_manual(
+                &c,
+                &p.id.to_string(),
+                &p.description,
+                "TEST",
+                Condition::Nuevo,
+                kind,
+                subcategory,
+                &Specs::default(),
+                true,
+            )
+            .unwrap()
+        };
+        let overrides_crudos = || -> String {
+            c.query_row(
+                "SELECT overrides FROM products WHERE sku = 'SUB-LISTA'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+
+        // Distinta de la lista, y con tipo de ensamble: ambas van a overrides.
+        editar(ComponentKind::Mouse, Subcategory::Mice);
+        assert_eq!(overrides_crudos(), r#"{"kind":"mouse","subcategory":"mice"}"#);
+        assert_eq!(subcategory_guardada(&c, "SUB-LISTA"), "unclassified", "la lista no se toca");
+        let cargado = carga();
+        assert_eq!((cargado.kind, cargado.subcategory), (ComponentKind::Mouse, Subcategory::Mice));
+        assert_eq!(cargado.list_kind, ComponentKind::Other);
+        assert_eq!(cargado.overrides.subcategory, Some(Subcategory::Mice));
+
+        // Solo la subcategoría, sin tipo de ensamble: el tipo no se protege.
+        editar(ComponentKind::Other, Subcategory::Cables);
+        assert_eq!(overrides_crudos(), r#"{"subcategory":"cables"}"#);
+        let cargado = carga();
+        assert_eq!((cargado.kind, cargado.subcategory), (ComponentKind::Other, Subcategory::Cables));
+
+        // Igual a la lista: no hay corrección.
+        editar(ComponentKind::Other, Subcategory::Unclassified);
+        assert_eq!(overrides_crudos(), "{}");
+        let cargado = carga();
+        assert_eq!(cargado.subcategory, Subcategory::Unclassified);
+        assert_eq!(cargado.overrides, Overrides::default());
+
+        // Un código que ya no existe en la lista cuenta como distinto.
+        c.execute(
+            "UPDATE products SET subcategory = 'codigo-retirado' WHERE sku = 'SUB-LISTA'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(carga().subcategory, Subcategory::Unclassified, "la carga no rompe");
+        editar(ComponentKind::Other, Subcategory::Cables);
+        assert_eq!(overrides_crudos(), r#"{"subcategory":"cables"}"#);
+        assert_eq!(carga().subcategory, Subcategory::Cables);
+
+        // Captura manual (sin oferta de lista): se escribe directo.
+        let mut m = product("SUB-MANUAL", "10", "PRODUCTO DE PRUEBA SUB MANUAL");
+        m.source = ComponentSource::Manual;
+        m.supplier = "manual".into();
+        upsert_master(&c, &m, true, true).unwrap();
+        update_master_manual(
+            &c,
+            &m.id.to_string(),
+            &m.description,
+            "TEST",
+            Condition::Nuevo,
+            ComponentKind::Mouse,
+            Subcategory::Mice,
+            &Specs::default(),
+            false,
+        )
+        .unwrap();
+        let cargado = find_by_sku(&c, "SUB-MANUAL", &rate(dec!(19))).unwrap().unwrap();
+        assert_eq!((cargado.kind, cargado.subcategory), (ComponentKind::Mouse, Subcategory::Mice));
+        assert_eq!(subcategory_guardada(&c, "SUB-MANUAL"), "mice");
+        assert_eq!(cargado.overrides, Overrides::default(), "sin lista no hay nada que proteger");
+    }
+
     /// La clave propia del proveedor se guarda con la oferta y se vuelve a
     /// leer, también al reimportar con otra clave.
     #[test]
@@ -4414,6 +4513,30 @@ mod tests {
         assert_eq!((otra.cambian_tipo, otra.cambian_subcategoria), (0, 0), "{otra:?}");
         assert!(otra.cambios.is_empty());
         assert_eq!(otra.con_correccion_manual, 1);
+    }
+
+    /// Una subcategoría corregida a mano cuenta como corrección manual y
+    /// «Reclasificar» no la pisa.
+    #[test]
+    fn reclassify_respects_a_manual_subcategory() {
+        let mut c = conn();
+        catalogos_de_prueba(&c);
+        montar_caso_de_reclasificacion(&c);
+        c.execute(
+            "UPDATE products SET overrides = '{\"subcategory\":\"cables\"}' WHERE sku = 'RARO-1'",
+            [],
+        )
+        .unwrap();
+
+        let reporte = reclassify_catalog(&mut c, true).unwrap();
+        assert_eq!(reporte.con_correccion_manual, 2, "la VRAM y la subcategoría");
+        assert_eq!(
+            subcolumna(&c, "overrides", "RARO-1"),
+            "{\"subcategory\":\"cables\"}",
+            "la corrección se escribe tal cual estaba"
+        );
+        let raro = find_by_sku(&c, "RARO-1", &rate(dec!(19))).unwrap().unwrap();
+        assert_eq!((raro.kind, raro.subcategory), (ComponentKind::Other, Subcategory::Cables));
     }
 
     fn subcolumna(c: &Connection, columna: &str, sku: &str) -> String {

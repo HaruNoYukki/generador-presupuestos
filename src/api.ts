@@ -7,6 +7,7 @@ import type {
   CartItem,
   AssemblySummary,
   CatalogOverview,
+  ClassificationSuggestion,
   ComponentDto,
   CostBreakdown,
   CvaFeedConfig,
@@ -51,6 +52,8 @@ export interface NewManualComponent {
   sku?: string | null;
   brand?: string | null;
   kind: string;
+  /** Subcategoría elegida (o sugerida); si trae tipo de ensamble, manda sobre `kind`. */
+  subcategory?: string;
   price_amount: string;
   price_currency: 'USD' | 'MXP';
   condition: 'nuevo' | 'usado';
@@ -68,6 +71,8 @@ export interface UpdateComponentInput {
   description: string;
   brand?: string | null;
   kind: string;
+  /** Subcategoría corregida; si no se envía se conserva la del producto. */
+  subcategory?: string;
   condition: 'nuevo' | 'usado';
   specs: Record<string, unknown>;
   supplier?: string | null;
@@ -102,6 +107,10 @@ export const api = {
     }
     return taxonomyCache;
   },
+
+  /** Sugiere subcategoría, tipo y especificaciones a partir de la descripción. */
+  suggestClassification: (descripcion: string) =>
+    call<ClassificationSuggestion>('suggest_classification', { descripcion }),
 
   listSpecOptions: (kind: string) => call<string[]>('list_spec_options', { kind }),
 
