@@ -1769,7 +1769,8 @@ pub struct ReclassifyReport {
     pub cambian_tipo: usize,
     pub cambian_subcategoria: usize,
     pub sin_clasificar: usize,
-    /// Con corrección manual de tipo o de especificaciones: se respetaron.
+    /// Con corrección manual de tipo, de subcategoría o de especificaciones:
+    /// se respetaron.
     pub con_correccion_manual: usize,
     /// Las primeras 500, para que la interfaz no pinte miles de renglones.
     pub cambios: Vec<ReclassifyChange>,
