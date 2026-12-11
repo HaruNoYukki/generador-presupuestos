@@ -636,6 +636,22 @@ pub fn ai_normalize_titles(
     Ok(AiTitlesSummary { improved, remaining })
 }
 
+/// Fusiona los SKU con coma. `dryRun` arma el informe sin escribir; al
+/// aplicar se respalda la base antes.
+#[tauri::command(async)]
+pub fn merge_duplicate_skus(state: State<'_, SharedState>, dry_run: bool) -> CmdResult<crate::db::MergeReport> {
+    let mut s = state.0.lock().unwrap();
+    s.merge_duplicate_skus(!dry_run)
+}
+
+/// Vuelve a clasificar el catálogo. `dryRun` arma el informe sin escribir;
+/// al aplicar se respalda la base antes.
+#[tauri::command(async)]
+pub fn reclassify_catalog(state: State<'_, SharedState>, dry_run: bool) -> CmdResult<crate::db::ReclassifyReport> {
+    let mut s = state.0.lock().unwrap();
+    s.reclassify_catalog(!dry_run)
+}
+
 /// Valores de un catálogo de atributo normalizado (socket, ddr,
 /// form_factor, ram_form).
 #[tauri::command(async)]

@@ -113,6 +113,8 @@ pub fn run() {
             commands::add_brand,
             commands::set_zai_key,
             commands::ai_normalize_titles,
+            commands::merge_duplicate_skus,
+            commands::reclassify_catalog,
             commands::get_component_by_sku,
             commands::next_quote_number,
             commands::next_sale_note_number,

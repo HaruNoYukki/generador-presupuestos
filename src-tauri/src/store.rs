@@ -1662,6 +1662,48 @@ impl AppState {
         Ok(())
     }
 
+    /// Fusiona los SKU con coma (D-11). Con `aplicar`, refresca el catálogo
+    /// y los documentos en memoria: sus renglones pasaron a apuntar al
+    /// producto conservado.
+    pub fn merge_duplicate_skus(&mut self, aplicar: bool) -> Result<db::MergeReport, String> {
+        let reporte = db::merge_duplicate_skus(&mut self.db, aplicar)
+            .map_err(|e| format!("No se pudieron fusionar los SKU: {e}"))?;
+        if aplicar {
+            self.reload_catalog()?;
+            self.reload_documents()?;
+        }
+        Ok(reporte)
+    }
+
+    /// Vuelve a clasificar el catálogo con las reglas vigentes (D-10). Con
+    /// `aplicar`, refresca el catálogo.
+    pub fn reclassify_catalog(&mut self, aplicar: bool) -> Result<db::ReclassifyReport, String> {
+        let reporte = db::reclassify_catalog(&mut self.db, aplicar)
+            .map_err(|e| format!("No se pudo reclasificar el catálogo: {e}"))?;
+        if aplicar {
+            self.reload_catalog()?;
+        }
+        Ok(reporte)
+    }
+
+    /// Vuelve a leer de la base los documentos que la app guarda en memoria
+    /// (ensambles, cotizaciones individuales y notas de venta). Todo cambio
+    /// en ellos se persiste al hacerlo, así que la base va al día.
+    fn reload_documents(&mut self) -> Result<(), String> {
+        let mut assemblies = HashMap::new();
+        for asm in db::load_assemblies(&self.db).map_err(|e| e.to_string())? {
+            assemblies.insert(asm.id, asm);
+        }
+        self.assemblies = assemblies;
+        self.direct_quotes = db::load_direct_quotes(&self.db)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|q| (q.id, q))
+            .collect();
+        self.sale_notes = db::load_sale_notes(&self.db).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     /// ¿Ya se cargó hoy (hora local) la última lista completa de arroba?
     /// Toma el momento de `list_loaded_arroba` y lo compara con la fecha de
     /// hoy; también expone la fecha propia de la lista por si la regla cambia.
@@ -2515,6 +2557,62 @@ mod tests {
         for (sku, esperada) in esperados {
             assert_eq!(reloaded.find_by_sku(&sku).unwrap().subcategory, esperada, "{sku}");
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Una cotización que usaba el producto con coma sigue abierta y usa el
+    /// conservado, con la misma cantidad (RF-09, CA-3).
+    #[test]
+    fn merge_keeps_open_quotes_on_the_kept_product() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let conservado = state.find_by_sku("EV-1015").unwrap();
+        let duplicado = state
+            .add_manual_component(NewComponentInput {
+                description: "GABINETE DUPLICADO DE PRUEBA".into(),
+                sku: Some("EV-1015,7501234567890".into()),
+                brand: None,
+                kind: ComponentKind::Case,
+                price_amount: "100".into(),
+                price_currency: crate::domain::money::Currency::Mxp,
+                condition: crate::domain::component::Condition::Nuevo,
+                specs: Specs::default(),
+                supplier: None,
+                stock: Some(4),
+            })
+            .unwrap();
+        let asm = state.create_assembly("Cotización con el duplicado".into(), QuoteType::Personalizado);
+        state
+            .set_assembly_item(asm.id, Slot::Case, duplicado.id, 2, None)
+            .unwrap();
+
+        let simulado = state.merge_duplicate_skus(false).unwrap();
+        assert_eq!(simulado.fusiones.len(), 1);
+        assert_eq!(
+            state.find_component(&duplicado.id).map(|c| c.sku),
+            Some("EV-1015,7501234567890".into()),
+            "simular no cambia el catálogo"
+        );
+
+        let aplicado = state.merge_duplicate_skus(true).unwrap();
+        assert_eq!(aplicado.fusiones.len(), 1);
+        assert_eq!(aplicado.fusiones[0].ofertas_movidas, ["manual"]);
+        // El catálogo en memoria ya no tiene el SKU con coma y el conservado
+        // ganó la oferta.
+        assert!(state.catalog().components.iter().all(|c| !c.sku.contains(',')));
+        assert!(state.find_component(&duplicado.id).is_none(), "el duplicado ya no existe");
+        assert!(state.find_by_sku("EV-1015").unwrap().offers.iter().any(|o| o.supplier == "manual"));
+
+        // La cotización sigue abierta y usa el conservado, con su cantidad.
+        let abierta = state.assembly(asm.id).expect("sigue abierta");
+        assert_eq!(abierta.items(Slot::Case).len(), 1);
+        assert_eq!(abierta.items(Slot::Case)[0].component_id, conservado.id);
+        assert_eq!(abierta.items(Slot::Case)[0].quantity, 2);
+        // Y se puede seguir editando y guardando.
+        let editada = state
+            .set_assembly_item(asm.id, Slot::Case, conservado.id, 3, None)
+            .unwrap();
+        assert_eq!(editada.total_quantity(Slot::Case), 3);
         let _ = std::fs::remove_dir_all(dir);
     }
 

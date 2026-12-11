@@ -604,6 +604,21 @@ pub fn extract_specs(sub: Subcategory, descripcion: &str, sku: &str) -> Specs {
     specs
 }
 
+/// La capacidad general de la descripción (el primer TB o GB), para los
+/// tipos cuya rama no la lee. La lista de Excel la agrega a lo que devuelve
+/// `extract_specs`; «Reclasificar» hace lo mismo con esos mismos productos.
+pub fn with_general_capacity(mut specs: Specs, descripcion: &str) -> Specs {
+    if specs.capacity_raw.is_none() {
+        if let Some((raw, gb)) = capacity_from_desc(&d_upper(descripcion)) {
+            specs.capacity_raw = Some(raw);
+            if specs.capacity_gb.is_none() {
+                specs.capacity_gb = Some(gb.min(i64::from(u16::MAX)) as u16);
+            }
+        }
+    }
+    specs
+}
+
 /// Socket dicho en el texto, en su valor canónico. En orden: la forma
 /// explícita (`LGA1700`, `AM4`), la de CVA (`S-1700`, `S-AM4`) y cualquier
 /// otro `LGA` de 3 a 4 dígitos. Vacío si el texto no lo dice.
@@ -915,16 +930,7 @@ pub fn import_xlsx(path: &Path) -> Result<ParsedCatalog, String> {
             "arroba" => classify_by_department(&department, &description),
             _ => classify_text(&description),
         };
-        let mut specs = extract_specs(subcategory, &description, &sku);
-        // Capacidades generales (SSD/HDD y RAM ya las cubren sus ramas)
-        if specs.capacity_raw.is_none() {
-            if let Some((raw, gb)) = capacity_from_desc(&d_upper(&description)) {
-                specs.capacity_raw = Some(raw);
-                if specs.capacity_gb.is_none() {
-                    specs.capacity_gb = Some(gb.min(i64::from(u16::MAX)) as u16);
-                }
-            }
-        }
+        let specs = with_general_capacity(extract_specs(subcategory, &description, &sku), &description);
         products.push(ParsedProduct {
             sku,
             barcode,

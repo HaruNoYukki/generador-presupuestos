@@ -15,10 +15,11 @@
 //!   congelado de descripción y precio, correcto contablemente).
 //! - `counters`, `settings`: triviales.
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
-use rusqlite::{params, Connection};
+use rusqlite::{named_params, params, Connection, OptionalExtension};
+use serde::Serialize;
 
 use crate::domain::assembly::{Assembly, AssemblyItem, Slot};
 use crate::domain::component::{
@@ -28,6 +29,9 @@ use crate::domain::direct_quote::{DirectQuote, DirectQuoteItem};
 use crate::domain::money::{Currency, ExchangeRate, Money};
 use crate::domain::sale::SaleNoteRecord;
 use crate::domain::taxonomy::Subcategory;
+
+use crate::domain::classification::{classify_by_department, classify_cva, kind_of, normalize_key, scope_has_rules};
+use crate::suppliers::{extract_specs, is_codeless, split_code, with_general_capacity};
 
 pub const DB_FILE: &str = "presupuestos.db";
 
@@ -1703,6 +1707,574 @@ pub fn update_offer_manual(
     Ok(())
 }
 
+// ---------------------------------------------------------------------
+// Mantenimiento del catálogo
+// ---------------------------------------------------------------------
+
+/// Una fusión: el producto de SKU limpio absorbe al de SKU con coma.
+#[derive(Debug, Serialize)]
+pub struct MergeGroup {
+    /// El SKU que queda.
+    pub sku: String,
+    /// El SKU que se elimina (tenía coma).
+    pub sku_duplicado: String,
+    pub descripcion: String,
+    /// Proveedores cuya oferta pasó al producto conservado.
+    pub ofertas_movidas: Vec<String>,
+    /// Proveedores que el conservado ya tenía: su oferta del duplicado se descarta.
+    pub ofertas_descartadas: Vec<String>,
+    /// Los dos traían corrección manual y se conservó la del que queda.
+    pub correccion_descartada: bool,
+}
+
+/// Un SKU con coma al que se le quitó la coma porque no había gemelo.
+#[derive(Debug, Serialize)]
+pub struct SkuRename {
+    pub sku: String,
+    pub sku_anterior: String,
+    pub descripcion: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MergeReport {
+    pub aplicado: bool,
+    /// Ruta de la copia de respaldo; solo al aplicar.
+    pub respaldo: Option<String>,
+    pub fusiones: Vec<MergeGroup>,
+    pub renombres: Vec<SkuRename>,
+    /// SKU con coma cuya parte inicial no es un código utilizable: no se tocan.
+    pub sin_codigo: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReclassifyChange {
+    pub sku: String,
+    pub descripcion: String,
+    pub tipo_antes: ComponentKind,
+    pub tipo_despues: ComponentKind,
+    pub subcategoria_antes: Subcategory,
+    pub subcategoria_despues: Subcategory,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ReclassifyReport {
+    pub aplicado: bool,
+    pub respaldo: Option<String>,
+    pub total: usize,
+    pub cambian_tipo: usize,
+    pub cambian_subcategoria: usize,
+    pub sin_clasificar: usize,
+    /// Con corrección manual de tipo o de especificaciones: se respetaron.
+    pub con_correccion_manual: usize,
+    /// Las primeras 500, para que la interfaz no pinte miles de renglones.
+    pub cambios: Vec<ReclassifyChange>,
+}
+
+/// Copia de respaldo junto a la base, antes de un cambio masivo:
+/// `presupuestos.respaldo-<AAAAMMDD-HHMMSS>.db`. Va fuera de toda transacción.
+fn respaldo(conn: &Connection) -> rusqlite::Result<PathBuf> {
+    let base = conn.path().ok_or_else(|| {
+        rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+            Some("La base no está en un archivo: no hay dónde dejar el respaldo".into()),
+        )
+    })?;
+    let base = Path::new(base);
+    let sello = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    // Dos respaldos dentro del mismo segundo no se pisan.
+    let mut destino = base.with_extension(format!("respaldo-{sello}.db"));
+    let mut n = 1;
+    while destino.exists() {
+        destino = base.with_extension(format!("respaldo-{sello}-{n}.db"));
+        n += 1;
+    }
+    conn.execute("VACUUM INTO ?1", params![destino.to_string_lossy()])?;
+    Ok(destino)
+}
+
+/// Una columna JSON de correcciones cuenta como vacía si es `{}`.
+fn sin_correccion(json: &str) -> bool {
+    let t = json.trim();
+    t.is_empty() || t == "{}"
+}
+
+/// Un producto con coma en el SKU, candidato de la fusión.
+struct Candidato {
+    id: String,
+    sku: String,
+    descripcion: String,
+    barcode: Option<String>,
+    overrides: String,
+    /// Sus ofertas, en orden de proveedor.
+    proveedores: Vec<String>,
+    /// Ofertas con corrección manual de precio o existencia.
+    correcciones_de_oferta: HashSet<String>,
+}
+
+/// Lo que ya se decidió sobre un SKU limpio en esta corrida. La simulación
+/// no escribe en la base, así que lo decidido antes (un renombre que crea el
+/// gemelo de un duplicado posterior, una corrección ya copiada) se lleva
+/// aquí; al aplicar, la base va al mismo paso.
+#[derive(Debug, Clone)]
+struct Gemelo {
+    id: String,
+    descripcion: String,
+    barcode: Option<String>,
+    overrides: String,
+    proveedores: HashSet<String>,
+    correcciones_de_oferta: HashSet<String>,
+}
+
+/// Ofertas de un SKU (en orden de proveedor) y cuáles tienen corrección
+/// manual de precio o existencia.
+fn leer_ofertas(conn: &Connection, sku: &str) -> rusqlite::Result<(Vec<String>, HashSet<String>)> {
+    let proveedores = conn
+        .prepare("SELECT supplier FROM product_offers WHERE sku = ?1 ORDER BY supplier")?
+        .query_map(params![sku], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    let corregidas = conn
+        .prepare("SELECT supplier FROM offer_overrides WHERE sku = ?1")?
+        .query_map(params![sku], |r| r.get(0))?
+        .collect::<rusqlite::Result<HashSet<String>>>()?;
+    Ok((proveedores, corregidas))
+}
+
+/// Pasa ofertas de un SKU a otro: inserta la oferta con el SKU nuevo, mueve
+/// sus hijos (existencias, correcciones y promos) y borra la vieja. Las
+/// tablas hijas tienen clave foránea inmediata, así que el orden importa.
+/// Con `proveedor` solo se mueve esa oferta; sin él, todas.
+fn mover_ofertas(conn: &Connection, viejo: &str, nuevo: &str, proveedor: Option<&str>) -> rusqlite::Result<()> {
+    let filtro = if proveedor.is_some() { " AND supplier = ?3" } else { "" };
+    // `?1` es el SKU viejo y `?2` el nuevo en todas.
+    let ejecutar = |sql: String| -> rusqlite::Result<usize> {
+        let mut stmt = conn.prepare(&sql)?;
+        match proveedor {
+            Some(p) => stmt.execute(params![viejo, nuevo, p]),
+            None => stmt.execute(params![viejo, nuevo]),
+        }
+    };
+    ejecutar(format!(
+        "INSERT OR IGNORE INTO product_offers (sku, supplier, barcode, price_amount,
+             price_currency, on_promotion, cd_only, supplier_key, updated_at)
+         SELECT ?2, supplier, barcode, price_amount, price_currency, on_promotion,
+             cd_only, supplier_key, updated_at
+         FROM product_offers WHERE sku = ?1{filtro}"
+    ))?;
+    for tabla in ["offer_stock", "offer_overrides", "offer_promos"] {
+        ejecutar(format!("UPDATE {tabla} SET sku = ?2 WHERE sku = ?1{filtro}"))?;
+    }
+    match proveedor {
+        Some(p) => conn.execute(
+            "DELETE FROM product_offers WHERE sku = ?1 AND supplier = ?2",
+            params![viejo, p],
+        ),
+        None => conn.execute("DELETE FROM product_offers WHERE sku = ?1", params![viejo]),
+    }?;
+    Ok(())
+}
+
+/// Los renglones de cotizaciones y notas de venta pasan del duplicado al
+/// conservado. Donde los dos estaban en el mismo renglón, las cantidades se
+/// suman (D-11). Ninguna de las tres tablas tiene clave foránea a `products`.
+/// Los parámetros van por nombre: el orden en que aparecen no es el de la lista.
+fn repuntar_renglones(conn: &Connection, conservado: &str, dup: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE assembly_items SET quantity = quantity + (
+             SELECT quantity FROM assembly_items d
+             WHERE d.assembly_id = assembly_items.assembly_id AND d.slot = assembly_items.slot
+               AND d.component_id = :dup)
+         WHERE component_id = :conservado AND EXISTS (
+             SELECT 1 FROM assembly_items d
+             WHERE d.assembly_id = assembly_items.assembly_id AND d.slot = assembly_items.slot
+               AND d.component_id = :dup)",
+        named_params! {":conservado": conservado, ":dup": dup},
+    )?;
+    conn.execute(
+        "DELETE FROM assembly_items WHERE component_id = :dup AND (assembly_id, slot) IN (
+             SELECT assembly_id, slot FROM assembly_items WHERE component_id = :conservado)",
+        named_params! {":conservado": conservado, ":dup": dup},
+    )?;
+    conn.execute(
+        "UPDATE assembly_items SET component_id = :conservado WHERE component_id = :dup",
+        named_params! {":conservado": conservado, ":dup": dup},
+    )?;
+    conn.execute(
+        "UPDATE direct_quote_items SET quantity = quantity + (
+             SELECT quantity FROM direct_quote_items d
+             WHERE d.quote_id = direct_quote_items.quote_id AND d.component_id = :dup)
+         WHERE component_id = :conservado AND EXISTS (
+             SELECT 1 FROM direct_quote_items d
+             WHERE d.quote_id = direct_quote_items.quote_id AND d.component_id = :dup)",
+        named_params! {":conservado": conservado, ":dup": dup},
+    )?;
+    conn.execute(
+        "DELETE FROM direct_quote_items WHERE component_id = :dup AND quote_id IN (
+             SELECT quote_id FROM direct_quote_items WHERE component_id = :conservado)",
+        named_params! {":conservado": conservado, ":dup": dup},
+    )?;
+    conn.execute(
+        "UPDATE direct_quote_items SET component_id = :conservado WHERE component_id = :dup",
+        named_params! {":conservado": conservado, ":dup": dup},
+    )?;
+    conn.execute(
+        "UPDATE sale_note_lines SET component_id = :conservado WHERE component_id = :dup",
+        named_params! {":conservado": conservado, ":dup": dup},
+    )?;
+    Ok(())
+}
+
+fn fusionar(conn: &Connection, aplicar: bool) -> rusqlite::Result<MergeReport> {
+    let mut reporte = MergeReport {
+        aplicado: aplicar,
+        respaldo: None,
+        fusiones: Vec::new(),
+        renombres: Vec::new(),
+        sin_codigo: 0,
+    };
+    let mut gemelos: HashMap<String, Gemelo> = HashMap::new();
+
+    // Se leen todos los candidatos antes de escribir: modificar `products`
+    // mientras corre una consulta sobre ella puede saltarse renglones.
+    let candidatos: Vec<(String, String, String, Option<String>, String)> = conn
+        .prepare(
+            "SELECT id, sku, description, barcode, overrides FROM products
+             WHERE instr(sku, ',') > 0 ORDER BY sku",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+
+    for (id, sku, descripcion, barcode, overrides) in candidatos {
+        let limpio = split_code(&sku).sku;
+        if is_codeless(&limpio) {
+            reporte.sin_codigo += 1;
+            continue;
+        }
+        let (proveedores, correcciones_de_oferta) = leer_ofertas(conn, &sku)?;
+        let dup = Candidato {
+            id,
+            sku,
+            descripcion,
+            barcode,
+            overrides,
+            proveedores,
+            correcciones_de_oferta,
+        };
+
+        // El gemelo: lo ya decidido en esta corrida o lo que hay en la base.
+        if !gemelos.contains_key(&limpio) {
+            let existente = conn
+                .query_row(
+                    "SELECT id, description, barcode, overrides FROM products WHERE sku = ?1",
+                    params![limpio],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, Option<String>>(2)?,
+                            r.get::<_, String>(3)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            if let Some((id, descripcion, barcode, overrides)) = existente {
+                let (proveedores, correcciones_de_oferta) = leer_ofertas(conn, &limpio)?;
+                gemelos.insert(
+                    limpio.clone(),
+                    Gemelo {
+                        id,
+                        descripcion,
+                        barcode,
+                        overrides,
+                        proveedores: proveedores.into_iter().collect(),
+                        correcciones_de_oferta,
+                    },
+                );
+            }
+        }
+
+        let Some(gemelo) = gemelos.get_mut(&limpio) else {
+            // Sin gemelo: solo se le quita la coma al SKU. Primero pasan las
+            // ofertas a su nuevo SKU, porque borrar el viejo las arrastra.
+            if aplicar {
+                mover_ofertas(conn, &dup.sku, &limpio, None)?;
+                conn.execute("UPDATE products SET sku = ?1 WHERE id = ?2", params![limpio, dup.id])?;
+            }
+            reporte.renombres.push(SkuRename {
+                sku: limpio.clone(),
+                sku_anterior: dup.sku.clone(),
+                descripcion: dup.descripcion.clone(),
+            });
+            // Desde ahora el renombrado es el dueño del SKU limpio.
+            let renombrado = Gemelo {
+                id: dup.id,
+                descripcion: dup.descripcion,
+                barcode: dup.barcode,
+                overrides: dup.overrides,
+                proveedores: dup.proveedores.iter().cloned().collect(),
+                correcciones_de_oferta: dup.correcciones_de_oferta,
+            };
+            gemelos.insert(limpio, renombrado);
+            continue;
+        };
+
+        let mut movidas = Vec::new();
+        let mut descartadas = Vec::new();
+        for proveedor in &dup.proveedores {
+            if gemelo.proveedores.contains(proveedor) {
+                // El conservado ya tenía ese proveedor: la oferta del
+                // duplicado, y lo que cuelga de ella, se descarta.
+                if aplicar {
+                    conn.execute(
+                        "DELETE FROM product_offers WHERE sku = ?1 AND supplier = ?2",
+                        params![dup.sku, proveedor],
+                    )?;
+                }
+                descartadas.push(proveedor.clone());
+            } else {
+                if aplicar {
+                    mover_ofertas(conn, &dup.sku, &limpio, Some(proveedor))?;
+                }
+                if dup.correcciones_de_oferta.contains(proveedor) {
+                    gemelo.correcciones_de_oferta.insert(proveedor.clone());
+                }
+                gemelo.proveedores.insert(proveedor.clone());
+                movidas.push(proveedor.clone());
+            }
+        }
+
+        // Código de barras: el del duplicado solo si el conservado no tiene.
+        if gemelo.barcode.is_none() && dup.barcode.is_some() {
+            if aplicar {
+                conn.execute(
+                    "UPDATE products SET barcode = ?1 WHERE id = ?2",
+                    params![dup.barcode, gemelo.id],
+                )?;
+            }
+            gemelo.barcode = dup.barcode.clone();
+        }
+
+        // Corrección manual del maestro: manda la del conservado; si no
+        // tiene, se le pasa la del duplicado.
+        let conservado_sin = sin_correccion(&gemelo.overrides);
+        let dup_sin = sin_correccion(&dup.overrides);
+        let correccion_descartada = !conservado_sin && !dup_sin;
+        if conservado_sin && !dup_sin {
+            if aplicar {
+                conn.execute(
+                    "UPDATE products SET overrides = ?1 WHERE id = ?2",
+                    params![dup.overrides, gemelo.id],
+                )?;
+            }
+            gemelo.overrides = dup.overrides.clone();
+        }
+
+        if aplicar {
+            repuntar_renglones(conn, &gemelo.id, &dup.id)?;
+            // Las ofertas que queden del duplicado van en cascada.
+            conn.execute("DELETE FROM products WHERE id = ?1", params![dup.id])?;
+        }
+        reporte.fusiones.push(MergeGroup {
+            sku: limpio.clone(),
+            sku_duplicado: dup.sku.clone(),
+            descripcion: gemelo.descripcion.clone(),
+            ofertas_movidas: movidas,
+            ofertas_descartadas: descartadas,
+            correccion_descartada,
+        });
+    }
+    Ok(reporte)
+}
+
+/// Fusiona los productos cuyo SKU tiene coma con su gemelo de SKU limpio
+/// (D-11). Con `aplicar = false` solo lee y arma el informe; con `true`
+/// respalda la base y hace todo en una transacción.
+pub fn merge_duplicate_skus(conn: &mut Connection, aplicar: bool) -> rusqlite::Result<MergeReport> {
+    if !aplicar {
+        return fusionar(conn, false);
+    }
+    let respaldo = respaldo(conn)?;
+    let tx = conn.unchecked_transaction()?;
+    // Al renombrar, las ofertas pasan al SKU nuevo antes de que el producto
+    // lo tenga: `product_offers.sku` apunta a `products.sku`, así que las
+    // claves foráneas se revisan al confirmar, cuando todo ya cierra.
+    tx.pragma_update(None, "defer_foreign_keys", "ON")?;
+    let mut reporte = fusionar(&tx, true)?;
+    tx.commit()?;
+    reporte.respaldo = Some(respaldo.to_string_lossy().into_owned());
+    Ok(reporte)
+}
+
+/// Una fila del maestro tal como la ve la reclasificación.
+struct Fila {
+    id: String,
+    sku: String,
+    descripcion: String,
+    kind: String,
+    specs: String,
+    subcategory: String,
+    overrides: String,
+    department: String,
+    /// Ofertas de arroba o de CVA: las únicas que clasifican.
+    de_lista: i64,
+    /// Ofertas de CVA: su lista manda y sus especificaciones no llevan la
+    /// capacidad general del Excel.
+    de_cva: i64,
+}
+
+fn reclasificar(conn: &Connection, aplicar: bool) -> rusqlite::Result<ReclassifyReport> {
+    let mut reporte = ReclassifyReport {
+        aplicado: aplicar,
+        respaldo: None,
+        total: 0,
+        cambian_tipo: 0,
+        cambian_subcategoria: 0,
+        sin_clasificar: 0,
+        con_correccion_manual: 0,
+        cambios: Vec::new(),
+    };
+    // Se lee todo antes de escribir (ver `fusionar`).
+    let filas: Vec<Fila> = conn
+        .prepare(
+            "SELECT p.id, p.sku, p.description, p.kind, p.specs, p.subcategory, p.overrides,
+                 d.name AS department,
+                 (SELECT COUNT(*) FROM product_offers o
+                  WHERE o.sku = p.sku AND o.supplier IN ('arroba','cva')) AS de_lista,
+                 (SELECT COUNT(*) FROM product_offers o
+                  WHERE o.sku = p.sku AND o.supplier = 'cva') AS de_cva
+             FROM products p JOIN departments d ON d.id = p.department_id
+             ORDER BY p.sku",
+        )?
+        .query_map([], |r| {
+            Ok(Fila {
+                id: r.get(0)?,
+                sku: r.get(1)?,
+                descripcion: r.get(2)?,
+                kind: r.get(3)?,
+                specs: r.get(4)?,
+                subcategory: r.get(5)?,
+                overrides: r.get(6)?,
+                department: r.get(7)?,
+                de_lista: r.get(8)?,
+                de_cva: r.get(9)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+
+    for f in filas {
+        reporte.total += 1;
+        // Vacía o con un código que la taxonomía ya no conoce: lo mismo.
+        let guardada = Subcategory::from_code(&f.subcategory);
+        let subcategoria_antes = guardada.unwrap_or(Subcategory::Unclassified);
+        let tipo_antes = ComponentKind::parse(&f.kind).unwrap_or(ComponentKind::Other);
+
+        if f.de_lista == 0 {
+            // Captura manual: no se reclasifica; solo recibe la subcategoría
+            // propia de su tipo si está vacía.
+            let queda = match guardada {
+                Some(guardada) => guardada,
+                None => {
+                    let specs: Specs = serde_json::from_str(&f.specs).unwrap_or_default();
+                    let subcategoria = Subcategory::fallback_for(tipo_antes, &specs);
+                    if aplicar {
+                        conn.execute(
+                            "UPDATE products SET subcategory = ?1, updated_at = datetime('now') WHERE id = ?2",
+                            params![subcategoria.code(), f.id],
+                        )?;
+                    }
+                    reporte.cambian_subcategoria += 1;
+                    if reporte.cambios.len() < 500 {
+                        reporte.cambios.push(ReclassifyChange {
+                            sku: f.sku,
+                            descripcion: f.descripcion,
+                            tipo_antes,
+                            tipo_despues: tipo_antes,
+                            subcategoria_antes,
+                            subcategoria_despues: subcategoria,
+                        });
+                    }
+                    subcategoria
+                }
+            };
+            reporte.sin_clasificar += usize::from(queda == Subcategory::Unclassified);
+            continue;
+        }
+
+        // El departamento ya normalizado decide la puerta (D-10).
+        let subcategoria = if scope_has_rules(&normalize_key(&f.department)) {
+            classify_cva(&f.department, &f.descripcion, None, None)
+        } else {
+            classify_by_department(&f.department, &f.descripcion)
+        };
+        let tipo_despues = kind_of(subcategoria);
+        // Las especificaciones salen igual que en la importación: la lista
+        // de Excel completa la capacidad general; la de CVA, no.
+        let limpio = split_code(&f.sku).sku;
+        let specs = extract_specs(subcategoria, &f.descripcion, &limpio);
+        let specs = if f.de_cva > 0 {
+            specs
+        } else {
+            with_general_capacity(specs, &f.descripcion)
+        };
+
+        let correccion = serde_json::from_str::<Overrides>(&f.overrides).unwrap_or_default();
+        if correccion.kind.is_some() || !correccion.specs.is_empty() {
+            reporte.con_correccion_manual += 1;
+        }
+
+        let cambia_tipo = tipo_despues != tipo_antes;
+        let cambia_subcategoria = subcategoria != subcategoria_antes;
+        let specs_json = serde_json::to_string(&specs).unwrap_or_else(|_| "{}".into());
+        if cambia_tipo || cambia_subcategoria || specs_json != f.specs {
+            if aplicar {
+                // `overrides` no se escribe nunca: la corrección manual sigue
+                // mandando al cargar.
+                conn.execute(
+                    "UPDATE products SET kind = ?1, specs = ?2, subcategory = ?3,
+                         updated_at = datetime('now') WHERE id = ?4",
+                    params![
+                        serde_json::to_value(tipo_despues).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
+                        specs_json,
+                        subcategoria.code(),
+                        f.id,
+                    ],
+                )?;
+                register_spec_values(conn, &specs);
+            }
+            reporte.cambian_tipo += usize::from(cambia_tipo);
+            reporte.cambian_subcategoria += usize::from(cambia_subcategoria);
+            if reporte.cambios.len() < 500 && (cambia_tipo || cambia_subcategoria) {
+                reporte.cambios.push(ReclassifyChange {
+                    sku: f.sku,
+                    descripcion: f.descripcion,
+                    tipo_antes,
+                    tipo_despues,
+                    subcategoria_antes,
+                    subcategoria_despues: subcategoria,
+                });
+            }
+        }
+        reporte.sin_clasificar += usize::from(subcategoria == Subcategory::Unclassified);
+    }
+    Ok(reporte)
+}
+
+/// Vuelve a clasificar los productos con lista a partir del departamento y
+/// la descripción guardados (D-10) y rellena la subcategoría de la captura
+/// manual que no la tiene. Las correcciones manuales se respetan. Con
+/// `aplicar = false` solo lee y arma el informe; con `true` respalda la base
+/// y hace todo en una transacción.
+pub fn reclassify_catalog(conn: &mut Connection, aplicar: bool) -> rusqlite::Result<ReclassifyReport> {
+    if !aplicar {
+        return reclasificar(conn, false);
+    }
+    let respaldo = respaldo(conn)?;
+    let tx = conn.unchecked_transaction()?;
+    let mut reporte = reclasificar(&tx, true)?;
+    tx.commit()?;
+    reporte.respaldo = Some(respaldo.to_string_lossy().into_owned());
+    Ok(reporte)
+}
+
 /// Un SKU que YA no viene en la lista nueva de un proveedor se interpreta
 /// como agotado en ese proveedor: se borra su existencia pero se conserva
 /// la oferta (último precio conocido) y las ofertas de otros proveedores.
@@ -3275,5 +3847,607 @@ mod tests {
         assert_eq!(notas[0].lines.len(), 2, "la nota anterior conserva sus renglones");
         let cotizaciones = load_direct_quotes(&c).unwrap();
         assert_eq!(cotizaciones.len(), 1, "solo la cotización de la primera nota");
+    }
+
+    // --- Mantenimiento del catálogo ---
+
+    use crate::domain::assembly::{Assembly, QuoteType, Slot};
+    use crate::domain::component::StorageKind;
+    use crate::domain::direct_quote::DirectQuote;
+    use crate::domain::sale::{SaleNoteLine, SaleNoteRecord};
+
+    const TABLAS_DEL_MANTENIMIENTO: &[&str] = &[
+        "products",
+        "product_offers",
+        "offer_stock",
+        "offer_overrides",
+        "offer_promos",
+        "assembly_items",
+        "direct_quote_items",
+        "sale_note_lines",
+    ];
+
+    /// Todas las filas de una tabla como texto, para comparar antes y después.
+    fn volcado(c: &Connection, tabla: &str) -> Vec<String> {
+        let mut stmt = c.prepare(&format!("SELECT * FROM {tabla} ORDER BY rowid")).unwrap();
+        let columnas = stmt.column_count();
+        stmt.query_map([], |r| {
+            (0..columnas)
+                .map(|i| Ok(format!("{:?}", r.get_ref(i)?)))
+                .collect::<rusqlite::Result<Vec<String>>>()
+        })
+        .unwrap()
+        .map(|fila| fila.unwrap().join(" | "))
+        .collect()
+    }
+
+    fn foto(c: &Connection) -> Vec<Vec<String>> {
+        TABLAS_DEL_MANTENIMIENTO.iter().map(|t| volcado(c, t)).collect()
+    }
+
+    /// Nombres de los archivos que hay junto a la base.
+    fn archivos_junto_a_la_base(c: &Connection) -> Vec<String> {
+        let dir = Path::new(c.path().unwrap()).parent().unwrap().to_path_buf();
+        let mut nombres: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        nombres.sort();
+        nombres
+    }
+
+    fn filas(c: &Connection, sql: &str, sku: &str) -> i64 {
+        c.query_row(sql, params![sku], |r| r.get(0)).unwrap()
+    }
+
+    /// Un producto de lista con su oferta: el proveedor decide en qué almacén
+    /// va la existencia.
+    fn con_oferta(
+        c: &Connection,
+        sku: &str,
+        departamento: &str,
+        descripcion: &str,
+        proveedor: &str,
+        existencia: u32,
+        clave: Option<&str>,
+    ) -> Component {
+        let mut p = product(sku, "100", descripcion);
+        p.department = departamento.into();
+        p.supplier = proveedor.into();
+        p.offers = vec![oferta(proveedor, "100", clave)];
+        if existencia > 0 {
+            let almacen = match proveedor {
+                "cva" => "retail_cdmx",
+                "pch" => "pch_existencia",
+                "manual" => "manual_existencia",
+                _ => "a_cen",
+            };
+            p.offer_stocks.insert(almacen.into(), existencia);
+        }
+        upsert_master(c, &p, true, true).unwrap();
+        upsert_offer(c, &p).unwrap();
+        p
+    }
+
+    fn promo_de_prueba() -> OfferPromoRow {
+        OfferPromoRow {
+            clave: Some("P-1".into()),
+            descripcion: Some("PROMO DE PRUEBA".into()),
+            vencimiento: None,
+            precio_descuento: Some("90".into()),
+            moneda: Some("Pesos".into()),
+            disponible: Some(9),
+        }
+    }
+
+    /// El caso de la fusión: un gemelo limpio con su oferta de arroba, un
+    /// duplicado con coma (oferta de CVA con existencia, clave, promoción y
+    /// corrección de precio) usado en una cotización, una venta individual y
+    /// una nota; un SKU con coma sin gemelo y otro sin código utilizable.
+    fn montar_caso_de_fusion(c: &Connection) {
+        con_oferta(c, "ABC-1", "COMPONENTES", "GABINETE DE PRUEBA ATX", "arroba", 2, None);
+        let dup = con_oferta(c, "ABC-1,7501234567890", "GABINETES", "GABINETE DE PRUEBA ATX", "cva", 4, Some("CL-DUP"));
+        c.execute(
+            "UPDATE products SET barcode = '7501234567890' WHERE id = ?1",
+            params![dup.id.to_string()],
+        )
+        .unwrap();
+        upsert_offer_promo(c, "ABC-1,7501234567890", "cva", Some(&promo_de_prueba())).unwrap();
+        set_offer_override(
+            c,
+            "ABC-1,7501234567890",
+            "cva",
+            Some(&Money::mxp(dec!(90))),
+            None,
+        )
+        .unwrap();
+
+        let mut asm = Assembly::new("Equipo", QuoteType::Personalizado);
+        asm.set_quantity(Slot::Psu, &dup, 2, Some("cva".into())).unwrap();
+        upsert_assembly(c, &asm).unwrap();
+        let mut dq = DirectQuote::new(None, None);
+        dq.set_quantity(dup.id, 3);
+        upsert_direct_quote(c, &dq).unwrap();
+        insert_sale_note(
+            c,
+            &SaleNoteRecord {
+                number: "NOTA-M-1".into(),
+                quote_number: None,
+                assembly_id: Some(asm.id),
+                direct_quote_id: None,
+                created_at: chrono::Utc::now(),
+                lines: vec![SaleNoteLine {
+                    component_id: dup.id,
+                    sku: dup.sku.clone(),
+                    description: "GABINETE DE PRUEBA ATX".into(),
+                    kind: "Case".into(),
+                    serial: String::new(),
+                    price: dec!(100),
+                    line_no: 0,
+                }],
+            },
+        )
+        .unwrap();
+
+        con_oferta(c, "SIN-GEMELO,7501234567891", "ACCESORIOS", "CABLE DE PRUEBA", "cva", 1, None);
+        con_oferta(c, "N/A,7501234567892", "ACCESORIOS", "SERVICIO DE PRUEBA", "cva", 1, None);
+    }
+
+    /// Simular no escribe nada: ni la base ni un respaldo (RF-09, CA-1).
+    #[test]
+    fn merge_dry_run_writes_nothing() {
+        let mut c = conn();
+        catalogos_de_prueba(&c);
+        montar_caso_de_fusion(&c);
+        let antes = foto(&c);
+        let archivos_antes = archivos_junto_a_la_base(&c);
+
+        let reporte = merge_duplicate_skus(&mut c, false).unwrap();
+        assert!(!reporte.aplicado);
+        assert_eq!(reporte.respaldo, None);
+        assert_eq!(reporte.fusiones.len(), 1, "{reporte:?}");
+        assert_eq!(reporte.renombres.len(), 1);
+        assert_eq!(reporte.sin_codigo, 1);
+        // El informe de la simulación es el de la aplicación (lo comprueba
+        // `merge_simulation_sees_the_twin_created_by_an_earlier_rename`).
+        assert_eq!(foto(&c), antes, "la base queda igual");
+        assert_eq!(archivos_junto_a_la_base(&c), archivos_antes, "no se crea respaldo");
+    }
+
+    /// Al aplicar, las ofertas pasan al conservado con todo lo que cuelga de
+    /// ellas y los renglones de cotizaciones y notas lo apuntan.
+    #[test]
+    fn merge_moves_offers_and_repoints_quote_lines() {
+        let mut c = conn();
+        catalogos_de_prueba(&c);
+        montar_caso_de_fusion(&c);
+        let r = rate(dec!(19));
+        let id_conservado = find_by_sku(&c, "ABC-1", &r).unwrap().unwrap().id;
+
+        let reporte = merge_duplicate_skus(&mut c, true).unwrap();
+        assert!(reporte.aplicado);
+        assert_eq!(reporte.fusiones.len(), 1);
+        let fusion = &reporte.fusiones[0];
+        assert_eq!(fusion.sku, "ABC-1");
+        assert_eq!(fusion.sku_duplicado, "ABC-1,7501234567890");
+        assert_eq!(fusion.ofertas_movidas, ["cva"]);
+        assert!(fusion.ofertas_descartadas.is_empty(), "{reporte:?}");
+        assert!(!fusion.correccion_descartada);
+
+        // El duplicado desaparece; el conservado conserva su id y gana el
+        // código de barras.
+        assert_eq!(count_products(&c), 3, "conservado, el renombrado y el sin código");
+        assert!(!sku_exists(&c, "ABC-1,7501234567890").unwrap());
+        let kept = find_by_sku(&c, "ABC-1", &r).unwrap().unwrap();
+        assert_eq!(kept.id, id_conservado);
+        assert_eq!(kept.barcode.as_deref(), Some("7501234567890"));
+
+        // La oferta de CVA viaja entera: clave, existencias, promoción y
+        // corrección de precio.
+        let cva = kept.offers.iter().find(|o| o.supplier == "cva").unwrap();
+        assert_eq!(cva.supplier_key.as_deref(), Some("CL-DUP"));
+        assert_eq!(cva.stocks.get("retail_cdmx"), Some(&4));
+        assert_eq!(cva.price.amount, dec!(90), "la corrección de precio sigue puesta");
+        assert!(cva.price_overridden);
+        assert!(kept.offers.iter().any(|o| o.supplier == "arroba"), "la suya no se toca");
+        assert_eq!(filas(&c, "SELECT COUNT(*) FROM offer_promos WHERE sku = ?1 AND supplier = 'cva'", "ABC-1"), 1);
+        assert_eq!(filas(&c, "SELECT COUNT(*) FROM offer_stock WHERE sku = ?1 AND supplier = 'cva'", "ABC-1"), 1);
+
+        // Los renglones apuntan al conservado, con su cantidad y su proveedor.
+        let ensambles = load_assemblies(&c).unwrap();
+        assert_eq!(ensambles.len(), 1);
+        assert_eq!(ensambles[0].total_quantity(Slot::Psu), 2);
+        let item = &ensambles[0].items(Slot::Psu)[0];
+        assert_eq!(item.component_id, id_conservado);
+        assert_eq!(item.supplier.as_deref(), Some("cva"));
+        let cotizaciones = load_direct_quotes(&c).unwrap();
+        assert_eq!(cotizaciones[0].items.len(), 1);
+        assert_eq!(cotizaciones[0].items[0].component_id, id_conservado);
+        assert_eq!(cotizaciones[0].items[0].quantity, 3);
+        assert_eq!(load_sale_notes(&c).unwrap()[0].lines[0].component_id, id_conservado);
+
+        // Sin gemelo: solo se le quita la coma, con su oferta. Sin código: intacto.
+        let renombrado = find_by_sku(&c, "SIN-GEMELO", &r).unwrap().unwrap();
+        assert_eq!(renombrado.offers.len(), 1);
+        assert_eq!(reporte.renombres[0].sku, "SIN-GEMELO");
+        assert_eq!(reporte.renombres[0].sku_anterior, "SIN-GEMELO,7501234567891");
+        assert!(sku_exists(&c, "N/A,7501234567892").unwrap());
+    }
+
+    /// Sin gemelo no se fusiona nada: es el mismo producto con el SKU sin
+    /// coma, y sus ofertas viajan con todo lo que cuelga de ellas.
+    #[test]
+    fn merge_renames_the_sku_when_there_is_no_twin() {
+        let mut c = conn();
+        catalogos_de_prueba(&c);
+        let viejo_sku = "SIN-GEMELO,7501234567891";
+        let viejo = con_oferta(&c, viejo_sku, "ACCESORIOS", "CABLE DE PRUEBA", "cva", 3, Some("CL-1"));
+        c.execute(
+            "UPDATE products SET barcode = '7501234567891' WHERE id = ?1",
+            params![viejo.id.to_string()],
+        )
+        .unwrap();
+        upsert_offer_promo(&c, viejo_sku, "cva", Some(&promo_de_prueba())).unwrap();
+        set_offer_override(&c, viejo_sku, "cva", Some(&Money::mxp(dec!(90))), Some(7)).unwrap();
+        let mut asm = Assembly::new("Equipo", QuoteType::Personalizado);
+        asm.set_quantity(Slot::Extra, &viejo, 1, Some("cva".into())).unwrap();
+        upsert_assembly(&c, &asm).unwrap();
+
+        let reporte = merge_duplicate_skus(&mut c, true).unwrap();
+        assert!(reporte.fusiones.is_empty());
+        assert_eq!(reporte.renombres.len(), 1);
+        assert_eq!(reporte.renombres[0].sku, "SIN-GEMELO");
+        assert_eq!(reporte.renombres[0].sku_anterior, viejo_sku);
+        assert_eq!(reporte.renombres[0].descripcion, "CABLE DE PRUEBA");
+
+        assert!(!sku_exists(&c, viejo_sku).unwrap());
+        let nuevo = find_by_sku(&c, "SIN-GEMELO", &rate(dec!(19))).unwrap().unwrap();
+        assert_eq!(nuevo.id, viejo.id, "es el mismo producto");
+        assert_eq!(nuevo.barcode.as_deref(), Some("7501234567891"));
+        assert_eq!(nuevo.offers.len(), 1);
+        let cva = &nuevo.offers[0];
+        assert_eq!(cva.supplier_key.as_deref(), Some("CL-1"));
+        assert_eq!(cva.stocks.get("retail_cdmx"), Some(&3));
+        assert_eq!(cva.price.amount, dec!(90), "la corrección de precio viaja");
+        assert_eq!(filas(&c, "SELECT COUNT(*) FROM offer_promos WHERE sku = ?1", "SIN-GEMELO"), 1);
+        for tabla in ["product_offers", "offer_stock", "offer_overrides", "offer_promos"] {
+            assert_eq!(filas(&c, &format!("SELECT COUNT(*) FROM {tabla} WHERE sku = ?1"), viejo_sku), 0, "{tabla}");
+        }
+        // El renglón de la cotización sigue siendo válido: el id no cambió.
+        assert_eq!(load_assemblies(&c).unwrap()[0].items(Slot::Extra)[0].component_id, viejo.id);
+        // Fuera de la transacción las claves foráneas vuelven a revisarse en
+        // el momento: una existencia no puede apuntar a un SKU sin oferta.
+        assert!(
+            c.execute("UPDATE offer_stock SET sku = 'SKU-SIN-OFERTA' WHERE sku = 'SIN-GEMELO'", []).is_err(),
+            "las claves foráneas vuelven a revisarse al momento"
+        );
+    }
+
+    /// El conservado gana el código de barras y la corrección manual que no
+    /// tiene; si los dos traen corrección, manda la del conservado.
+    #[test]
+    fn merge_keeps_barcode_and_manual_correction() {
+        let mut c = conn();
+        catalogos_de_prueba(&c);
+        // A: el conservado no tiene nada; el duplicado trae las dos cosas.
+        con_oferta(&c, "A-1", "COMPONENTES", "GABINETE A", "arroba", 1, None);
+        let a = con_oferta(&c, "A-1,111", "GABINETES", "GABINETE A", "cva", 1, None);
+        c.execute(
+            "UPDATE products SET barcode = '7500000000111',
+                 overrides = '{\"specs\":{\"includes_psu\":false}}' WHERE id = ?1",
+            params![a.id.to_string()],
+        )
+        .unwrap();
+        // B: los dos traen corrección.
+        con_oferta(&c, "B-1", "COMPONENTES", "GABINETE B", "arroba", 1, None);
+        con_oferta(&c, "B-1,222", "GABINETES", "GABINETE B", "cva", 1, None);
+        c.execute_batch(
+            "UPDATE products SET barcode = '7500000000222', overrides = '{\"kind\":\"ram\"}' WHERE sku = 'B-1';
+             UPDATE products SET barcode = '7500000000223', overrides = '{\"kind\":\"gpu\"}' WHERE sku = 'B-1,222';",
+        )
+        .unwrap();
+        // C: solo el conservado trae corrección.
+        con_oferta(&c, "C-1", "COMPONENTES", "GABINETE C", "arroba", 1, None);
+        con_oferta(&c, "C-1,333", "GABINETES", "GABINETE C", "cva", 1, None);
+        c.execute(
+            "UPDATE products SET overrides = '{\"kind\":\"gpu\"}' WHERE sku = 'C-1'",
+            [],
+        )
+        .unwrap();
+
+        let reporte = merge_duplicate_skus(&mut c, true).unwrap();
+        assert_eq!(reporte.fusiones.len(), 3);
+        let correccion = |sku: &str| {
+            reporte
+                .fusiones
+                .iter()
+                .find(|f| f.sku == sku)
+                .unwrap_or_else(|| panic!("falta {sku}"))
+                .correccion_descartada
+        };
+        assert!(!correccion("A-1"), "el conservado no tenía corrección: se le pasa la del duplicado");
+        assert!(correccion("B-1"), "los dos tenían: se conserva la del que queda");
+        assert!(!correccion("C-1"));
+
+        let r = rate(dec!(19));
+        let a = find_by_sku(&c, "A-1", &r).unwrap().unwrap();
+        assert_eq!(a.barcode.as_deref(), Some("7500000000111"));
+        assert_eq!(a.specs.includes_psu, Some(false), "la corrección del duplicado se aplicó");
+        assert_eq!(a.overrides.specs.len(), 1);
+        let b = find_by_sku(&c, "B-1", &r).unwrap().unwrap();
+        assert_eq!(b.barcode.as_deref(), Some("7500000000222"), "el conservado tenía código de barras");
+        assert_eq!(b.overrides.kind, Some(ComponentKind::Ram));
+        assert_eq!(b.kind, ComponentKind::Ram);
+        let c_ = find_by_sku(&c, "C-1", &r).unwrap().unwrap();
+        assert_eq!(c_.overrides.kind, Some(ComponentKind::Gpu));
+        assert_eq!(c_.kind, ComponentKind::Gpu);
+    }
+
+    /// Si los dos estaban en el mismo renglón de una cotización, las
+    /// cantidades se suman y queda uno (D-11).
+    #[test]
+    fn merge_adds_quantities_when_both_are_in_the_same_slot() {
+        let mut c = conn();
+        catalogos_de_prueba(&c);
+        let conservado = con_oferta(&c, "D-1", "COMPONENTES", "FUENTE DE PRUEBA 650W", "arroba", 5, None);
+        let dup = con_oferta(&c, "D-1,444", "ENERGIA", "FUENTE DE PRUEBA 650W", "cva", 5, None);
+
+        let mut ambas = Assembly::new("Las dos", QuoteType::Personalizado);
+        ambas.set_quantity(Slot::Psu, &conservado, 1, Some("arroba".into())).unwrap();
+        ambas.set_quantity(Slot::Psu, &dup, 2, Some("cva".into())).unwrap();
+        upsert_assembly(&c, &ambas).unwrap();
+        let mut sola = Assembly::new("Solo la duplicada", QuoteType::Personalizado);
+        sola.set_quantity(Slot::Psu, &dup, 5, None).unwrap();
+        upsert_assembly(&c, &sola).unwrap();
+        let mut dq = DirectQuote::new(None, None);
+        dq.set_quantity(conservado.id, 1);
+        dq.set_quantity(dup.id, 4);
+        upsert_direct_quote(&c, &dq).unwrap();
+
+        merge_duplicate_skus(&mut c, true).unwrap();
+
+        let ensambles = load_assemblies(&c).unwrap();
+        let ambas = ensambles.iter().find(|a| a.name == "Las dos").unwrap();
+        assert_eq!(ambas.total_quantity(Slot::Psu), 3, "1 + 2");
+        assert_eq!(ambas.items(Slot::Psu).len(), 1, "un solo renglón");
+        assert_eq!(ambas.items(Slot::Psu)[0].component_id, conservado.id);
+        assert_eq!(
+            ambas.items(Slot::Psu)[0].supplier.as_deref(),
+            Some("arroba"),
+            "queda el renglón que ya estaba"
+        );
+        let sola = ensambles.iter().find(|a| a.name == "Solo la duplicada").unwrap();
+        assert_eq!(sola.total_quantity(Slot::Psu), 5);
+        assert_eq!(sola.items(Slot::Psu)[0].component_id, conservado.id);
+        let cotizacion = &load_direct_quotes(&c).unwrap()[0];
+        assert_eq!(cotizacion.items.len(), 1);
+        assert_eq!(cotizacion.items[0].component_id, conservado.id);
+        assert_eq!(cotizacion.items[0].quantity, 5, "1 + 4");
+    }
+
+    /// Dos duplicados del mismo código y ningún gemelo limpio: el primero se
+    /// renombra y el segundo se fusiona con él. La simulación, que no
+    /// escribe, tiene que ver lo mismo que la aplicación.
+    #[test]
+    fn merge_simulation_sees_the_twin_created_by_an_earlier_rename() {
+        let montar = |c: &Connection| {
+            catalogos_de_prueba(c);
+            con_oferta(c, "DOS,111", "ACCESORIOS", "CABLE DE PRUEBA", "cva", 1, Some("CL-1"));
+            c.execute("UPDATE products SET barcode = '7500000000111' WHERE sku = 'DOS,111'", [])
+                .unwrap();
+            con_oferta(c, "DOS,222", "ACCESORIOS", "CABLE DE PRUEBA", "cva", 1, Some("CL-2"));
+            let mut pch = product("DOS,222", "50", "CABLE DE PRUEBA");
+            pch.department = "ACCESORIOS".into();
+            pch.supplier = "pch".into();
+            upsert_offer(c, &pch).unwrap();
+        };
+        let mut simulado = conn();
+        montar(&simulado);
+        let mut aplicado = conn();
+        montar(&aplicado);
+
+        let s = merge_duplicate_skus(&mut simulado, false).unwrap();
+        let a = merge_duplicate_skus(&mut aplicado, true).unwrap();
+
+        assert_eq!(s.renombres.len(), 1, "el primero solo se renombra");
+        assert_eq!(s.renombres[0].sku, "DOS");
+        assert_eq!(s.renombres[0].sku_anterior, "DOS,111");
+        assert_eq!(s.fusiones.len(), 1, "el segundo ya tiene gemelo: se fusiona");
+        assert_eq!(s.fusiones[0].sku, "DOS");
+        assert_eq!(s.fusiones[0].sku_duplicado, "DOS,222");
+        assert_eq!(s.fusiones[0].ofertas_movidas, ["pch"]);
+        assert_eq!(s.fusiones[0].ofertas_descartadas, ["cva"]);
+        // Las mismas decisiones en la aplicación.
+        let resumen = |r: &MergeReport| {
+            (
+                r.renombres.iter().map(|x| (x.sku.clone(), x.sku_anterior.clone())).collect::<Vec<_>>(),
+                r.fusiones
+                    .iter()
+                    .map(|f| (f.sku.clone(), f.sku_duplicado.clone(), f.ofertas_movidas.clone(), f.ofertas_descartadas.clone()))
+                    .collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(resumen(&s), resumen(&a));
+        assert_eq!(count_products(&simulado), 2, "simular no cambia nada");
+
+        let kept = find_by_sku(&aplicado, "DOS", &rate(dec!(19))).unwrap().unwrap();
+        let proveedores: Vec<&str> = kept.offers.iter().map(|o| o.supplier.as_str()).collect();
+        assert!(proveedores.contains(&"cva") && proveedores.contains(&"pch"), "{proveedores:?}");
+        assert_eq!(kept.offers[0].supplier_key.as_deref(), Some("CL-1"), "queda la oferta del renombrado");
+        assert_eq!(kept.barcode.as_deref(), Some("7500000000111"));
+    }
+
+    /// Deja un producto como «otro» sin clasificar, como llegaba una lista
+    /// que no sabía ubicarlo.
+    fn sin_ubicar(c: &Connection, p: &Component) {
+        c.execute(
+            "UPDATE products SET kind = 'other', subcategory = 'unclassified' WHERE id = ?1",
+            params![p.id.to_string()],
+        )
+        .unwrap();
+    }
+
+    /// Catálogo de prueba de la reclasificación: productos de lista con una
+    /// clasificación vieja y capturas manuales.
+    fn montar_caso_de_reclasificacion(c: &Connection) {
+        c.execute_batch(
+            "INSERT INTO departments (name) VALUES ('PROCESADORES'), ('MOTHER BOARD'),
+                 ('DD INTERNO'), ('TARJETA DE VIDEO'), ('CAPTURA MANUAL'), ('GENERAL');",
+        )
+        .unwrap();
+        // Un Xeon guardado como procesador de escritorio.
+        let xeon = con_oferta(c, "X-1", "PROCESADORES", "PROCESADOR INTEL XEON SILVER 4210 2.2GHZ", "arroba", 1, None);
+        c.execute(
+            "UPDATE products SET kind = 'cpu', subcategory = 'cpus' WHERE id = ?1",
+            params![xeon.id.to_string()],
+        )
+        .unwrap();
+        // Una tarjeta madre guardada como «otro».
+        sin_ubicar(c, &con_oferta(c, "MB-1", "MOTHER BOARD", "MB PRUEBA B760 S-1700 / MICRO ATX", "arroba", 1, None));
+        // Un SSD en el departamento «DD INTERNO», guardado como disco duro.
+        let dd = con_oferta(c, "DD-1", "DD INTERNO", "SSD DE PRUEBA 480GB SATA", "arroba", 1, None);
+        c.execute(
+            "UPDATE products SET kind = 'storage', subcategory = 'internal_hdd',
+                 specs = '{\"storage_kind\":\"Hdd\",\"internal\":true,\"capacity_gb\":480,\"capacity_raw\":\"480GB\"}'
+             WHERE id = ?1",
+            params![dd.id.to_string()],
+        )
+        .unwrap();
+        // Una tarjeta de video con la VRAM corregida a mano.
+        let gpu = con_oferta(c, "GPU-1", "TARJETA DE VIDEO", "GPU DE PRUEBA RTX 4060 8GB", "arroba", 1, None);
+        sin_ubicar(c, &gpu);
+        c.execute(
+            "UPDATE products SET overrides = '{\"specs\":{\"vram\":\"12GB\"}}' WHERE id = ?1",
+            params![gpu.id.to_string()],
+        )
+        .unwrap();
+        // De lista en un departamento que la tabla no conoce.
+        sin_ubicar(c, &con_oferta(c, "RARO-1", "GENERAL", "XYZ-123", "arroba", 1, None));
+        // Capturas manuales: una sin subcategoría y otra ya puesta a mano.
+        let man = con_oferta(c, "MAN-1", "CAPTURA MANUAL", "MEMORIA DE PRUEBA 8GB", "manual", 0, None);
+        c.execute(
+            "UPDATE products SET kind = 'ram', subcategory = '' WHERE id = ?1",
+            params![man.id.to_string()],
+        )
+        .unwrap();
+        con_oferta(c, "MAN-2", "CAPTURA MANUAL", "MOUSE DE PRUEBA", "manual", 0, None);
+        c.execute(
+            "UPDATE products SET kind = 'other', subcategory = 'mice' WHERE sku = 'MAN-2'",
+            [],
+        )
+        .unwrap();
+    }
+
+    /// Simular no escribe nada: ni la base ni un respaldo (RF-09, CA-1).
+    #[test]
+    fn reclassify_dry_run_writes_nothing() {
+        let mut c = conn();
+        catalogos_de_prueba(&c);
+        montar_caso_de_reclasificacion(&c);
+        let antes = foto(&c);
+        let archivos_antes = archivos_junto_a_la_base(&c);
+
+        let reporte = reclassify_catalog(&mut c, false).unwrap();
+        assert!(!reporte.aplicado);
+        assert_eq!(reporte.respaldo, None);
+        assert_eq!(reporte.total, 7);
+        assert_eq!(reporte.cambian_tipo, 3, "Xeon, tarjeta madre y tarjeta de video: {reporte:?}");
+        assert_eq!(reporte.cambian_subcategoria, 5, "cuatro de lista y la captura sin subcategoría");
+        assert_eq!(reporte.sin_clasificar, 1, "XYZ-123");
+        assert_eq!(reporte.con_correccion_manual, 1);
+        assert_eq!(reporte.cambios.len(), 5, "solo los que cambian de tipo o de subcategoría");
+        assert_eq!(foto(&c), antes, "la base queda igual");
+        assert_eq!(archivos_junto_a_la_base(&c), archivos_antes, "no se crea respaldo");
+    }
+
+    /// La reclasificación sale del departamento y la descripción guardados,
+    /// rellena lo vacío de la captura manual y no toca las correcciones.
+    #[test]
+    fn reclassify_uses_department_and_description_and_respects_overrides() {
+        let mut c = conn();
+        catalogos_de_prueba(&c);
+        montar_caso_de_reclasificacion(&c);
+        let r = rate(dec!(19));
+
+        let reporte = reclassify_catalog(&mut c, true).unwrap();
+        assert!(reporte.aplicado);
+        let por_sku = |sku: &str| find_by_sku(&c, sku, &r).unwrap().unwrap();
+
+        // El Xeon ya no es procesador de escritorio.
+        let xeon = por_sku("X-1");
+        assert_eq!((xeon.kind, xeon.subcategory), (ComponentKind::Other, Subcategory::ServerCpus));
+        assert_eq!(xeon.department, "PROCESADORES", "el departamento no se toca");
+        // La tarjeta madre gana tipo, subcategoría y lo que dice el texto.
+        let mb = por_sku("MB-1");
+        assert_eq!((mb.kind, mb.subcategory), (ComponentKind::Motherboard, Subcategory::Motherboards));
+        assert_eq!(mb.specs.socket.as_deref(), Some("LGA1700"));
+        assert_eq!(mb.specs.form_factor.as_deref(), Some("MICRO ATX"));
+        // Un SSD en «DD INTERNO» es SSD interno (RF-08, CA-4) y conserva la
+        // capacidad que completa la lista de Excel.
+        let dd = por_sku("DD-1");
+        assert_eq!((dd.kind, dd.subcategory), (ComponentKind::Storage, Subcategory::InternalSsd));
+        assert_eq!(dd.specs.storage_kind, Some(StorageKind::Ssd));
+        assert_eq!(dd.specs.internal, Some(true));
+        assert_eq!((dd.specs.capacity_gb, dd.specs.capacity_raw.as_deref()), (Some(480), Some("480GB")));
+        // La tarjeta de video: la lista dice 8GB, la corrección manual 12GB.
+        let gpu = por_sku("GPU-1");
+        assert_eq!((gpu.kind, gpu.subcategory), (ComponentKind::Gpu, Subcategory::Gpus));
+        assert_eq!(gpu.list_specs.vram.as_deref(), Some("8GB"), "lo que trajo la lista");
+        assert_eq!(gpu.specs.vram.as_deref(), Some("12GB"), "la corrección manda al cargar");
+        assert_eq!(
+            subcolumna(&c, "overrides", "GPU-1"),
+            "{\"specs\":{\"vram\":\"12GB\"}}",
+            "la corrección se escribe tal cual estaba"
+        );
+        // Un departamento que la tabla no conoce: solo texto, y aquí nada.
+        let raro = por_sku("RARO-1");
+        assert_eq!((raro.kind, raro.subcategory), (ComponentKind::Other, Subcategory::Unclassified));
+        // Captura manual: no se reclasifica; la que estaba vacía recibe la
+        // subcategoría de su tipo y la puesta a mano no se toca.
+        let man = por_sku("MAN-1");
+        assert_eq!((man.kind, man.subcategory), (ComponentKind::Ram, Subcategory::Ram));
+        let man2 = por_sku("MAN-2");
+        assert_eq!((man2.kind, man2.subcategory), (ComponentKind::Other, Subcategory::Mice));
+
+        // Aplicar de nuevo no cambia nada: es idempotente.
+        let otra = reclassify_catalog(&mut c, true).unwrap();
+        assert_eq!((otra.cambian_tipo, otra.cambian_subcategoria), (0, 0), "{otra:?}");
+        assert!(otra.cambios.is_empty());
+        assert_eq!(otra.con_correccion_manual, 1);
+    }
+
+    fn subcolumna(c: &Connection, columna: &str, sku: &str) -> String {
+        c.query_row(&format!("SELECT {columna} FROM products WHERE sku = ?1"), params![sku], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// Al aplicar queda una copia `presupuestos.respaldo-<fecha>-<hora>.db`
+    /// junto a la base, con el estado de ANTES del cambio (RF-09, CA-2).
+    #[test]
+    fn maintenance_backup_is_created_next_to_the_database() {
+        let mut c = conn();
+        catalogos_de_prueba(&c);
+        montar_caso_de_fusion(&c);
+        let productos_antes = count_products(&c);
+        let junto = Path::new(c.path().unwrap()).parent().unwrap().to_path_buf();
+
+        let reporte = merge_duplicate_skus(&mut c, true).unwrap();
+        let ruta = PathBuf::from(reporte.respaldo.as_deref().expect("ruta del respaldo"));
+        let nombre = ruta.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(nombre.starts_with("presupuestos.respaldo-") && nombre.ends_with(".db"), "{nombre}");
+        assert_eq!(ruta.parent(), Some(junto.as_path()), "junto a la base");
+        assert!(ruta.exists());
+        let copia = Connection::open(&ruta).unwrap();
+        assert_eq!(count_products(&copia), productos_antes, "el respaldo es de antes");
+        assert!(sku_exists(&copia, "ABC-1,7501234567890").unwrap());
+        assert_eq!(count_products(&c), productos_antes - 1);
+
+        let reporte = reclassify_catalog(&mut c, true).unwrap();
+        let ruta = PathBuf::from(reporte.respaldo.as_deref().expect("ruta del respaldo"));
+        assert!(ruta.exists(), "{}", ruta.display());
+        assert_eq!(ruta.parent(), Some(junto.as_path()));
+        // Dos respaldos dentro del mismo segundo no se pisan.
+        let copia = Connection::open(&ruta).unwrap();
+        assert_eq!(count_products(&copia), productos_antes - 1);
     }
 }
