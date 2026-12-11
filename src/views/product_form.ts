@@ -8,8 +8,14 @@
 // manual o PCH (las de lista se actualizan importando el Excel). Las specs
 // corregidas a mano sobre un SKU de lista quedan protegidas del import y se
 // muestran con candado; "usar lista" regresa al valor que trajo el Excel.
+//
+// La subcategoría se elige de la taxonomía; al escribir la descripción la
+// app sugiere subcategoría, tipo y especificaciones con las mismas reglas de
+// texto que una lista sin departamento, y todo se puede cambiar antes de
+// guardar. Una subcategoría con tipo de ensamble fija ese tipo.
 import { api, NewManualComponent, UpdateComponentInput } from '../api';
-import { ComponentDto, Kind, Offer, Specs } from '../types';
+import { OWN_SUBCATEGORY, findSubcategory, subcategorySelect } from '../taxonomy';
+import { ClassificationSuggestion, ComponentDto, Kind, Offer, Specs, TaxonomyEntry } from '../types';
 import { closeModal, el, modal, money } from '../ui';
 import { Lock, RotateCcw, icon } from '../icons';
 
@@ -192,13 +198,15 @@ export async function openProductForm(opts: ProductFormOptions): Promise<void> {
   const initial = opts.initial ?? null;
   const editing = initial !== null;
 
-  // Cargar catálogos normalizados (marcas y atributos) antes de armar el form
-  const [filters, sockets, ddrs, formFactors, ramForms] = await Promise.all([
+  // Cargar catálogos normalizados (marcas, atributos y taxonomía) antes de
+  // armar el form
+  const [filters, sockets, ddrs, formFactors, ramForms, taxonomy] = await Promise.all([
     api.catalogFilters().catch(() => ({ brands: [], departments: [] })),
     api.listSpecOptions('socket').catch(() => [] as string[]),
     api.listSpecOptions('ddr').catch(() => [] as string[]),
     api.listSpecOptions('form_factor').catch(() => [] as string[]),
     api.listSpecOptions('ram_form').catch(() => [] as string[]),
+    api.catalogTaxonomy().catch(() => [] as TaxonomyEntry[]),
   ]);
   const brands: string[] = filters.brands;
 
@@ -221,6 +229,31 @@ export async function openProductForm(opts: ProductFormOptions): Promise<void> {
     ? [el('span', { class: 'spec-lock-label', title: 'Tipo corregido a mano: protegido del import' },
         icon(Lock, 12), ` Tipo (lista: ${KIND_LABELS[initial.list_kind] ?? initial.list_kind})`)]
     : ['Tipo'];
+
+  /** Fija el tipo del formulario. Uno que no estaba entre las opciones (p. ej.
+   *  «otro» en el alta del catálogo) se agrega; con tipos fijos no aplica. */
+  function setKind(kind: Kind) {
+    if (!opts.fixedKinds && !kinds.includes(kind)) {
+      kinds.push(kind);
+      kindSel.append(el('option', { value: kind }, KIND_LABELS[kind] ?? kind));
+    }
+    kindSel.value = kind;
+  }
+
+  // Subcategoría: la del producto, o «sin clasificar» en alta. Entran las
+  // que no tienen tipo de ensamble y las que lo tienen entre los del
+  // formulario («sin clasificar» ya va primera, fuera de los grupos).
+  const subcategoryLocked = editing && initial.overrides?.subcategory != null;
+  const subcategorySel = subcategorySelect(
+    taxonomy,
+    { value: 'unclassified', label: 'Sin clasificar' },
+    (s) => s.code !== 'unclassified' && (s.kind === null || kinds.includes(s.kind)),
+  );
+  subcategorySel.value = initial?.subcategory ?? 'unclassified';
+  const subcategoryLabel: (Node | string)[] = subcategoryLocked
+    ? [el('span', { class: 'spec-lock-label', title: 'Subcategoría corregida a mano: protegida del import' },
+        icon(Lock, 12), ' Subcategoría corregida a mano')]
+    : ['Subcategoría'];
 
   // Oferta a editar: en modo edición se elige entre las del producto
   // (manual/PCH se escriben directo; las de lista quedan como corrección
@@ -370,19 +403,84 @@ export async function openProductForm(opts: ProductFormOptions): Promise<void> {
   const catalog = { sockets, ddrs, formFactors, ramForms };
   const specZone = el('div', { class: 'form-row' });
   let specCollect = () => ({}) as Record<string, unknown>;
-  function refreshSpecs() {
-    const sameKind = String(kindSel.value) === initial?.kind;
-    const { nodes, collect } = specInputsFor(
-      String(kindSel.value),
-      catalog,
-      sameKind ? initial?.specs ?? {} : {},
-      sameKind ? lock : null,
-    );
+  // Tipo para el que está pintada la zona de especificaciones.
+  let paintedKind = String(kindSel.value);
+  /** Repinta las especificaciones del tipo elegido. `sugeridas` (las de la
+   *  sugerencia de la descripción) solo llena campos vacíos: manda lo que el
+   *  formulario ya trae y lo que el usuario ya capturó. */
+  function refreshSpecs(sugeridas: Record<string, unknown> = {}) {
+    const kind = String(kindSel.value);
+    const sameKind = kind === initial?.kind;
+    const iniciales: Record<string, unknown> = sameKind ? { ...(initial?.specs ?? {}) } : {};
+    for (const [key, value] of Object.entries(sugeridas)) {
+      if (toInputValue(iniciales[key]) === '') iniciales[key] = value;
+    }
+    // Al cambiar de tipo los campos arrancan vacíos (los del tipo anterior no
+    // aplican); sin cambio, se conserva lo capturado.
+    const valores = kind === paintedKind ? { ...iniciales, ...specCollect() } : iniciales;
+    const { nodes, collect } = specInputsFor(kind, catalog, valores as Specs, sameKind ? lock : null);
+    paintedKind = kind;
     specZone.replaceChildren(...nodes);
     specCollect = collect;
   }
-  kindSel.addEventListener('change', refreshSpecs);
+  // El tipo y la subcategoría no pueden contradecirse: al cambiar el tipo,
+  // una subcategoría de otro tipo de ensamble —o sin tipo, si el nuevo tipo
+  // lo tiene— vuelve a la propia del tipo.
+  kindSel.addEventListener('change', () => {
+    const kind = kindSel.value as Kind;
+    const deLaSubcategoria = findSubcategory(taxonomy, subcategorySel.value)?.kind ?? null;
+    if (deLaSubcategoria !== null ? deLaSubcategoria !== kind : kind !== 'other') {
+      subcategorySel.value = OWN_SUBCATEGORY[kind] ?? 'unclassified';
+    }
+    refreshSpecs();
+  });
+  // Elegir una subcategoría con tipo de ensamble fija ese tipo y repinta
+  // sus especificaciones.
+  subcategorySel.addEventListener('change', () => {
+    const kind = findSubcategory(taxonomy, subcategorySel.value)?.kind;
+    if (kind && kinds.includes(kind)) {
+      setKind(kind);
+      refreshSpecs();
+    }
+  });
   refreshSpecs();
+
+  // Sugerencia mientras se escribe la descripción: con un retardo de 300 ms
+  // y a partir de 6 caracteres. El usuario puede cambiar todo antes de guardar.
+  let suggestTimer = 0;
+  desc.addEventListener('input', () => {
+    window.clearTimeout(suggestTimer);
+    const texto = desc.value.trim();
+    if ([...texto].length < 6) return;
+    suggestTimer = window.setTimeout(() => { void aplicarSugerencia(texto); }, 300);
+  });
+  async function aplicarSugerencia(texto: string) {
+    let sugerencia: ClassificationSuggestion;
+    try {
+      sugerencia = await api.suggestClassification(texto);
+    } catch {
+      return; // sin sugerencia: se captura a mano
+    }
+    // Siguió escribiendo mientras llegaba: esa descripción ya no es la actual.
+    if (desc.value.trim() !== texto) return;
+    // Lo que no clasifica nada no sugiere nada.
+    if (sugerencia.subcategory === 'unclassified') return;
+    // En edición solo se sugiere lo que aún está sin clasificar: lo que ya
+    // trae el producto (o lo que el usuario acaba de elegir) se respeta. La
+    // sugerencia es solo de texto y el producto puede venir bien clasificado
+    // por su grupo o su departamento.
+    if (editing && subcategorySel.value !== 'unclassified') return;
+    const kind = sugerencia.kind;
+    // Con tipos fijos solo entra la sugerencia de un tipo admitido; si no
+    // trae tipo de ensamble, solo la subcategoría.
+    if (opts.fixedKinds && !opts.fixedKinds.includes(kind)) {
+      if (kind === 'other') subcategorySel.value = sugerencia.subcategory;
+      return;
+    }
+    setKind(kind);
+    subcategorySel.value = sugerencia.subcategory;
+    refreshSpecs(sugerencia.specs);
+  }
 
   const errorBox = el('p', { class: 'form-error' });
   const submit = el('button', { class: 'btn btn-primary' },
@@ -400,6 +498,7 @@ export async function openProductForm(opts: ProductFormOptions): Promise<void> {
           description: desc.value.trim(),
           brand: brand.value.trim() || null,
           kind: String(kindSel.value),
+          subcategory: subcategorySel.value,
           condition: condition.value as 'nuevo' | 'usado',
           specs: specCollect(),
           supplier: selectedOffer?.supplier ?? null,
@@ -414,6 +513,7 @@ export async function openProductForm(opts: ProductFormOptions): Promise<void> {
           sku: sku.value.trim() || null,
           brand: brand.value.trim() || null,
           kind: String(kindSel.value),
+          subcategory: subcategorySel.value,
           price_amount: price.value,
           price_currency: currency.value as 'USD' | 'MXP',
           condition: condition.value as 'nuevo' | 'usado',
@@ -436,6 +536,7 @@ export async function openProductForm(opts: ProductFormOptions): Promise<void> {
       el('label', {}, 'Proveedor', supplierInfo),
       el('label', {}, 'Condición', condition),
     ),
+    el('div', { class: 'form-row' }, el('label', {}, ...subcategoryLabel, subcategorySel)),
     el('div', { class: 'form-row' }, el('label', {}, 'Descripción', desc)),
     el('div', { class: 'form-row' },
       el('label', {}, 'SKU', sku),

@@ -111,6 +111,52 @@ export interface ClassificationSuggestion {
   specs: Partial<Specs>;
 }
 
+// Herramientas de mantenimiento del catálogo (Ajustes → Avanzado).
+
+/** Una fusión: el SKU duplicado (con coma) desaparece y sus ofertas pasan al que queda. */
+export interface MergeGroup {
+  sku: string;
+  sku_duplicado: string;
+  descripcion: string;
+  ofertas_movidas: string[];
+  ofertas_descartadas: string[];
+  /** El duplicado tenía una corrección manual de oferta que no se conservó. */
+  correccion_descartada: boolean;
+}
+
+export interface MergeReport {
+  aplicado: boolean;
+  /** Ruta de la copia de respaldo; solo al aplicar. */
+  respaldo: string | null;
+  fusiones: MergeGroup[];
+  renombres: { sku: string; sku_anterior: string; descripcion: string }[];
+  /** SKU con coma sin código utilizable: no se tocan. */
+  sin_codigo: number;
+}
+
+export interface ReclassifyChange {
+  sku: string;
+  descripcion: string;
+  tipo_antes: Kind;
+  tipo_despues: Kind;
+  subcategoria_antes: string;
+  subcategoria_despues: string;
+}
+
+export interface ReclassifyReport {
+  aplicado: boolean;
+  respaldo: string | null;
+  total: number;
+  cambian_tipo: number;
+  cambian_subcategoria: number;
+  /** Quedan «sin clasificar» después de la reclasificación. */
+  sin_clasificar: number;
+  /** Con corrección manual: se respetaron. */
+  con_correccion_manual: number;
+  /** Solo las primeras 500. */
+  cambios: ReclassifyChange[];
+}
+
 export interface Component {
   id: string;
   sku: string;

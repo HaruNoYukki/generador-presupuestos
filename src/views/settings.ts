@@ -3,8 +3,12 @@
 // de atributos y títulos con IA.
 import { api } from '../api';
 import { kindLabel } from '../meta';
-import { AlcanceRedondeo, OutOfStockHit, PrecioLista, QuoteSettings, QuoteSettingsDto, RateInfo, Trato, XlsxImportSummary } from '../types';
-import { el, mxn } from '../ui';
+import { subcategoryLabel } from '../taxonomy';
+import {
+  AlcanceRedondeo, MergeReport, OutOfStockHit, PrecioLista, QuoteSettings, QuoteSettingsDto,
+  RateInfo, ReclassifyReport, TaxonomyEntry, Trato, XlsxImportSummary,
+} from '../types';
+import { closeModal, el, modal, mxn } from '../ui';
 import { pct } from './quote_text';
 import { Check, Download, Info, Sparkles, TriangleExclamationPoint, Upload, icon } from '../icons';
 
@@ -13,6 +17,15 @@ import { Check, Download, Info, Sparkles, TriangleExclamationPoint, Upload, icon
 // visible hasta la siguiente importación.
 let lastXlsx: { summary: XlsxImportSummary; at: Date } | null = null;
 let lastCva: { hits: OutOfStockHit[]; at: Date; resumen: string } | null = null;
+
+/** Estado de una herramienta de mantenimiento entre vistas: el último
+ *  informe y si viene de una simulación de esta sesión (solo entonces se
+ *  puede aplicar; al aplicar se consume). */
+interface Memoria<T> { reporte: T | null; simulado: boolean }
+const fusion: Memoria<MergeReport> = { reporte: null, simulado: false };
+const reclasificacion: Memoria<ReclassifyReport> = { reporte: null, simulado: false };
+// El bloque plegado de mantenimiento recuerda si se dejó abierto.
+let mantenimientoAbierto = false;
 
 type SectionId = 'listas' | 'tipo_cambio' | 'cotizacion' | 'atributos' | 'titulos_ia';
 const SECTIONS: { id: SectionId; label: string }[] = [
@@ -101,7 +114,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
     const feedCfg = await api.getCvaFeedConfig().catch(() => null);
     const quoteCfg = await api.getQuoteSettings().catch(() => null);
     const panels: Record<SectionId, HTMLElement> = {
-      listas: sectionListas(info, feedCfg?.cliente ?? ''),
+      listas: sectionListas(info, feedCfg?.cliente ?? '', await api.catalogTaxonomy().catch(() => [] as TaxonomyEntry[])),
       tipo_cambio: sectionTipoCambio(info),
       cotizacion: quoteCfg
         ? sectionCotizacion(quoteCfg)
@@ -136,7 +149,122 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
   // ------------------------------------------------------------------
   // Listas de precios: Excel del proveedor, feed XML de CVA y JSON
   // ------------------------------------------------------------------
-  function sectionListas(info: RateInfo, cliente: string): HTMLElement {
+  /** Una herramienta de mantenimiento del catálogo: título, una línea de
+   *  explicación, «Simular», zona de informe y «Aplicar» —deshabilitado
+   *  hasta que haya una simulación en esta sesión—. Al aplicar se pide
+   *  confirmación y se recarga la lista compartida, como el botón de
+   *  importar Excel. */
+  function herramienta<T>(opts: {
+    titulo: string;
+    explicacion: string;
+    memoria: Memoria<T>;
+    simular: () => Promise<T>;
+    aplicar: () => Promise<T>;
+    resumen: (r: T) => string;
+    detalle: (r: T) => (Node | null)[];
+  }): HTMLElement {
+    const { memoria } = opts;
+    const msg = el('p', { class: 'form-error' });
+    const zona = el('div');
+    const simularBtn = el('button', { class: 'btn btn-outline' }, 'Simular') as HTMLButtonElement;
+    const aplicarBtn = el('button', { class: 'btn btn-primary' }, 'Aplicar') as HTMLButtonElement;
+    let ocupado = false;
+
+    function pintar() {
+      const r = memoria.reporte;
+      simularBtn.disabled = ocupado;
+      aplicarBtn.disabled = ocupado || !memoria.simulado || r === null;
+      // `el` salta los hijos nulos; `replaceChildren` no.
+      zona.replaceChildren(...sinNulos([
+        r === null
+          ? null
+          : el('p', { class: memoria.simulado ? 'muted small' : 'ok-note small' },
+              (memoria.simulado ? 'Simulación, nada ha cambiado · ' : 'Aplicado · ') + opts.resumen(r)),
+        ...(r === null ? [] : opts.detalle(r)),
+      ]));
+    }
+    pintar();
+
+    simularBtn.addEventListener('click', async () => {
+      msg.textContent = '';
+      ocupado = true;
+      pintar();
+      try {
+        memoria.reporte = await opts.simular();
+        memoria.simulado = true;
+      } catch (e) {
+        msg.textContent = String(e);
+      } finally {
+        ocupado = false;
+        pintar();
+      }
+    });
+
+    aplicarBtn.addEventListener('click', () => {
+      const r = memoria.reporte;
+      if (!r || !memoria.simulado || ocupado) return;
+      const confirmar = el('button', { class: 'btn btn-primary' }, 'Aplicar');
+      confirmar.addEventListener('click', async () => {
+        closeModal();
+        ocupado = true;
+        msg.textContent = '';
+        pintar();
+        try {
+          memoria.reporte = await opts.aplicar();
+          // Consumida: para volver a aplicar hay que simular otra vez.
+          memoria.simulado = false;
+          await onChanged();
+        } catch (e) {
+          msg.textContent = String(e);
+        } finally {
+          ocupado = false;
+          pintar();
+        }
+      });
+      modal(`Aplicar: ${opts.titulo}`, el('div', { class: 'form' },
+        el('p', {}, `${opts.resumen(r)}.`),
+        el('p', { class: 'muted small' }, opts.explicacion),
+        el('div', { class: 'form-actions' },
+          el('button', { class: 'btn btn-outline', onclick: closeModal }, 'Cancelar'),
+          confirmar),
+      ));
+    });
+
+    return el('div', { class: 'report-row' },
+      el('h3', {}, opts.titulo),
+      el('p', { class: 'muted small' }, opts.explicacion),
+      el('div', { class: 'toolbar' }, simularBtn, aplicarBtn),
+      msg,
+      zona,
+    );
+  }
+
+  /** Tabla de un informe (el llamador recorta las filas que muestra) y el
+   *  aviso de cuántas faltan. */
+  function tablaMantenimiento(
+    encabezados: string[],
+    filas: (Node | string)[][],
+    total: number,
+  ): (Node | null)[] {
+    return [
+      el('div', { class: 'table-wrap' },
+        el('table', { class: 'catalog-table' },
+          el('thead', {}, el('tr', {}, ...encabezados.map((h) => el('th', {}, h)))),
+          el('tbody', {},
+            ...filas.map((f) => el('tr', {}, ...f.map((celda) => el('td', {}, celda))))))),
+      total > filas.length
+        ? el('p', { class: 'muted small' },
+            `Se muestran ${filas.length} de ${total >= 500 ? 'al menos ' : ''}${total}.`)
+        : null,
+    ];
+  }
+
+  /** El respaldo solo existe al aplicar. */
+  const respaldoDe = (r: { respaldo: string | null }) =>
+    r.respaldo ? ` · respaldo: ${r.respaldo}` : '';
+  const sinNulos = (nodos: (Node | null)[]): Node[] => nodos.filter((n): n is Node => n !== null);
+
+  function sectionListas(info: RateInfo, cliente: string, taxonomy: TaxonomyEntry[]): HTMLElement {
     // Importar Excel: abre el libro, detecta el proveedor por sus
     // encabezados y hace UPSERT por SKU.
     const xlsxMsg = el('p', { class: 'form-error' });
@@ -351,6 +479,81 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
         importBtn,
         importMsg,
       ),
+      // Mantenimiento del catálogo ya guardado. Plegado: uso poco frecuente.
+      (() => {
+        const detalles = el('details', { class: 'card card-fold' },
+          el('summary', {}, 'Avanzado: mantenimiento del catálogo'),
+          el('p', { class: 'muted small' },
+            'Cambios al catálogo ya guardado. «Simular» no modifica nada: muestra lo que haría «Aplicar».'),
+          herramienta<MergeReport>({
+            titulo: 'Fusionar SKU duplicados',
+            explicacion: 'Los SKU de CVA con coma se unifican con su producto. Simular no cambia nada; al aplicar se hace una copia de respaldo.',
+            memoria: fusion,
+            simular: () => api.mergeDuplicateSkus(true),
+            aplicar: () => api.mergeDuplicateSkus(false),
+            resumen: (r) =>
+              `${r.fusiones.length} ${r.fusiones.length === 1 ? 'fusión' : 'fusiones'} · ` +
+              `${r.renombres.length} ${r.renombres.length === 1 ? 'SKU renombrado' : 'SKU renombrados'}` +
+              (r.aplicado ? respaldoDe(r) : ''),
+            // Sin fusiones solo queda el detalle de los renombres (si hay).
+            detalle: (r) => r.fusiones.length === 0
+              ? [el('p', { class: 'muted small' },
+                  r.renombres.length === 0
+                    ? 'Sin SKU duplicados: nada que fusionar.'
+                    : 'Solo quedan SKU por renombrar, sin duplicado con el que fusionar: ' +
+                      r.renombres.slice(0, 50).map((x) => `${x.sku_anterior} → ${x.sku}`).join(', ') +
+                      (r.renombres.length > 50 ? '…' : '.') + ' El respaldo se hace igual.')]
+              : tablaMantenimiento(
+              ['SKU que queda', 'SKU duplicado', 'Ofertas movidas', 'Ofertas descartadas'],
+              r.fusiones.slice(0, 50).map((g) => [
+                // La descripción va en el título: no ensancha la columna.
+                el('div', { title: g.descripcion },
+                  el('span', { class: 'strong' }, g.sku),
+                  g.correccion_descartada
+                    ? el('p', { class: 'sub' },
+                        el('span', { class: 'chip chip-danger', title: 'El SKU duplicado tenía una corrección manual de precio o existencia que no se conservó' },
+                            'corrección descartada'))
+                    : null),
+                el('span', { title: g.descripcion }, g.sku_duplicado),
+                g.ofertas_movidas.join(', ') || '—',
+                g.ofertas_descartadas.join(', ') || '—',
+              ]),
+              r.fusiones.length,
+            ),
+          }),
+          herramienta<ReclassifyReport>({
+            titulo: 'Reclasificar catálogo',
+            explicacion: 'Vuelve a clasificar los productos de lista con la taxonomía. Las correcciones manuales se respetan.',
+            memoria: reclasificacion,
+            simular: () => api.reclassifyCatalog(true),
+            aplicar: () => api.reclassifyCatalog(false),
+            resumen: (r) =>
+              `${r.total} productos · ${r.cambian_tipo} cambian de tipo · ${r.cambian_subcategoria} de subcategoría` +
+              ` · ${r.sin_clasificar} sin clasificar · ${r.con_correccion_manual} con corrección manual` +
+              (r.aplicado ? respaldoDe(r) : ''),
+            detalle: (r) => r.cambios.length === 0
+              ? [el('p', { class: 'muted small' },
+                  r.sin_clasificar > 0
+                    ? `Sin cambios: el catálogo ya está clasificado con la taxonomía; ${r.sin_clasificar} quedan sin clasificar porque ni su grupo ni su texto dicen qué son.`
+                    : 'Sin cambios: el catálogo ya está clasificado con la taxonomía.')]
+              : tablaMantenimiento(
+              ['SKU', 'Antes', 'Después'],
+              r.cambios.slice(0, 50).map((c) => [
+                el('div', {},
+                  el('div', { class: 'strong' }, c.sku),
+                  el('div', { class: 'sub' }, c.descripcion)),
+                `${kindLabel(c.tipo_antes)} · ${subcategoryLabel(taxonomy, c.subcategoria_antes)}`,
+                `${kindLabel(c.tipo_despues)} · ${subcategoryLabel(taxonomy, c.subcategoria_despues)}`,
+              ]),
+              Math.max(r.cambios.length, r.cambian_tipo, r.cambian_subcategoria),
+            ),
+          }),
+          help('Importa antes la lista completa de CVA: la reclasificación sale del grupo que guarda cada importación. Lo que se importó con la versión anterior no trae grupo y se clasifica solo por su texto, así que puede quedar en otra subcategoría; la siguiente importación de CVA lo corrige.'),
+        );
+        detalles.open = mantenimientoAbierto;
+        detalles.addEventListener('toggle', () => { mantenimientoAbierto = detalles.open; });
+        return detalles;
+      })(),
     );
   }
 

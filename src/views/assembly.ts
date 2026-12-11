@@ -1,7 +1,8 @@
 // Vista de ensamble: constructor de equipos con validación en vivo.
 import { api } from '../api';
 import { SLOTS, SlotMeta, kindLabel } from '../meta';
-import { Assembly, AssemblyRefreshReport, AssemblySummary, ComponentDto, CostBreakdown, ValidationReport } from '../types';
+import { categoryOf, subcategorySelect, taxonomyFilters } from '../taxonomy';
+import { Assembly, AssemblyRefreshReport, AssemblySummary, ComponentDto, CostBreakdown, TaxonomyEntry, ValidationReport } from '../types';
 import { closeModal, el, modal, mxn } from '../ui';
 import {
   ArrowUpRight, ChartColumn, Check, ChevronLeft, ChevronRight, Cog, Copy, Globe,
@@ -134,8 +135,12 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
       placeholder: esExtra ? 'Buscar en todo el catálogo…' : `Buscar en ${slot.label.toLowerCase()}…`,
     }) as HTMLInputElement;
 
-    // Filtro por marca (catálogo de marcas de la base)
-    const filters = await api.catalogFilters().catch(() => ({ brands: [] as string[], departments: [] as string[] }));
+    // Filtro por marca (catálogo de marcas de la base) y taxonomía para
+    // los filtros de subcategoría.
+    const [filters, taxonomy] = await Promise.all([
+      api.catalogFilters().catch(() => ({ brands: [] as string[], departments: [] as string[] })),
+      api.catalogTaxonomy().catch(() => [] as TaxonomyEntry[]),
+    ]);
     const brandSel = el('select', { class: 'input' },
       el('option', { value: '' }, 'Todas las marcas'),
       ...filters.brands.map((b) => el('option', { value: b }, b)),
@@ -147,20 +152,38 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
       drawList();
     });
 
-    // Filtro por tipo, solo para extras: su lista abarca todo el catálogo y
-    // allí conviven varios tipos de producto.
-    let kindFilter = '';
-    const kindSel = esExtra
-      ? el('select', { class: 'input' },
-          el('option', { value: '' }, 'Todos los tipos'),
-          ...slot.kinds.map((k) => el('option', { value: k }, kindLabel(k))),
-        ) as HTMLSelectElement
+    // Slots de equipo: filtro por subcategoría, solo las que son del tipo
+    // del slot.
+    let subcategoryFilter = '';
+    const subcategorySel = !esExtra
+      ? subcategorySelect(
+          taxonomy,
+          { value: '', label: 'Todas' },
+          (s) => s.kind !== null && slot.kinds.includes(s.kind),
+        )
       : null;
-    kindSel?.addEventListener('change', () => {
-      kindFilter = kindSel.value;
+    subcategorySel?.addEventListener('change', () => {
+      subcategoryFilter = subcategorySel.value;
       page = 1;
       drawList();
     });
+
+    // Extras: su lista abarca todo el catálogo y allí conviven varios tipos
+    // de producto, así que se filtra por categoría y subcategoría.
+    let extraCategory = '';
+    let extraSubcategory = '';
+    const extraTax = esExtra
+      ? taxonomyFilters(taxonomy, {
+          allCategories: 'Todas las categorías',
+          allSubcategories: 'Todas',
+          onChange: (category, subcategory) => {
+            extraCategory = category;
+            extraSubcategory = subcategory;
+            page = 1;
+            drawList();
+          },
+        })
+      : null;
 
     const list = el('div', { class: 'picker-list' });
     // Orden por defecto: precio de menor a mayor (en MXN para comparar
@@ -238,7 +261,9 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
             c.sku.toUpperCase().includes(q) ||
             c.brand.toUpperCase().includes(q)) &&
           (brandFilter === '' || c.brand === brandFilter) &&
-          (kindFilter === '' || c.kind === kindFilter) &&
+          (subcategoryFilter === '' || c.subcategory === subcategoryFilter) &&
+          (extraCategory === '' || categoryOf(taxonomy, c.subcategory) === extraCategory) &&
+          (extraSubcategory === '' || c.subcategory === extraSubcategory) &&
           // Se ocultan los no seleccionables (sin existencia, o SOLO-CD en
           // slots de equipo): la lista solo ofrece componentes utilizables.
           !blockedForAssembly(c),
@@ -452,8 +477,13 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
       el('div', {},
         el('div', { class: 'picker-search' }, search, clearBtn),
         el('div', { class: 'toolbar' }, el('span', { class: 'muted' }, 'Marca:'), brandSel),
-        kindSel
-          ? el('div', { class: 'toolbar' }, el('span', { class: 'muted' }, 'Tipo:'), kindSel)
+        subcategorySel
+          ? el('div', { class: 'toolbar' }, el('span', { class: 'muted' }, 'Subcategoría:'), subcategorySel)
+          : null,
+        extraTax
+          ? el('div', { class: 'toolbar' },
+              el('span', { class: 'muted' }, 'Categoría:'), extraTax.category,
+              el('span', { class: 'muted' }, 'Subcategoría:'), extraTax.subcategory)
           : null,
         el('div', { class: 'toolbar' }, addNewBtn),
         replaceBanner,

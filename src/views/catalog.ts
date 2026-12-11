@@ -1,14 +1,19 @@
 // Vista del catálogo: exploración, búsqueda, alta manual y edición.
+import { api } from '../api';
+import { categoryOf, subcategoryLabel, taxonomyFilters } from '../taxonomy';
 import { openProductForm } from './product_form';
 import { kindLabel, PICKABLE_KINDS } from '../meta';
-import { ComponentDto } from '../types';
+import { ComponentDto, TaxonomyEntry } from '../types';
 import { el, money, mxn } from '../ui';
 import { Lock, Pencil, Plus, X, icon } from '../icons';
 
 interface CatalogState {
   components: ComponentDto[];
   filterKind: string; // '' = todos los armables
+  filterCategory: string; // '' = todas
+  filterSubcategory: string; // '' = todas
   query: string;
+  taxonomy: TaxonomyEntry[];
 }
 
 export function createCatalogView(
@@ -16,7 +21,9 @@ export function createCatalogView(
   /** Recarga la lista compartida IN-PLACE (misma referencia). */
   refresh: () => Promise<ComponentDto[]>,
 ): HTMLElement {
-  const state: CatalogState = { components, filterKind: '', query: '' };
+  const state: CatalogState = {
+    components, filterKind: '', filterCategory: '', filterSubcategory: '', query: '', taxonomy: [],
+  };
 
   const view = el('section', { class: 'view catalog-view' });
 
@@ -75,13 +82,21 @@ export function createCatalogView(
 
   function filtered(): ComponentDto[] {
     const q = state.query.trim().toUpperCase();
+    // Sin filtro alguno se listan los armables; los tipo «otro» solo
+    // aparecen al filtrar por tipo, categoría, subcategoría o texto (así se
+    // localizan para corregirles el tipo) o con el filtro «Otros».
+    const sinFiltro =
+      state.filterKind === '' && state.filterCategory === '' &&
+      state.filterSubcategory === '' && !q;
     return state.components.filter((c) => {
-      if (state.filterKind === '') {
-        // Sin filtro de tipo se listan los armables; los tipo «otro» solo
-        // aparecen al buscar por texto (así se localizan para corregirles el
-        // tipo) o con el filtro «Otros».
-        if (c.kind === 'other' && !q) return false;
-      } else if (c.kind !== state.filterKind) return false;
+      if (sinFiltro) {
+        if (c.kind === 'other') return false;
+      } else if (state.filterKind !== '' && c.kind !== state.filterKind) return false;
+      // Categoría y subcategoría comparan la subcategoría del producto.
+      if (state.filterCategory !== '' && categoryOf(state.taxonomy, c.subcategory) !== state.filterCategory) {
+        return false;
+      }
+      if (state.filterSubcategory !== '' && c.subcategory !== state.filterSubcategory) return false;
       if (!q) return true;
       return (
         c.sku.toUpperCase().includes(q) ||
@@ -136,7 +151,8 @@ export function createCatalogView(
                 c.stock_ensamble_total === 0 ? el('span', { class: 'chip chip-danger' }, 'AGOTADO') : null,
               ),
               el('div', { class: 'sub' },
-                ...[c.sku, ...specBadges(c)].flatMap((part, i) => (i ? [' · ', part] : [part]))),
+                ...[subcategoryLabel(state.taxonomy, c.subcategory), c.sku, ...specBadges(c)]
+                  .flatMap((part, i) => (i ? [' · ', part] : [part]))),
             ),
             el('td', {}, c.brand),
             el('td', { class: 'col-cond' }, c.condition === 'usado' ? 'Usado' : 'Nuevo'),
@@ -187,6 +203,28 @@ export function createCatalogView(
       tableZone.replaceChildren(renderTable());
     });
 
+    // Categoría y subcategoría. Sin categoría elegida, la lista de
+    // subcategorías trae todas, agrupadas por categoría.
+    const tax = taxonomyFilters(state.taxonomy, {
+      allCategories: 'Todas las categorías',
+      allSubcategories: 'Todas',
+      onChange: (category, subcategory) => {
+        state.filterCategory = category;
+        state.filterSubcategory = subcategory;
+        tableZone.replaceChildren(renderTable());
+      },
+    });
+    // Si la vista se repinta con filtros puestos, los select los reflejan:
+    // elegir la categoría reconstruye la lista de subcategorías.
+    if (state.filterCategory !== '') {
+      const subcategory = state.filterSubcategory;
+      tax.category.value = state.filterCategory;
+      tax.category.dispatchEvent(new Event('change'));
+      state.filterSubcategory = subcategory;
+      tax.subcategory.value = subcategory;
+      tableZone.replaceChildren(renderTable());
+    }
+
     const clearSearch = el('button', { class: 'icon-btn', title: 'Limpiar búsqueda' }, icon(X));
     clearSearch.addEventListener('click', () => {
       state.query = '';
@@ -208,12 +246,20 @@ export function createCatalogView(
     tableZone.replaceChildren(renderTable());
 
     view.replaceChildren(
-      el('div', { class: 'toolbar' }, search, clearSearch, kindSel, manualBtn),
+      el('div', { class: 'toolbar' }, search, clearSearch, kindSel, tax.category, tax.subcategory, manualBtn),
       tableZone,
     );
   }
 
   const tableZone = el('div');
   render();
+  // La taxonomía llega del backend: hasta entonces los filtros de categoría
+  // solo traen «Todas» y la etiqueta del renglón cae en «Sin clasificar».
+  api.catalogTaxonomy()
+    .then((taxonomy) => {
+      state.taxonomy = taxonomy;
+      render();
+    })
+    .catch(() => []);
   return view;
 }

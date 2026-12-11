@@ -16,7 +16,9 @@ import type {
   CvaImportSummary,
   DirectQuote,
   DirectQuoteSummary,
+  MergeReport,
   PrecioLista,
+  ReclassifyReport,
   ProfitReport,
   QuoteData,
   QuoteSettings,
@@ -111,6 +113,11 @@ export const api = {
   /** Sugiere subcategoría, tipo y especificaciones a partir de la descripción. */
   suggestClassification: (descripcion: string) =>
     call<ClassificationSuggestion>('suggest_classification', { descripcion }),
+
+  /** Mantenimiento del catálogo (Ajustes → Avanzado). Con `dryRun` solo
+   *  simulan: no escriben nada ni crean respaldo. */
+  mergeDuplicateSkus: (dryRun: boolean) => call<MergeReport>('merge_duplicate_skus', { dryRun }),
+  reclassifyCatalog: (dryRun: boolean) => call<ReclassifyReport>('reclassify_catalog', { dryRun }),
 
   listSpecOptions: (kind: string) => call<string[]>('list_spec_options', { kind }),
 

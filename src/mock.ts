@@ -4,17 +4,21 @@
 // api.ts enruta a los comandos Rust cuando window.__TAURI_INTERNALS__ existe.
 import { SLOTS } from './meta';
 import { TAXONOMY } from './mockTaxonomy';
+import { OWN_SUBCATEGORY, findSubcategory } from './taxonomy';
 import type {
   AlcanceRedondeo,
   Assembly,
   CartItem,
   AssemblySummary,
   CatalogOverview,
+  ClassificationSuggestion,
   ComponentDto,
+  Kind,
   CostBreakdown,
   DesgloseIva,
   DirectQuote,
   ListLoadStatus,
+  MergeReport,
   PrecioLista,
   ProfitLine,
   ProfitReport,
@@ -22,6 +26,7 @@ import type {
   QuoteSettings,
   QuoteSettingsDto,
   RateInfo,
+  ReclassifyReport,
   ValidationIssue,
   ValidationReport,
 } from './types';
@@ -45,6 +50,12 @@ interface SeedComponent {
   price_override?: { amount: string; currency: 'USD' | 'MXP' } | null;
   /** Corrección manual de existencia (misma protección). */
   stock_override?: number | null;
+  /** Subcategoría puesta a mano en el formulario; sin ella se deduce del
+   *  tipo y de la descripción. */
+  subcategory?: string;
+  /** Corrección manual de la subcategoría sobre un SKU de lista (protegida
+   *  del import, como en el backend). */
+  subcategory_override?: string | null;
 }
 
 // Semilla opcional: en el navegador se intenta leer /data/catalog_seed.json
@@ -406,27 +417,127 @@ function cartReportMock(
  *  trae la suya). Es la de `Subcategory::fallback_for` en Rust, salvo que el
  *  tipo «otro» cae en «Otros»: aquí no hay productos sin clasificar. */
 const SUBCATEGORIA_PROPIA: Record<string, string> = {
-  cpu: 'cpus',
-  motherboard: 'motherboards',
-  ram: 'ram',
-  storage: 'internal_ssd',
-  psu: 'psus',
-  case: 'cases',
-  cooler_air: 'air_coolers',
-  cooler_liquid: 'liquid_coolers',
-  gpu: 'gpus',
-  monitor: 'monitors',
-  keyboard: 'keyboards',
-  mouse: 'mice',
-  keyboard_mouse_kit: 'keyboard_mouse_kits',
-  expansion_card: 'expansion_cards',
-  software: 'software_licenses',
+  ...OWN_SUBCATEGORY,
   other: 'misc',
 };
 
-function subcategoryForKind(kind: string, specs: Record<string, unknown>): string {
+function subcategoryForKind(kind: string, specs: Record<string, unknown>, descripcion = ''): string {
   if (kind === 'storage' && specs.storage_kind === 'hdd') return 'internal_hdd';
+  // Los tipo «otro» de la semilla no traen subcategoría: se deducen del texto.
+  if (kind === 'other') return classifyMock(descripcion) ?? SUBCATEGORIA_PROPIA.other;
   return SUBCATEGORIA_PROPIA[kind] ?? 'unclassified';
+}
+
+/** Reglas de texto mínimas sobre la misma taxonomía, de la más específica a
+ *  la más general. Sirven a la sugerencia de la captura manual y para ubicar
+ *  los tipo «otro» de la semilla. La app de escritorio usa el clasificador de
+ *  Rust (`suggest_classification`), que es más fino. */
+const SUGERENCIAS: [RegExp, string][] = [
+  [/^POWER ?BANK|^CARGADOR/, 'chargers'],
+  [/MICRO ?SD|^MEMORIA SD\b/, 'memory_cards'],
+  [/^MEMORIA USB|DATA TRAVELER/, 'usb_drives'],
+  [/\bEXTERNO\b/, 'external_drives'],
+  [/^GABINETE .*PARA (SSD|SDD|HDD)/, 'drive_enclosures'],
+  [/^QUEMADOR/, 'optical_drives'],
+  [/^MINI PC\b/, 'mini_pcs'],
+  [/\bSWITCH\b/, 'switches'],
+  [/CABLE (DE )?CORRIENTE/, 'power_cables'],
+  [/MOUSEPAD|^PAD PARA TECLADO/, 'mouse_pads'],
+  [/^SILLA/, 'furniture'],
+  [/^ESCRITORIO/, 'desks'],
+  [/^SOPORTE (PARA ESCRITORIO|ACTECK)/, 'mounts'],
+  [/^BOCINAS/, 'speakers'],
+  [/^AUD[IÍ]FONOS|^AURICULARES/, 'headsets'],
+  [/^CAMARA /, 'webcams'],
+  [/^HUB |^ADAPTADOR ACTECK USB/, 'usb_adapters'],
+  [/^ADAPTADOR DE RED WIFI/, 'network_cards'],
+  [/^LECTOR DE MEMORIA|^BRACKET|^BASE ENFRIADORA/, 'computer_accessory'],
+  [/\bTECLADO\b/, 'keyboards'],
+  [/\bMOUSE\b|\bRATON\b/, 'mice'],
+  [/\bMONITOR\b/, 'monitors'],
+  [/\bPROCESADOR\b|\bCPU\b/, 'cpus'],
+  [/TARJETA MADRE|MOTHERBOARD/, 'motherboards'],
+  [/\bFUENTE\b|\bPSU\b/, 'psus'],
+  [/\bGABINETE\b/, 'cases'],
+  [/TARJETA DE VIDEO|GRAFICA|\bGPU\b|\bRTX|\bGTX/, 'gpus'],
+  [/\bMEMORIA\b|SODIMM|\bDIMM\b|\bDDR\d/, 'ram'],
+  [/\bIMPRESORA/, 'printers'],
+  [/\bTONER\b|\bCARTUCHO/, 'printer_supplies'],
+  [/\bLAPTOP\b|\bNOTEBOOK\b/, 'laptops'],
+  [/\bCABLE/, 'cables'],
+  [/\bSSD\b|DISCO DURO|\bHDD\b/, 'internal_ssd'],
+];
+
+function classifyMock(descripcion: string): string | undefined {
+  const texto = descripcion.trim().toUpperCase();
+  return SUGERENCIAS.find(([re]) => re.test(texto))?.[1];
+}
+
+function suggestMock(descripcion: string): ClassificationSuggestion {
+  const texto = descripcion.trim().toUpperCase();
+  const subcategory = classifyMock(descripcion) ?? 'unclassified';
+  const specs: Record<string, unknown> = {};
+  const ddr = texto.match(/\bDDR(\d)\b/)?.[1];
+  if (ddr) specs.ddr = `DDR${ddr}`;
+  const capacidad = texto.match(/(\d+)\s?(GB|TB)\b/);
+  if (capacidad) {
+    specs.capacity_gb = Number(capacidad[1]) * (capacidad[2] === 'TB' ? 1000 : 1);
+    specs.capacity_raw = `${capacidad[1]}${capacidad[2]}`;
+  }
+  if (subcategory === 'psus') {
+    const watts = texto.match(/(\d{3,4})\s?W\b/)?.[1];
+    if (watts) specs.wattage = Number(watts);
+  }
+  return {
+    subcategory,
+    kind: findSubcategory(TAXONOMY, subcategory)?.kind ?? 'other',
+    specs,
+  } as ClassificationSuggestion;
+}
+
+/** Informe del mock para probar la interfaz de mantenimiento: sale del
+ *  propio catálogo del navegador y no cambia nada (la app de escritorio
+ *  hace la fusión y la reclasificación de verdad). */
+function mergeMock(aplicado: boolean): MergeReport {
+  const base = state.components.find((c) => c.source !== 'manual') ?? state.components[0];
+  if (!base) {
+    return { aplicado, respaldo: null, fusiones: [], renombres: [], sin_codigo: 0 };
+  }
+  return {
+    aplicado,
+    respaldo: aplicado ? '/Mock/presupuestos.respaldo-20261211-101500.db' : null,
+    fusiones: [{
+      sku: base.sku,
+      sku_duplicado: `${base.sku},7501234567890`,
+      descripcion: base.description,
+      ofertas_movidas: ['cva'],
+      ofertas_descartadas: [],
+      correccion_descartada: false,
+    }],
+    renombres: [],
+    sin_codigo: 1,
+  };
+}
+
+function reclassifyMock(aplicado: boolean): ReclassifyReport {
+  const cambios = state.components.slice(0, 3).map((c) => ({
+    sku: c.sku,
+    descripcion: c.description,
+    tipo_antes: c.kind as Kind,
+    tipo_despues: c.kind as Kind,
+    subcategoria_antes: 'unclassified',
+    subcategoria_despues: subcategoryForKind(c.kind, c.specs ?? {}, c.description),
+  }));
+  return {
+    aplicado,
+    respaldo: aplicado ? '/Mock/presupuestos.respaldo-20261211-101500.db' : null,
+    total: state.components.length,
+    cambian_tipo: 0,
+    cambian_subcategoria: cambios.length,
+    sin_clasificar: 0,
+    con_correccion_manual: 0,
+    cambios,
+  };
 }
 
 function asDto(c: SeedComponent): ComponentDto {
@@ -445,7 +556,7 @@ function asDto(c: SeedComponent): ComponentDto {
   return {
     ...c,
     specs: c.specs ?? {},
-    subcategory: subcategoryForKind(c.kind, c.specs ?? {}),
+    subcategory: c.subcategory_override ?? c.subcategory ?? subcategoryForKind(c.kind, c.specs ?? {}, c.description),
     price,
     stock,
     supplier: c.supplier ?? 'arroba',
@@ -469,7 +580,7 @@ function asDto(c: SeedComponent): ComponentDto {
         list_stock: stockOverride != null ? sellableBase : null,
       },
     ],
-    overrides: {},
+    overrides: c.subcategory_override ? { subcategory: c.subcategory_override } : {},
     list_kind: c.kind,
     list_specs: c.specs ?? {},
     price_mxp: { amount: toMxp(price, ceilRate(state.rate)), currency: 'MXP' },
@@ -883,6 +994,10 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
     case 'add_manual_component': {
       const input = args.input as Record<string, unknown>;
       const esPch = input.supplier === 'pch';
+      // El tipo es el de la subcategoría si lo trae, y si no el del formulario.
+      const subcategory = typeof input.subcategory === 'string' && input.subcategory !== 'unclassified'
+        ? input.subcategory
+        : undefined;
       const c: SeedComponent = {
         id: crypto.randomUUID(),
         sku: (input.sku as string) || (esPch ? `PCH-${Date.now()}` : `MANUAL-${Date.now()}`),
@@ -890,7 +1005,8 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
         description: input.description as string,
         brand: (input.brand as string) || 'SIN MARCA',
         department: 'CAPTURA MANUAL',
-        kind: input.kind as string,
+        kind: (subcategory && findSubcategory(TAXONOMY, subcategory)?.kind) || (input.kind as string),
+        subcategory,
         condition: (input.condition as 'nuevo' | 'usado') ?? 'usado',
         price: {
           amount: input.price_amount as string,
@@ -913,6 +1029,15 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       c.description = String(input.description).trim();
       c.brand = (input.brand as string) || 'SIN MARCA';
       c.kind = input.kind as string;
+      const subcategory = typeof input.subcategory === 'string' ? input.subcategory : undefined;
+      if (c.source === 'lista') {
+        // Como en el backend: sobre un SKU de lista solo se protege la
+        // subcategoría que difiere de la que le toca.
+        const deLista = subcategoryForKind(c.kind, c.specs ?? {}, c.description);
+        c.subcategory_override = subcategory && subcategory !== deLista ? subcategory : null;
+      } else {
+        c.subcategory = subcategory;
+      }
       c.condition = input.condition as 'nuevo' | 'usado';
       c.specs = (input.specs ?? {}) as Record<string, unknown>;
       const supplier = input.supplier as string | null | undefined;
@@ -1161,6 +1286,12 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
     case 'catalog_taxonomy':
       // Misma taxonomía que el comando de escritorio (copia generada).
       return TAXONOMY;
+    case 'suggest_classification':
+      return suggestMock(String(args.descripcion ?? ''));
+    case 'merge_duplicate_skus':
+      return mergeMock(args.dryRun !== true);
+    case 'reclassify_catalog':
+      return reclassifyMock(args.dryRun !== true);
     case 'catalog_filters': {
       const brands = [...new Set(state.components.map((c) => c.brand))].sort();
       const departments = [...new Set(state.components.map((c) => c.department))].sort();
