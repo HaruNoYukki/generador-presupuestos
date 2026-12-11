@@ -4,10 +4,7 @@
 
 pub mod assembly;
 pub mod cart;
-// El clasificador lo llaman las importaciones de listas desde que se cablean (tarea 8 del plan).
-#[allow(dead_code)]
 pub mod classification;
-#[allow(dead_code)]
 pub mod classification_rules;
 pub mod component;
 pub mod cost;

@@ -17,7 +17,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::db;
-use crate::domain::component::ComponentKind;
+use crate::domain::classification::{classify_cva, kind_of};
 use crate::domain::money::Currency;
 use crate::suppliers::{ParsedProduct, is_codeless, split_code};
 
@@ -27,38 +27,6 @@ pub const FEED_BASE_URL: &str =
 
 /// Clave de la tabla `settings` con el número de cliente.
 pub const SETTING_CLIENTE: &str = "cva_feed_cliente";
-
-/// Grupos de CVA que nos interesan para ENSAMBLES y el tipo que les
-/// corresponde. La consulta se hace con comodín (`grupo=%<nombre>%`) y la
-/// coincidencia (prefijos ≥5 letras, sin acentos) tolera plurales —
-/// «TARJETAS MADRE» casa con «tarjeta madre». Los conteos por grupo del
-/// resultado de importación delatan un nombre que no cuaja.
-pub const ASSEMBLY_GROUPS: &[(&str, ComponentKind)] = &[
-    ("gabinetes", ComponentKind::Case),
-    ("monitores", ComponentKind::Monitor),
-    ("teclado y mouse", ComponentKind::KeyboardMouseKit),
-    ("mouse", ComponentKind::Mouse),
-    ("procesadores", ComponentKind::Cpu),
-    ("tarjeta madre", ComponentKind::Motherboard),
-    ("teclados", ComponentKind::Keyboard),
-    ("video", ComponentKind::Gpu),
-    ("memorias", ComponentKind::Ram),
-    ("discos duros", ComponentKind::Storage),
-    ("energia", ComponentKind::Psu),
-    ("software", ComponentKind::Software),
-];
-
-/// Subgrupo/descripción dentro de memorias y energía que NO es de ensamble
-/// (decisión autorizada: se importa como tipo «otro», vendible solo en
-/// venta individual).
-const NON_ASSEMBLY_KEYWORDS: &[&str] = &[
-    // memorias
-    "MEMORIA USB", "USB", "FLASH", "MICRO SD", "TARJETA SD", "SDXC", "SDHC",
-    "LECTOR", "GRABADOR", "CFEXPRESS", "XQD",
-    // energía
-    "UPS", "NO-BREAK", "NOBREAK", "EXTENSION", "REGULADOR", "SUPRESOR",
-    "PDU", "CARGADOR", "MULTIPACK", "APAGADOR",
-];
 
 /// Etiquetas del `<item>` que NO son sucursales (normalizadas: minúsculas,
 /// sin guiones bajos). Todo entero que aparezca con otra etiqueta se trata
@@ -600,42 +568,6 @@ pub fn query_code(sku: &str) -> &str {
     sku[..corte].trim()
 }
 
-/// Tipo de componente según el grupo de CVA; `None` si no es de los 12 de
-/// ensamble. Coincidencia por prefijos ≥5 letras tolera plurales.
-pub fn kind_for_group(grupo: &str) -> Option<ComponentKind> {
-    let g_tokens: Vec<String> = normalize(grupo).split_whitespace().map(String::from).collect();
-    if g_tokens.is_empty() {
-        return None;
-    }
-    for (name, kind) in ASSEMBLY_GROUPS {
-        let matched = normalize(name).split_whitespace().all(|p| {
-            if p.chars().count() < 5 {
-                return g_tokens.iter().any(|t| t == p);
-            }
-            g_tokens.iter().any(|t| t.starts_with(p) || p.starts_with(t))
-        });
-        if matched {
-            return Some(*kind);
-        }
-    }
-    None
-}
-
-/// ¿El subgrupo/descripción corresponde a algo que NO es de ensamble
-/// (memorias USB, flash, UPS, extensiones…)? → el ítem se importa como
-/// tipo «otro».
-pub fn is_non_assembly(item: &CvaItem) -> bool {
-    let haystack = format!(
-        "{} {} {}",
-        normalize(&item.subgrupo),
-        normalize(&item.descripcion),
-        normalize(&item.solucion),
-    );
-    NON_ASSEMBLY_KEYWORDS
-        .iter()
-        .any(|k| haystack.contains(&normalize(k)))
-}
-
 /// Moneda del feed → Currency. "Dolares" → USD, "Pesos" → MXP.
 pub fn parse_moneda(moneda: &str) -> Currency {
     let m = normalize(moneda);
@@ -646,36 +578,10 @@ pub fn parse_moneda(moneda: &str) -> Currency {
     }
 }
 
-/// Departamento equivalente al taxonomía de arroba: reutiliza TODA la
-/// extracción de specs de `classify_full` (socket, DDR, watts, CON/SIN
-/// FUENTE, capacidades…) y normaliza el departamento mostrado.
-pub fn department_for_group(grupo: &str) -> &'static str {
-    match kind_for_group(grupo) {
-        Some(ComponentKind::Cpu) => "PROCESADORES",
-        Some(ComponentKind::Motherboard) => "MOTHER BOARD",
-        Some(ComponentKind::Ram) => "MEMORIA RAM",
-        Some(ComponentKind::Storage) => "DISCO DURO",
-        Some(ComponentKind::Monitor) => "MONITORES",
-        Some(ComponentKind::Gpu) => "TARJETA DE VIDEO",
-        Some(ComponentKind::Mouse) | Some(ComponentKind::Keyboard) => "PERIFERICOS",
-        // Licencias y add-ons: departamento que classify_full ya reconoce.
-        Some(ComponentKind::Software) => "SOFTWARE",
-        // Gabinetes y fuentes viven en COMPONENTES en la lista de arroba;
-        // el tipo explícito manda vía kind_override.
-        _ => "COMPONENTES",
-    }
-}
-
 /// Convierte un `<item>` en un producto del pipeline de importación.
-/// Precio efectivo = promo si hay (decisión 2); lo no-ensamble de
-/// memorias/energía cae en «otro» (decisión 1); la marca se canoniza
-/// (decisión 3).
+/// Clasifica por el grupo de CVA, con el subgrupo y la solución como
+/// desempate. Precio efectivo = promo si hay; la marca se canoniza.
 pub fn to_parsed_product(item: &CvaItem) -> Result<ParsedProduct, String> {
-    let group_kind = kind_for_group(&item.grupo);
-    let kind = match group_kind {
-        Some(k) if !is_non_assembly(item) => k,
-        _ => ComponentKind::Other,
-    };
     // Precio efectivo = promo SOLO si PrecioDescuento es un número válido;
     // el feed trae el texto «Sin Descuento» cuando no hay promoción.
     let promo_amount = item.promo_price();
@@ -696,15 +602,13 @@ pub fn to_parsed_product(item: &CvaItem) -> Result<ParsedProduct, String> {
         .unwrap_or(item.moneda.as_str()),
     );
 
-    // Specs vía la clasificación existente sobre el departamento equivalente.
-    let dept = department_for_group(&item.grupo);
     // Identidad del SKU: lo que va antes de la primera coma (o el SKU final
     // que fijó `resolve_repeated`). La clasificación ve el SKU limpio: el
     // sufijo de la coma ocultaría las reglas por terminación (WOF, BOX).
     let partido = split_code(&item.codigo_fabricante);
     let sku = item.sku_final.clone().unwrap_or_else(|| partido.sku.clone());
-    let (_kind_classified, specs) =
-        crate::suppliers::classify_full(dept, &item.descripcion, &partido.sku);
+    let subcategory = classify_cva(&item.grupo, &item.descripcion, Some(&item.subgrupo), Some(&item.solucion));
+    let specs = crate::suppliers::extract_specs(subcategory, &item.descripcion, &partido.sku);
 
     let brand = {
         let b = canonicalize_brand(&item.marca);
@@ -720,12 +624,13 @@ pub fn to_parsed_product(item: &CvaItem) -> Result<ParsedProduct, String> {
         barcode: partido.barcode,
         description: item.descripcion.trim().to_string(),
         brand,
-        // Taxonomía de arroba: el maestro muestra el mismo catálogo de
-        // departamentos sin importar el proveedor.
-        department: dept.to_string(),
+        // El departamento guardado es el grupo de CVA: es el dato que trae.
+        department: item.grupo.trim().to_string(),
         price_amount,
         price_currency: currency,
         on_promotion: promo_amount.is_some(),
+        kind: kind_of(subcategory),
+        subcategory,
         specs,
         supplier: "cva".to_string(),
         offer_stocks: item.offer_stocks(),
@@ -733,8 +638,6 @@ pub fn to_parsed_product(item: &CvaItem) -> Result<ParsedProduct, String> {
         stock_individual: item.stock_individual(),
         // Sin existencia para ensamble pero sí para venta: solo sirve suelto.
         cd_only: item.stock_ensamble() == 0 && item.stock_individual() > 0,
-        // El tipo del grupo de CVA manda sobre la clasificación por texto.
-        kind_override: Some(kind),
         // La clave de CVA identifica a la publicación exacta.
         supplier_key: Some(item.clave.clone()),
     })
@@ -901,7 +804,8 @@ pub(crate) const SAMPLE_FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 mod tests {
     use super::*;
     use chrono::Timelike;
-    use crate::domain::component::Specs;
+    use crate::domain::component::{ComponentKind, Specs};
+    use crate::domain::taxonomy::Subcategory;
 
     #[test]
     fn parses_items_promos_and_branches() {
@@ -933,7 +837,10 @@ mod tests {
         let items = parse_xml(SAMPLE_FEED).unwrap();
 
         let cpu = to_parsed_product(&items[0]).unwrap();
-        assert_eq!(cpu.kind_override, Some(ComponentKind::Cpu));
+        assert_eq!(cpu.kind, ComponentKind::Cpu);
+        assert_eq!(cpu.subcategory, Subcategory::Cpus);
+        assert_eq!(cpu.specs.socket.as_deref(), Some("AM4"));
+        assert_eq!(cpu.specs.includes_cooler, Some(true), "«CON DISIPADOR»");
         assert_eq!(cpu.brand, "AMD");
         // Precio efectivo = promo (decisión 2).
         assert_eq!(cpu.price_amount, Decimal::from_str_exact("72.63").unwrap());
@@ -947,20 +854,23 @@ mod tests {
         assert_eq!(cpu.department, "PROCESADORES");
 
         let psu = to_parsed_product(&items[1]).unwrap();
-        assert_eq!(psu.kind_override, Some(ComponentKind::Psu), "energia con subgrupo fuente");
+        assert_eq!(psu.kind, ComponentKind::Psu);
+        assert_eq!(psu.subcategory, Subcategory::Psus);
         // Marca canónica: sin «(OEM)» (decisión 3).
         assert_eq!(psu.brand, "GIGABYTE");
         assert_eq!(psu.specs.wattage, Some(450), "watts extraídos de la descripción");
         assert_eq!(psu.offer_stocks.get("retail_cdmx"), Some(&4));
 
-        // Memoria USB: importada como «otro» (decisión 1).
+        // Memoria USB: es almacenamiento, no pieza de ensamble.
         let usb = to_parsed_product(&items[3]).unwrap();
-        assert_eq!(usb.kind_override, Some(ComponentKind::Other));
+        assert_eq!(usb.subcategory, Subcategory::UsbDrives);
+        assert_eq!(usb.kind, ComponentKind::Other);
 
         // «Sin Descuento» en PrecioDescuento NO es promo: manda el precio
         // de lista y no se registra fila de promoción.
         let ram = to_parsed_product(&items[2]).unwrap();
-        assert_eq!(ram.kind_override, Some(ComponentKind::Ram));
+        assert_eq!(ram.kind, ComponentKind::Ram);
+        assert_eq!((ram.specs.ddr.as_deref(), ram.specs.capacity_gb, ram.specs.ram_form.as_deref()), (Some("DDR4"), Some(8), Some("DIMM")));
         assert_eq!(ram.price_amount, Decimal::from_str_exact("18.50").unwrap());
         assert!(!ram.on_promotion);
         assert!(items[3].promo_row().is_none());
@@ -1073,6 +983,51 @@ mod tests {
         assert!(solo_disp_cd.cd_only);
     }
 
+    /// Un artículo del feed clasifica por su grupo; el subgrupo y la
+    /// solución de CVA solo desempatan cuando el texto no decide.
+    #[test]
+    fn feed_items_classify_by_group_subgrupo_and_solucion() {
+        let clasifica = |grupo: &str, descripcion: &str, subgrupo: &str, solucion: &str| {
+            let mut i = item("CL-1", "COD-1", descripcion, "100", 1);
+            i.grupo = grupo.into();
+            i.subgrupo = subgrupo.into();
+            i.solucion = solucion.into();
+            let p = to_parsed_product(&i).unwrap();
+            (p.kind, p.subcategory)
+        };
+        for (grupo, descripcion, subgrupo, solucion, esperado) in [
+            ("MEMORIAS", "PRUEBA 64GB", "MEMORIA FLASH USB", "", Subcategory::UsbDrives),
+            ("MEMORIAS", "PRUEBA 64GB", "", "", Subcategory::Ram),
+            ("MEMORIAS", "PRUEBA 64GB", "", "SERVIDORES", Subcategory::ServerMemory),
+            ("REDES", "TARJETA DE RED USB INALAMBRICA 150 MBPS", "TARJETAS DE RED", "", Subcategory::NetworkAccessories),
+            ("REDES", "TARJETA DE RED PCI EXPRESS GIGABIT INTEL", "", "", Subcategory::NetworkCards),
+            ("MONITORES", "MONITOR LED 24 PULGADAS HDMI", "", "", Subcategory::Monitors),
+            ("MONITORES", "MONITOR PRUEBA 15 PULGADAS", "", "PUNTO DE VENTA POS", Subcategory::PosMonitors),
+            ("MONITORES", "MONITOR PRUEBA 15 PULGADAS", "", "GAMING", Subcategory::GamingMonitors),
+        ] {
+            assert_eq!(
+                clasifica(grupo, descripcion, subgrupo, solucion),
+                (kind_of(esperado), esperado),
+                "{grupo} / {descripcion} / {subgrupo} / {solucion}"
+            );
+        }
+        // El texto manda sobre el subgrupo: una tarjeta de red inalámbrica
+        // por USB es accesorio de red aunque venga como «tarjeta de red».
+        assert_eq!(clasifica("REDES", "TARJETA DE RED USB INALAMBRICA 150 MBPS", "TARJETAS DE RED", "").1, Subcategory::NetworkAccessories);
+    }
+
+    /// En la vía XML el departamento guardado es el grupo de CVA tal cual.
+    #[test]
+    fn feed_department_is_the_cva_group() {
+        let items = parse_xml(SAMPLE_FEED).unwrap();
+        for i in &items {
+            let p = to_parsed_product(i).unwrap();
+            assert_eq!(p.department, i.grupo.trim(), "{}", i.clave);
+        }
+        assert_eq!(to_parsed_product(&items[1]).unwrap().department, "ENERGIA");
+        assert_eq!(to_parsed_product(&items[2]).unwrap().department, "MEMORIAS");
+    }
+
     #[test]
     fn brand_rule_and_helpers() {
         assert_eq!(canonicalize_brand("ASUS (OEM)"), "ASUS");
@@ -1085,23 +1040,6 @@ mod tests {
 
         assert_eq!(parse_moneda("Dolares"), Currency::Usd);
         assert_eq!(parse_moneda("Pesos"), Currency::Mxp);
-    }
-
-    #[test]
-    fn group_matching_tolerates_plurals() {
-        assert_eq!(kind_for_group("PROCESADORES"), Some(ComponentKind::Cpu));
-        assert_eq!(kind_for_group("Video"), Some(ComponentKind::Gpu));
-        assert_eq!(kind_for_group("TARJETAS MADRE"), Some(ComponentKind::Motherboard));
-        assert_eq!(kind_for_group("TARJETA MADRE"), Some(ComponentKind::Motherboard));
-        assert_eq!(kind_for_group("TECLADO Y MOUSE"), Some(ComponentKind::KeyboardMouseKit));
-        assert_eq!(kind_for_group("TECLADOS"), Some(ComponentKind::Keyboard));
-        assert_eq!(kind_for_group("GABINETES"), Some(ComponentKind::Case));
-        assert_eq!(kind_for_group("MEMORIAS"), Some(ComponentKind::Ram));
-        assert_eq!(kind_for_group("DISCOS DUROS"), Some(ComponentKind::Storage));
-        assert_eq!(kind_for_group("ENERGIA"), Some(ComponentKind::Psu));
-        assert_eq!(kind_for_group("SOFTWARE"), Some(ComponentKind::Software));
-        // «impresoras» no es grupo de ensamble.
-        assert_eq!(kind_for_group("IMPRESORAS"), None);
     }
 
     #[test]
@@ -1393,7 +1331,8 @@ mod tests {
         let cable = por_sku("HD-21").unwrap();
         assert_eq!(cable.barcode.as_deref(), Some("7501234567890"));
         assert_eq!(cable.supplier_key.as_deref(), Some("CAB-1"));
-        assert_eq!(cable.kind_override, Some(ComponentKind::Other), "cables no son pieza de ensamble");
+        assert_eq!(cable.subcategory, Subcategory::Cables);
+        assert_eq!(cable.kind, ComponentKind::Other, "los cables no son pieza de ensamble");
         // La clave viaja hasta la oferta del componente.
         assert_eq!(
             cable.into_component().offers[0].supplier_key.as_deref(),
@@ -1406,7 +1345,7 @@ mod tests {
 
         let cpu = por_sku("100-000001WOF").unwrap();
         assert_eq!(cpu.barcode.as_deref(), Some("7501234567890"));
-        assert_eq!(cpu.kind_override, Some(ComponentKind::Cpu));
+        assert_eq!(cpu.kind, ComponentKind::Cpu);
         assert_eq!(
             cpu.specs.includes_cooler,
             Some(false),

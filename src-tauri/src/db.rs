@@ -968,26 +968,43 @@ pub fn list_departments(conn: &Connection) -> rusqlite::Result<Vec<String>> {
 
 /// Inserta o actualiza el MAESTRO de un SKU (datos intrínsecos). La marca y
 /// el departamento se resuelven contra sus tablas catálogo. El `id` se
-/// conserva si el SKU ya existía. `update_details=false` respeta la
-/// descripción/marca existente (importaciones de otros proveedores). Si el
-/// proveedor cambia la descripción de un título ya normalizado con IA, el
-/// marcado vuelve a 'raw' para que la IA lo revise de nuevo.
-pub fn upsert_master(conn: &Connection, c: &Component, update_details: bool) -> rusqlite::Result<()> {
+/// conserva si el SKU ya existía.
+///
+/// `update_details=false` respeta la descripción y la marca existentes
+/// (importaciones de otros proveedores). `clasifica=false` respeta lo que la
+/// lista clasificó —tipo, especificaciones, departamento y subcategoría—:
+/// arroba no clasifica un SKU que ya tiene oferta de CVA, y un título
+/// normalizado con IA no clasifica. Si el proveedor cambia la descripción de
+/// un título ya normalizado con IA, el marcado vuelve a 'raw' para que la IA
+/// lo revise de nuevo.
+pub fn upsert_master(
+    conn: &Connection,
+    c: &Component,
+    update_details: bool,
+    clasifica: bool,
+) -> rusqlite::Result<()> {
     let brand_id = catalog_id(conn, "brands", &c.brand)?;
     let dept_id = catalog_id(conn, "departments", &c.department)?;
     let specs = serde_json::to_string(&c.specs).unwrap_or_else(|_| "{}".into());
     register_spec_values(conn, &c.specs);
+    // Sin clasificar se guarda la subcategoría propia del tipo.
+    let subcategory = if c.subcategory == Subcategory::Unclassified {
+        Subcategory::fallback_for(c.kind, &c.specs)
+    } else {
+        c.subcategory
+    };
     let mut stmt = conn.prepare_cached(
         "INSERT INTO products (id, sku, barcode, description, brand_id, department_id,
-             kind, condition, specs, title_source, updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'raw', datetime('now'))
+             kind, condition, specs, subcategory, title_source, updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?12,'raw', datetime('now'))
          ON CONFLICT(sku) DO UPDATE SET
             barcode        = COALESCE(excluded.barcode, products.barcode),
             description    = CASE WHEN ?10 THEN excluded.description ELSE products.description END,
             brand_id       = CASE WHEN ?10 THEN excluded.brand_id ELSE products.brand_id END,
-            department_id  = CASE WHEN ?10 THEN excluded.department_id ELSE products.department_id END,
-            kind           = CASE WHEN ?10 THEN excluded.kind ELSE products.kind END,
-            specs          = CASE WHEN ?10 AND excluded.specs != '{}' THEN excluded.specs ELSE products.specs END,
+            department_id  = CASE WHEN ?11 THEN excluded.department_id ELSE products.department_id END,
+            kind           = CASE WHEN ?11 THEN excluded.kind ELSE products.kind END,
+            specs          = CASE WHEN ?11 AND excluded.specs != '{}' THEN excluded.specs ELSE products.specs END,
+            subcategory    = CASE WHEN ?11 THEN excluded.subcategory ELSE products.subcategory END,
             title_source   = CASE WHEN ?10 AND excluded.description != products.description
                                   THEN 'raw' ELSE products.title_source END,
             updated_at     = datetime('now')",
@@ -1003,8 +1020,24 @@ pub fn upsert_master(conn: &Connection, c: &Component, update_details: bool) -> 
         serde_json::to_value(c.condition).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default(),
         specs,
         update_details,
+        clasifica,
+        subcategory.code(),
     ])?;
     Ok(())
+}
+
+/// ¿El SKU ya tiene oferta de ese proveedor? Decide quién clasifica: arroba
+/// solo clasifica un SKU que CVA no tiene.
+pub fn has_offer_of(conn: &Connection, sku: &str, supplier: &str) -> rusqlite::Result<bool> {
+    match conn.query_row(
+        "SELECT 1 FROM product_offers WHERE sku = ?1 AND supplier = ?2",
+        params![sku, supplier],
+        |_| Ok(()),
+    ) {
+        Ok(()) => Ok(true),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Inserta o actualiza la OFERTA de un proveedor para un SKU, con su
@@ -2340,14 +2373,14 @@ mod tests {
         original.offer_stocks.insert("a_cen".into(), 5);
         original.stock_ensamble_total = 5;
         original.stock_individual_total = 5;
-        upsert_master(&c, &original, true).unwrap();
+        upsert_master(&c, &original, true, true).unwrap();
         upsert_offer(&c, &original).unwrap();
 
         // Mismo SKU, otros datos (p. ej. lista de precios nueva)
         let mut updated = original.clone();
         updated.description = "Fuente 2027".into();
         updated.price = Money::new(dec!(49.99), Currency::Usd);
-        upsert_master(&c, &updated, true).unwrap();
+        upsert_master(&c, &updated, true, true).unwrap();
         upsert_offer(&c, &updated).unwrap();
 
         assert_eq!(count_products(&c), 1, "mismo SKU = una sola fila");
@@ -2370,7 +2403,7 @@ mod tests {
             p.offer_stocks.insert("a_cen".into(), 1);
             p.stock_ensamble_total = 1;
             p.stock_individual_total = 1;
-            upsert_master(&c, &p, true).unwrap();
+            upsert_master(&c, &p, true, true).unwrap();
             upsert_offer(&c, &p).unwrap();
         }
         assert_eq!(count_products(&c), 2);
@@ -2387,7 +2420,7 @@ mod tests {
         arroba.offer_stocks.insert("a_cen".into(), 5);
         arroba.stock_ensamble_total = 5;
         arroba.stock_individual_total = 5;
-        upsert_master(&c, &arroba, true).unwrap();
+        upsert_master(&c, &arroba, true, true).unwrap();
         upsert_offer(&c, &arroba).unwrap();
         let mut cva = product("SKU-DUP", "80.00", "Fuente compartida");
         cva.supplier = "cva".into();
@@ -2396,7 +2429,7 @@ mod tests {
         cva.offer_stocks.insert("disp_cd".into(), 6);
         cva.stock_ensamble_total = 3;
         cva.stock_individual_total = 9;
-        upsert_master(&c, &cva, false).unwrap();
+        upsert_master(&c, &cva, false, true).unwrap();
         upsert_offer(&c, &cva).unwrap();
 
         let best = find_by_sku(&c, "SKU-DUP", &rate(dec!(19))).unwrap().expect("existe");
@@ -2421,13 +2454,13 @@ mod tests {
         arroba.offer_stocks.insert("a_cen".into(), 5);
         arroba.stock_ensamble_total = 5;
         arroba.stock_individual_total = 5;
-        upsert_master(&c, &arroba, true).unwrap();
+        upsert_master(&c, &arroba, true, true).unwrap();
         upsert_offer(&c, &arroba).unwrap();
         let mut otro = product("SKU-OTRO", "70.00", "Otro");
         otro.offer_stocks.insert("a_cen".into(), 1);
         otro.stock_ensamble_total = 1;
         otro.stock_individual_total = 1;
-        upsert_master(&c, &otro, true).unwrap();
+        upsert_master(&c, &otro, true, true).unwrap();
         upsert_offer(&c, &otro).unwrap();
 
         let r = rate(dec!(19));
@@ -2466,7 +2499,7 @@ mod tests {
         arroba.offer_stocks.insert("a_cen".into(), 5);
         arroba.stock_ensamble_total = 5;
         arroba.stock_individual_total = 5;
-        upsert_master(&c, &arroba, true).unwrap();
+        upsert_master(&c, &arroba, true, true).unwrap();
         upsert_offer(&c, &arroba).unwrap();
         let mut cva = product("SKU-MIX", "2400.00", "Fuente en dólares");
         cva.supplier = "cva".into();
@@ -2474,7 +2507,7 @@ mod tests {
         cva.offer_stocks.insert("disp".into(), 3);
         cva.stock_ensamble_total = 3;
         cva.stock_individual_total = 3;
-        upsert_master(&c, &cva, false).unwrap();
+        upsert_master(&c, &cva, false, true).unwrap();
         upsert_offer(&c, &cva).unwrap();
 
         // T.C. 19: 150 × 19 = 2850 > 2400 → gana cva.
@@ -2499,7 +2532,7 @@ mod tests {
         p.offer_stocks.insert("a_cen".into(), 1);
         p.stock_ensamble_total = 1;
         p.stock_individual_total = 1;
-        upsert_master(&c, &p, true).unwrap();
+        upsert_master(&c, &p, true, true).unwrap();
         upsert_offer(&c, &p).unwrap();
 
         // Nace como candidato 'raw'
@@ -2513,16 +2546,70 @@ mod tests {
         assert_eq!(count_raw_title_candidates(&c), 0);
 
         // Reimportar el mismo SKU sin cambio de descripción NO lo devuelve a raw
-        upsert_master(&c, &p, true).unwrap();
+        upsert_master(&c, &p, true, true).unwrap();
         assert!(list_raw_title_candidates(&c, 10).unwrap().is_empty());
 
         // Si el proveedor CAMBIA la descripción → vuelve a 'raw'
         let mut changed = p.clone();
         changed.description = "TITULO NUEVO DEL PROVEEDOR 2027".into();
-        upsert_master(&c, &changed, true).unwrap();
+        upsert_master(&c, &changed, true, true).unwrap();
         let cand = list_raw_title_candidates(&c, 10).unwrap();
         assert_eq!(cand.len(), 1, "descripción nueva = candidato de nuevo");
         assert_eq!(cand[0].1, "TITULO NUEVO DEL PROVEEDOR 2027");
+    }
+
+    /// Con `clasifica = false` el maestro conserva tipo, especificaciones,
+    /// departamento y subcategoría; la descripción sigue a `update_details`.
+    #[test]
+    fn upsert_master_does_not_classify_when_told_not_to() {
+        let c = conn();
+        let lista = product("SKU-CLAS", "10", "FUENTE DE LISTA");
+        upsert_master(&c, &lista, true, true).unwrap();
+
+        let mut otra = lista.clone();
+        otra.description = "OTRA DESCRIPCION".into();
+        otra.department = "ENERGIA".into();
+        otra.kind = ComponentKind::Case;
+        otra.subcategory = Subcategory::Cases;
+        otra.specs = Specs {
+            includes_psu: Some(false),
+            ..Default::default()
+        };
+
+        // Sin clasificar solo cambia la descripción.
+        upsert_master(&c, &otra, true, false).unwrap();
+        let found = find_by_sku(&c, "SKU-CLAS", &rate(dec!(19))).unwrap().unwrap();
+        assert_eq!(found.description, "OTRA DESCRIPCION");
+        assert_eq!(found.kind, ComponentKind::Psu);
+        assert_eq!(found.specs, lista.specs);
+        assert_eq!(found.department, "TEST");
+        assert_eq!(found.subcategory, Subcategory::Psus);
+        assert_eq!(count_products(&c), 1);
+
+        // Clasificando cambian los cuatro.
+        upsert_master(&c, &otra, true, true).unwrap();
+        let found = find_by_sku(&c, "SKU-CLAS", &rate(dec!(19))).unwrap().unwrap();
+        assert_eq!(found.kind, ComponentKind::Case);
+        assert_eq!(found.specs, otra.specs);
+        assert_eq!(found.department, "ENERGIA");
+        assert_eq!(found.subcategory, Subcategory::Cases);
+    }
+
+    /// `has_offer_of` dice si el SKU ya tiene oferta de ese proveedor: es lo
+    /// que decide si arroba clasifica un SKU.
+    #[test]
+    fn has_offer_of_sees_the_supplier_of_the_sku() {
+        let c = conn();
+        let mut p = product("SKU-OFF", "10", "Fuente");
+        upsert_master(&c, &p, true, true).unwrap();
+        assert!(!has_offer_of(&c, "SKU-OFF", "cva").unwrap(), "sin ofertas todavía");
+        upsert_offer(&c, &p).unwrap();
+        assert!(has_offer_of(&c, "SKU-OFF", "arroba").unwrap());
+        assert!(!has_offer_of(&c, "SKU-OFF", "cva").unwrap(), "arroba no cuenta como CVA");
+        p.supplier = "cva".into();
+        upsert_offer(&c, &p).unwrap();
+        assert!(has_offer_of(&c, "SKU-OFF", "cva").unwrap());
+        assert!(!has_offer_of(&c, "SKU-INEXISTENTE", "cva").unwrap());
     }
 
     #[test]
@@ -2547,7 +2634,7 @@ mod tests {
             form_factor: Some("EEE-ATX".into()),
             ..Default::default()
         };
-        upsert_master(&c, &p, true).unwrap();
+        upsert_master(&c, &p, true, true).unwrap();
         upsert_offer(&c, &p).unwrap();
         assert!(list_spec_options(&c, "socket").unwrap().contains(&"LGA1851".to_string()));
         assert!(list_spec_options(&c, "ddr").unwrap().contains(&"DDR5".to_string()));
@@ -2977,13 +3064,18 @@ mod tests {
         ] {
             let mut p = product(sku, "10", "Producto sin clasificar");
             p.kind = kind;
+            p.subcategory = Subcategory::Unclassified;
             p.specs = specs.clone();
             p.list_kind = kind;
             p.list_specs = specs;
-            upsert_master(&c, &p, true).unwrap();
-            assert_eq!(subcategory_guardada(&c, sku), "", "{sku}: la columna nace vacía");
+            upsert_master(&c, &p, true, true).unwrap();
+            // Sin clasificar, el alta guarda la subcategoría propia del tipo.
+            assert_eq!(subcategory_guardada(&c, sku), esperada.code(), "{sku}: alta");
+            // Un renglón que nunca se clasificó: la columna quedó vacía.
+            c.execute("UPDATE products SET subcategory = '' WHERE sku = ?1", params![sku])
+                .unwrap();
             let cargado = find_by_sku(&c, sku, &rate(dec!(19))).unwrap().unwrap();
-            assert_eq!(cargado.subcategory, esperada, "{sku}");
+            assert_eq!(cargado.subcategory, esperada, "{sku}: columna vacía");
         }
 
         c.execute(
@@ -3005,7 +3097,7 @@ mod tests {
     fn load_products_reads_the_stored_subcategory_and_the_override_wins() {
         let c = conn();
         let p = product("COL-RED", "10", "Tarjeta de red");
-        upsert_master(&c, &p, true).unwrap();
+        upsert_master(&c, &p, true, true).unwrap();
         let carga = || find_by_sku(&c, "COL-RED", &rate(dec!(19))).unwrap().unwrap();
 
         c.execute(
@@ -3039,7 +3131,7 @@ mod tests {
         let mut p = product("CLAVE-1", "10", "Producto de CVA con clave");
         p.supplier = "cva".into();
         p.offers = vec![oferta("cva", "10", Some("AC-1"))];
-        upsert_master(&c, &p, true).unwrap();
+        upsert_master(&c, &p, true, true).unwrap();
         upsert_offer(&c, &p).unwrap();
         let clave = || {
             find_by_sku(&c, "CLAVE-1", &rate(dec!(19)))
@@ -3059,7 +3151,7 @@ mod tests {
         // Un proveedor sin clave la deja vacía.
         let mut s = product("SIN-CLAVE", "10", "Producto de arroba");
         s.offers = vec![oferta("arroba", "10", None)];
-        upsert_master(&c, &s, true).unwrap();
+        upsert_master(&c, &s, true, true).unwrap();
         upsert_offer(&c, &s).unwrap();
         let sin = find_by_sku(&c, "SIN-CLAVE", &rate(dec!(19))).unwrap().unwrap();
         assert_eq!(sin.offers[0].supplier_key, None);
@@ -3076,7 +3168,7 @@ mod tests {
             for (almacen, cantidad) in almacenes {
                 p.offer_stocks.insert((*almacen).to_string(), *cantidad);
             }
-            upsert_master(&c, &p, true).unwrap();
+            upsert_master(&c, &p, true, true).unwrap();
             upsert_offer(&c, &p).unwrap();
         };
         // Vía feed: Disp, CD México y una sucursal.

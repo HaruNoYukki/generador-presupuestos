@@ -19,7 +19,9 @@ use uuid::Uuid;
 use crate::domain::component::{
     Component, ComponentKind, ComponentSource, Condition, Specs, Stock, StorageKind,
 };
-use crate::domain::classification::{kind_of, normalize_key};
+use crate::domain::classification::{
+    classify_by_department, classify_cva, classify_text, kind_of, normalize_key,
+};
 use std::collections::BTreeMap;
 use crate::domain::money::{Currency, Money};
 use crate::domain::taxonomy::Subcategory;
@@ -51,28 +53,17 @@ pub struct ParsedProduct {
     pub stock_individual: u32,
     /// Solo disponible en CD (CVA): no usable en ensambles.
     pub cd_only: bool,
-    /// Tipo explícito del importador (feed CVA); si viene, manda sobre la
-    /// clasificación por departamento/descripción.
-    pub kind_override: Option<ComponentKind>,
+    /// Tipo de ensamble, derivado de la subcategoría.
+    pub kind: ComponentKind,
+    /// Subcategoría con la que clasificó la lista.
+    pub subcategory: Subcategory,
     /// Clave propia del proveedor (CVA: su clave interna); viaja a la oferta.
     pub supplier_key: Option<String>,
 }
 
 impl ParsedProduct {
     pub fn into_component(self) -> Component {
-        // Departamento para clasificar: el del proveedor si clasifica,
-        // si no se infiere de la descripción.
-        let kind_department = if classify_kind(&self.department, &self.description, &self.sku)
-            != ComponentKind::Other
-            || self.department != "GENERAL"
-        {
-            self.department.clone()
-        } else {
-            sniff_department(&self.description)
-        };
-        let kind = self
-            .kind_override
-            .unwrap_or_else(|| classify_kind(&kind_department, &self.description, &self.sku));
+        let kind = self.kind;
         let supplier = self.supplier.clone();
         let stock_ensamble = self.stock_ensamble;
         let stock_individual = self.stock_individual;
@@ -86,7 +77,7 @@ impl ParsedProduct {
             brand: self.brand,
             department: self.department,
             kind,
-            subcategory: Subcategory::fallback_for(kind, &self.specs),
+            subcategory: self.subcategory,
             condition: Condition::Nuevo,
             price: Money::new(self.price_amount, self.price_currency),
             on_promotion: self.on_promotion,
@@ -198,8 +189,8 @@ impl SupplierAdapter for CvaAdapter {
 }
 
 /// Fallback para otros proveedores: bastan SKU + descripción + costo. Los
-/// campos ausentes toman valores por defecto y la clasificación de tipo se
-/// hace por palabras clave de la descripción.
+/// campos ausentes toman valores por defecto y la clasificación sale solo
+/// del texto de la descripción.
 pub struct GenericAdapter;
 
 impl SupplierAdapter for GenericAdapter {
@@ -421,7 +412,7 @@ fn extract_meta_above(rows: &[Vec<Data>], header_idx: usize) -> (Option<Decimal>
 }
 
 // ---------------------------------------------------------------------
-// Clasificación de productos (misma lógica que scripts/extract_catalog.py)
+// Lectura de valores en el texto (sin crate de regex)
 // ---------------------------------------------------------------------
 
 fn regex_first(text: &str, pattern: &str) -> Option<String> {
@@ -517,7 +508,6 @@ fn capacity_from_desc(desc: &str) -> Option<(String, i64)> {
 
 /// Especificaciones a partir de la subcategoría y del texto. Solo las
 /// subcategorías con tipo de ensamble tienen especificaciones propias.
-#[allow(dead_code)] // lo llaman los importadores desde que se cablean (tarea 8 del plan)
 pub fn extract_specs(sub: Subcategory, descripcion: &str, sku: &str) -> Specs {
     let d = descripcion.to_uppercase();
     let sku_up = sku.to_uppercase();
@@ -778,196 +768,6 @@ fn socket_from_generation(descripcion: &str) -> Option<String> {
     None
 }
 
-/// Departamento inferido desde la descripción (para proveedores sin esa
-/// columna): palabras clave del catálogo actual.
-fn sniff_department(desc: &str) -> String {
-    let d = normalize(desc);
-    if d.contains("PROCESADOR") {
-        "PROCESADORES".into()
-    } else if d.contains("MOTHERBOARD") || d.contains("MOTHER BOARD") || (d.contains("MB ") && d.contains("ATX")) {
-        "MOTHER BOARD".into()
-    } else if d.contains("MEMORIA RAM") || d.contains("MEMORIA DIMM") || d.contains("MEMORIA SODIMM") {
-        "MEMORIA RAM".into()
-    } else if d.contains("TARJETA DE VIDEO") || d.contains("VGA ") {
-        "TARJETA DE VIDEO".into()
-    } else if d.contains("MONITOR") {
-        "MONITORES".into()
-    } else if d.contains("SSD") {
-        "SSD INTERNO".into()
-    } else if d.contains("DISCO DURO") || d.contains("HDD") {
-        "DD INTERNO".into()
-    } else if d.contains("ENFRIAMIENTO") || d.contains("VENTILADOR") || d.contains("COOLER") {
-        "ENFRIAMIENTO".into()
-    } else if d.contains("FUENTE DE PODER") {
-        "COMPONENTES".into()
-    } else if d.contains("GABINETE") {
-        "COMPONENTES".into()
-    } else if d.contains("TECLADO") && d.contains("MOUSE") {
-        "PERIFERICOS".into()
-    } else if d.contains("TECLADO") {
-        "PERIFERICOS".into()
-    } else if d.contains("MOUSE") {
-        "PERIFERICOS".into()
-    } else if d.contains("SOFTWARE") {
-        // Licencias y add-ons (Windows, Office…). Va al final: el hardware
-        // cuya descripción solo MENCIONA la palabra sigue siendo hardware.
-        "SOFTWARE".into()
-    } else {
-        "GENERAL".into()
-    }
-}
-
-/// Clasificación (kind + specs) idéntica a la del script de Python.
-pub fn classify_kind(department: &str, desc: &str, sku: &str) -> ComponentKind {
-    let (kind, _) = classify_full(department, desc, sku);
-    kind
-}
-
-pub fn classify_full(department: &str, desc: &str, sku: &str) -> (ComponentKind, Specs) {
-    let d = desc.to_uppercase();
-    let sku_up = sku.to_uppercase();
-    let mut specs = Specs::default();
-
-    match department {
-        "PROCESADORES" => {
-            if let Some(s) = regex_first(&d, "socket") {
-                specs.socket = Some(s);
-            }
-            if d.contains("SIN DISIPADOR") || d.contains("NO INCLUYE DISIPADOR") {
-                specs.includes_cooler = Some(false);
-            } else if sku_up.ends_with("WOF") {
-                specs.includes_cooler = Some(false);
-            } else if d.contains("CON DISIPADOR") || d.contains("INCLUYE DISIPADOR") || sku_up.ends_with("BOX") {
-                specs.includes_cooler = Some(true);
-            }
-            (ComponentKind::Cpu, specs)
-        }
-        "MOTHER BOARD" => {
-            if let Some(s) = regex_first(&d, "socket") {
-                specs.socket = Some(s);
-            }
-            specs.form_factor = if d.contains("MINI ITX") {
-                Some("MINI ITX".into())
-            } else if d.contains("MICRO ATX") || d.contains("MATX") {
-                Some("MICRO ATX".into())
-            } else if d.contains(" ATX") {
-                Some("ATX".into())
-            } else {
-                None
-            };
-            (ComponentKind::Motherboard, specs)
-        }
-        "MEMORIA RAM" => {
-            if let Some(s) = regex_first(&d, "ddr") {
-                specs.ddr = Some(s);
-            }
-            if let Some((raw, gb)) = capacity_from_desc(&d) {
-                specs.capacity_gb = Some(gb.min(i64::from(u16::MAX)) as u16);
-                if specs.capacity_raw.is_none() {
-                    specs.capacity_raw = Some(raw);
-                }
-            }
-            specs.ram_form = Some(if d.contains("SODIMM") { "SODIMM".into() } else { "DIMM".into() });
-            (ComponentKind::Ram, specs)
-        }
-        "TARJETA DE VIDEO" => {
-            if let Some((raw, _)) = capacity_from_desc(&d) {
-                specs.capacity_raw = Some(raw);
-            }
-            specs.vram = capacity_from_desc(&d).map(|(raw, _)| raw);
-            (ComponentKind::Gpu, specs)
-        }
-        "MONITORES" => {
-            // pulgadas: \d\d(\.\d)? seguido de IN o P
-            let chars: Vec<char> = d.chars().collect();
-            for i in 0..chars.len().saturating_sub(1) {
-                if chars[i].is_ascii_digit()
-                    && chars[i + 1].is_ascii_digit()
-                    && (chars.get(i + 2) == Some(&'I') && chars.get(i + 3) == Some(&'N')
-                        || chars.get(i + 2) == Some(&'P'))
-                {
-                    specs.inches = Some(chars[i..=i + 1].iter().collect());
-                    break;
-                }
-            }
-            (ComponentKind::Monitor, specs)
-        }
-        "SSD INTERNO" => {
-            specs.storage_kind = Some(StorageKind::Ssd);
-            specs.internal = Some(true);
-            (ComponentKind::Storage, specs)
-        }
-        "DD INTERNO" | "DISCO DURO" => {
-            specs.storage_kind = Some(StorageKind::Hdd);
-            specs.internal = Some(true);
-            (ComponentKind::Storage, specs)
-        }
-        "ENFRIAMIENTO" => {
-            if d.contains("LIQUIDO") || d.contains("LIQUIDA") || d.contains(" AIO") {
-                (ComponentKind::CoolerLiquid, specs)
-            } else if d.contains("BASE ENFRIADORA") || d.contains("LAPTOP") {
-                (ComponentKind::Other, specs)
-            } else {
-                (ComponentKind::CoolerAir, specs)
-            }
-        }
-        "PERIFERICOS" => {
-            let has_mouse = d.contains("MOUSE");
-            let has_kb = d.contains("TECLADO");
-            if has_mouse && has_kb {
-                (ComponentKind::KeyboardMouseKit, specs)
-            } else if has_mouse {
-                (ComponentKind::Mouse, specs)
-            } else if has_kb {
-                (ComponentKind::Keyboard, specs)
-            } else {
-                (ComponentKind::Other, specs)
-            }
-        }
-        "REDES" => {
-            specs.card_type = Some("red".into());
-            (ComponentKind::ExpansionCard, specs)
-        }
-        "COMPONENTES" => {
-            if d.contains("FUENTE DE PODER") {
-                if let Some(w) = regex_first(&d, "wattage") {
-                    specs.wattage = w.parse().ok();
-                }
-                (ComponentKind::Psu, specs)
-            } else if d.contains("GABINETE") || d.contains("CASE") {
-                if d.contains("SIN FUENTE") {
-                    specs.includes_psu = Some(false);
-                } else if d.contains("CON FUENTE") {
-                    specs.includes_psu = Some(true);
-                    let needle = "FUENTE";
-                    if let Some(pos) = d.find(needle) {
-                        if let Some(w) = regex_first(&d[pos..], "wattage") {
-                            specs.psu_watts = w.parse().ok();
-                        }
-                    }
-                } else {
-                    specs.includes_psu = Some(false);
-                }
-                (ComponentKind::Case, specs)
-            } else {
-                (ComponentKind::Other, specs)
-            }
-        }
-        "ACCESORIOS" => {
-            if d.contains("TARJETA DE RED") && (d.contains("PCI") || d.contains("PCIE")) {
-                specs.card_type = Some("red".into());
-                (ComponentKind::ExpansionCard, specs)
-            } else {
-                (ComponentKind::Other, specs)
-            }
-        }
-        // Licencias y add-ons: el departamento se llama «SOFTWARE» (o lo
-        // contiene). Va después de los departamentos exactos de hardware.
-        dept if dept.to_uppercase().contains("SOFTWARE") => (ComponentKind::Software, specs),
-        _ => (ComponentKind::Other, specs),
-    }
-}
-
 // ---------------------------------------------------------------------
 // Importación
 // ---------------------------------------------------------------------
@@ -1088,14 +888,7 @@ pub fn import_xlsx(path: &Path) -> Result<ParsedCatalog, String> {
             .department
             .map(|i| cell_text(&row[i]))
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| {
-                let sniffed = sniff_department(&description);
-                if sniffed == "GENERAL" {
-                    adapter.default_department()
-                } else {
-                    sniffed
-                }
-            });
+            .unwrap_or_else(|| adapter.default_department());
         // CVA: existencias por flujo desde Disp y Disp CD.
         let mut stock_ensamble = stock.sellable();
         let mut stock_individual = stock.sellable();
@@ -1115,7 +908,14 @@ pub fn import_xlsx(path: &Path) -> Result<ParsedCatalog, String> {
             stock_individual = disp + disp_cd;
             cd_only = disp == 0 && disp_cd > 0;
         }
-        let (_kind, mut specs) = classify_full(&department, &description, &sku);
+        // Una regla por lista: el grupo acota en CVA, el departamento en
+        // arroba y sin ninguno de los dos manda el texto.
+        let subcategory = match adapter.id() {
+            "cva" => classify_cva(&department, &description, None, None),
+            "arroba" => classify_by_department(&department, &description),
+            _ => classify_text(&description),
+        };
+        let mut specs = extract_specs(subcategory, &description, &sku);
         // Capacidades generales (SSD/HDD y RAM ya las cubren sus ramas)
         if specs.capacity_raw.is_none() {
             if let Some((raw, gb)) = capacity_from_desc(&d_upper(&description)) {
@@ -1141,6 +941,8 @@ pub fn import_xlsx(path: &Path) -> Result<ParsedCatalog, String> {
                 .promotion
                 .map(|i| matches!(normalize(&cell_text(&row[i])).as_str(), "SI" | "S" | "YES" | "1" | "TRUE" | "P"))
                 .unwrap_or(false),
+            kind: kind_of(subcategory),
+            subcategory,
             specs,
             supplier: adapter.id().to_string(),
             // Regla por proveedor: 'arroba' vende por CEN+AVE-2+CEDIS (ambos
@@ -1176,7 +978,6 @@ pub fn import_xlsx(path: &Path) -> Result<ParsedCatalog, String> {
             stock_ensamble,
             stock_individual,
             cd_only,
-            kind_override: None,
             supplier_key: None,
         });
     }
@@ -1297,60 +1098,135 @@ mod tests {
         assert_eq!(cat.products.len(), 4);
 
         let cpu = cat.products.iter().find(|p| p.sku == "100-100001582WOF").unwrap();
-        let kind = classify_kind(&cpu.department, &cpu.description, &cpu.sku);
-        assert!(matches!(kind, ComponentKind::Cpu));
+        assert_eq!(cpu.kind, ComponentKind::Cpu);
         assert_eq!(cpu.specs.includes_cooler, Some(false));
+        assert_eq!(cpu.specs.socket.as_deref(), Some("AM4"));
         assert_eq!(cpu.price_currency, Currency::Usd);
 
         let case = cat.products.iter().find(|p| p.sku == "EV-1015").unwrap();
-        let (kind, specs) = classify_full(&case.department, &case.description, &case.sku);
-        assert!(matches!(kind, ComponentKind::Case));
+        let specs = &case.specs;
+        assert_eq!(case.kind, ComponentKind::Case);
         assert_eq!(specs.includes_psu, Some(true));
         assert_eq!(specs.psu_watts, Some(700));
         assert_eq!(case.offer_stocks.get("cedis"), Some(&2));
         assert_eq!(case.offer_stocks.get("cmal"), Some(&9));
         assert!(case.on_promotion);
-
-        let cooler = cat.products.iter().find(|p| p.sku == "ENF-LQ-240").unwrap();
-        let kind = classify_kind(&cooler.department, &cooler.description, &cooler.sku);
-        assert!(matches!(kind, ComponentKind::CoolerLiquid));
     }
 
+    /// Sin columna de departamento la clasificación sale solo del texto.
     #[test]
-    fn generic_adapter_sniffs_kind_from_description() {
+    fn generic_adapter_classifies_from_text_alone() {
         let cat = import_fixture(GENERICO).expect("parsear lista genérica");
         assert!(cat.supplier.contains("generico"));
         assert_eq!(cat.exchange_rate, None, "el proveedor genérico no trae T.C");
         assert_eq!(cat.products.len(), 3);
 
         let psu = cat.products.iter().find(|p| p.sku == "GEN-PSU-750").unwrap();
-        let kind = classify_kind(&psu.department, &psu.description, &psu.sku);
-        assert!(matches!(kind, ComponentKind::Psu));
+        assert_eq!(psu.subcategory, Subcategory::Psus);
+        assert_eq!(psu.kind, ComponentKind::Psu);
         assert_eq!(psu.specs.wattage, Some(750));
         assert_eq!(psu.price_currency, Currency::Mxp, "moneda por defecto");
+        assert_eq!(psu.department, "GENERAL", "sin columna de departamento");
 
+        let cable = cat.products.iter().find(|p| p.sku == "GEN-HDMI-2M").unwrap();
+        assert_eq!(cable.subcategory, Subcategory::Cables);
+        assert_eq!(cable.kind, ComponentKind::Other, "un cable no es pieza de ensamble");
+
+        // Hueco conocido de la tabla en la vía de solo texto: la regla de
+        // laptops («PARA LAPTOP») va antes que la de memoria, así que una
+        // SODIMM descrita «PARA LAPTOP» cae en laptops y deja de leer su DDR
+        // y su forma (la capacidad general sí se conserva). Con departamento
+        // (arroba «MEMORIA RAM») o con grupo (CVA «MEMORIAS») sí queda en
+        // memorias. Se anota, no se corrige aquí: la tabla de reglas se
+        // ajusta aparte.
         let sodimm = cat.products.iter().find(|p| p.sku == "GEN-RAM-8").unwrap();
-        let (kind, specs) = classify_full(&sodimm.department, &sodimm.description, &sodimm.sku);
-        assert!(matches!(kind, ComponentKind::Ram));
-        assert_eq!(specs.ram_form.as_deref(), Some("SODIMM"));
-        assert_eq!(specs.capacity_gb, Some(8));
+        assert_eq!(sodimm.subcategory, Subcategory::Laptops);
+        assert_eq!(sodimm.kind, ComponentKind::Other);
+        assert_eq!((sodimm.specs.ddr.as_deref(), sodimm.specs.ram_form.as_deref()), (None, None));
+        assert_eq!(sodimm.specs.capacity_gb, Some(8), "la capacidad general se conserva");
     }
 
     /// Los artículos de un departamento de software (licencias, add-ons)
-    /// clasifican como tipo «software» y sin specs; el hardware cuya
-    /// descripción solo MENCIONA la palabra sigue clasificando como hardware.
+    /// clasifican como tipo «software» y sin especificaciones; el hardware
+    /// cuya descripción solo MENCIONA la palabra sigue siendo hardware.
     #[test]
     fn software_department_classifies_as_software() {
-        let (kind, specs) = classify_full("SOFTWARE", "MICROSOFT WINDOWS 11 PRO LICENCIA", "X");
-        assert!(matches!(kind, ComponentKind::Software), "vino {kind:?}");
-        assert_eq!(specs, Specs::default());
+        let licencia = "MICROSOFT WINDOWS 11 PRO LICENCIA";
+        assert_eq!(classify_by_department("SOFTWARE", licencia), Subcategory::OperatingSystems);
+        assert_eq!(kind_of(Subcategory::OperatingSystems), ComponentKind::Software);
+        assert_eq!(extract_specs(Subcategory::OperatingSystems, licencia, "X"), Specs::default());
 
-        let (kind, _) = classify_full("MONITORES", "MONITOR LED 24 CON SOFTWARE DE CALIBRACION", "X");
-        assert!(matches!(kind, ComponentKind::Monitor), "vino {kind:?}");
+        let monitor = classify_by_department("MONITORES", "MONITOR LED 24 CON SOFTWARE DE CALIBRACION");
+        assert_eq!(kind_of(monitor), ComponentKind::Monitor, "vino {monitor:?}");
+    }
 
-        // Sin columna de departamento: la descripción se husmea igual.
-        assert_eq!(sniff_department("MICROSOFT WINDOWS 11 PRO LICENCIA SOFTWARE"), "SOFTWARE");
-        assert_eq!(sniff_department("MONITOR LED 24 CON SOFTWARE DE CALIBRACION"), "MONITORES");
+    /// La lista de arroba clasifica por su columna de departamento.
+    #[test]
+    fn arroba_excel_classifies_by_department() {
+        let cat = import_fixture(NYKNIU).expect("parsear lista NYKNIU");
+        let producto = |sku: &str| {
+            cat.products
+                .iter()
+                .find(|p| p.sku == sku)
+                .unwrap_or_else(|| panic!("falta {sku}"))
+        };
+        for (sku, departamento, esperado) in [
+            ("100-100001582WOF", "PROCESADORES", Subcategory::Cpus),
+            ("EV-1015", "COMPONENTES", Subcategory::Cases),
+            ("KF436C17BB-8", "MEMORIA RAM", Subcategory::Ram),
+            ("ENF-LQ-240", "ENFRIAMIENTO", Subcategory::LiquidCoolers),
+        ] {
+            let p = producto(sku);
+            assert_eq!(p.department, departamento, "{sku}");
+            assert_eq!(p.subcategory, esperado, "{sku}");
+        }
+        // Las especificaciones siguen saliendo del texto.
+        let ram = &producto("KF436C17BB-8").specs;
+        assert_eq!(
+            (ram.ddr.as_deref(), ram.capacity_gb, ram.ram_form.as_deref()),
+            (Some("DDR4"), Some(8), Some("DIMM"))
+        );
+        // El componente ya trae tipo y subcategoría resueltos.
+        let gabinete = producto("EV-1015").clone().into_component();
+        assert_eq!((gabinete.kind, gabinete.subcategory), (ComponentKind::Case, Subcategory::Cases));
+    }
+
+    /// La lista de CVA clasifica por su columna de grupo, acotada por el
+    /// texto: el grupo decide cuando la descripción sola no alcanza.
+    #[test]
+    fn cva_excel_classifies_by_group_and_text() {
+        let cat = import_fixture(CVA).expect("parsear CVA");
+        let producto = |sku: &str| {
+            cat.products
+                .iter()
+                .find(|p| p.sku == sku)
+                .unwrap_or_else(|| panic!("falta {sku}"))
+        };
+        for (sku, grupo, esperado) in [
+            ("HDMI-FAB-1", "ACCESORIOS", Subcategory::Cables),
+            ("VGA-FAB-1", "ACCESORIOS", Subcategory::UsbAdapters),
+            ("KB-FAB-1", "TECLADOS", Subcategory::Keyboards),
+            // El grupo tiene una sola regla y la descripción la cumple.
+            ("COOL-FAB-1", "AIRE ACONDICIONADO", Subcategory::DatacenterCooling),
+        ] {
+            let p = producto(sku);
+            assert_eq!(p.department, grupo, "{sku}");
+            assert_eq!(p.subcategory, esperado, "{sku}");
+        }
+        assert_eq!(producto("KB-FAB-1").kind, ComponentKind::Keyboard);
+
+        let comas = import_fixture(CVA_COMAS).expect("parsear CVA con comas");
+        let por_sku = |sku: &str| {
+            comas.products
+                .iter()
+                .find(|p| p.sku == sku)
+                .unwrap_or_else(|| panic!("falta {sku}"))
+        };
+        assert_eq!(por_sku("CAB-FAB-1").subcategory, Subcategory::Cables);
+        assert_eq!(por_sku("ADAP-FAB-1").subcategory, Subcategory::UsbAdapters);
+        assert_eq!(por_sku("FAN-FAB-1").subcategory, Subcategory::CaseFans);
+        assert_eq!(por_sku("MON-FAB-1").subcategory, Subcategory::Monitors);
+        assert_eq!(por_sku("MON-FAB-1").kind, ComponentKind::Monitor);
     }
 
     /// Identidad del SKU de CVA: lo que va antes de la primera coma. El

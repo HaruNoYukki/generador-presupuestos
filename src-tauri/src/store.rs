@@ -190,7 +190,7 @@ impl AppState {
                             comp.stock_ensamble_total = comp.offer_stocks.values().sum();
                             comp.stock_individual_total = comp.stock_ensamble_total;
                             comp.offers.clear();
-                            db::upsert_master(&conn, &comp, true).expect("seed de productos");
+                            db::upsert_master(&conn, &comp, true, true).expect("seed de productos");
                             db::upsert_offer(&conn, &comp).expect("seed de ofertas");
                         }
                         let _ = db::set_setting(&conn, "list_rate", &seed.exchange_rate.rate.to_string());
@@ -214,7 +214,7 @@ impl AppState {
                         comp.stock_ensamble_total = 0;
                         comp.stock_individual_total = 0;
                         comp.offers.clear();
-                        let _ = db::upsert_master(&conn, &comp, true);
+                        let _ = db::upsert_master(&conn, &comp, true, true);
                         let _ = db::upsert_offer(&conn, &comp);
                     }
                     for a in &legacy.assemblies {
@@ -620,7 +620,10 @@ impl AppState {
             let mut comp = c.clone();
             comp.supplier = supplier.to_string();
             normalize_title(&mut comp.description);
-            db::upsert_master(&tx, &comp, update_details)
+            // CVA clasifica siempre; arroba, solo si el SKU no tiene oferta de CVA.
+            let clasifica = supplier != "arroba"
+                || !db::has_offer_of(&tx, &comp.sku, "cva").map_err(|e| e.to_string())?;
+            db::upsert_master(&tx, &comp, update_details, clasifica)
                 .map_err(|e| format!("upsert_master {}: {e}", comp.sku))?;
             db::upsert_offer(&tx, &comp)
                 .map_err(|e| format!("upsert_offer {}: {e}", comp.sku))?;
@@ -721,7 +724,10 @@ impl AppState {
                 if comp.description != *titulo {
                     comp.description = titulo.clone();
                     normalize_title(&mut comp.description);
-                    db::upsert_master(&self.db, &comp, true).map_err(|e| e.to_string())?;
+                    // Un título no clasifica: tipo, especificaciones,
+                    // departamento y subcategoría se quedan como están, y la
+                    // corrección manual sigue distinguiéndose de la lista.
+                    db::upsert_master(&self.db, &comp, true, false).map_err(|e| e.to_string())?;
                     mejorados += 1;
                 }
             }
@@ -1497,7 +1503,7 @@ impl AppState {
             list_stock: None,
             supplier_key: None,
         }];
-        db::upsert_master(&self.db, &c, true).map_err(|e| e.to_string())?;
+        db::upsert_master(&self.db, &c, true, true).map_err(|e| e.to_string())?;
         db::upsert_offer(&self.db, &c).map_err(|e| e.to_string())?;
         // El catálogo en memoria recibió una copia sin oferta ni existencia
         // (add_manual la crea antes de fijarlas): se recarga desde la base
@@ -1712,7 +1718,8 @@ pub fn parse_uuid(s: &str) -> Result<Uuid, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::component::{ComponentKind, Overrides};
+    use crate::domain::component::{ComponentKind, Overrides, Specs};
+    use crate::domain::taxonomy::Subcategory;
 
     /// Semilla sintética para pruebas (datos inventados, sin precios reales
     /// de proveedores — los fixtures del repo son seguros de publicar).
@@ -2287,6 +2294,227 @@ mod tests {
         assert_eq!(improved2, 3);
         assert_eq!(remaining2, total_raw as usize - 6);
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Un artículo del feed de CVA armado a mano, con existencia en una
+    /// sucursal (sin red).
+    fn item_cva(clave: &str, codigo: &str, grupo: &str, descripcion: &str) -> crate::cva_feed::CvaItem {
+        crate::cva_feed::CvaItem {
+            clave: clave.into(),
+            codigo_fabricante: codigo.into(),
+            descripcion: descripcion.into(),
+            grupo: grupo.into(),
+            marca: "PRUEBA".into(),
+            precio: "100".into(),
+            moneda: "Pesos".into(),
+            sucursales: vec![("RETAIL_CDMX".into(), 3)],
+            ..Default::default()
+        }
+    }
+
+    /// Mete al estado un artículo del feed de CVA por el mismo camino que
+    /// «Actualizar»: `to_parsed_product` y `apply_import`.
+    fn importar_item_cva(
+        state: &mut AppState,
+        item: &crate::cva_feed::CvaItem,
+    ) -> Result<(usize, usize, usize), String> {
+        let parsed = crate::cva_feed::to_parsed_product(item)?;
+        let promos = BTreeMap::from([(parsed.sku.clone(), item.promo_row())]);
+        state.apply_import(
+            vec![parsed.into_component()],
+            None,
+            "2026-12-10".into(),
+            "Feed XML CVA (prueba)".into(),
+            None,
+            Some(&promos),
+        )
+    }
+
+    /// Un SKU que está en arroba y en CVA queda con lo de CVA, aunque la
+    /// importación de arroba venga después.
+    #[test]
+    fn cva_wins_over_arroba_for_a_shared_sku() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let sku = "100-100001582WOF";
+
+        let path = write_fixture(&dir);
+        state.import_xlsx_catalog(&path).unwrap();
+        let arroba = state.find_by_sku(sku).unwrap();
+        assert_eq!((arroba.kind, arroba.subcategory), (ComponentKind::Cpu, Subcategory::Cpus));
+        assert_eq!(arroba.department, "PROCESADORES");
+
+        // CVA publica el mismo SKU como enfriador de aire.
+        let item = item_cva("CL-COMPARTIDO", sku, "VENTILADORES", "DISIPADOR DE AIRE PARA CPU DE PRUEBA 120MM");
+        importar_item_cva(&mut state, &item).unwrap();
+        let cva = state.find_by_sku(sku).unwrap();
+        assert_eq!((cva.kind, cva.subcategory), (ComponentKind::CoolerAir, Subcategory::AirCoolers));
+        assert_eq!(cva.department, "VENTILADORES", "el departamento es el grupo de CVA");
+        let proveedores: Vec<&str> = cva.offers.iter().map(|o| o.supplier.as_str()).collect();
+        assert!(proveedores.contains(&"arroba") && proveedores.contains(&"cva"), "{proveedores:?}");
+
+        // Arroba vuelve a importar: su oferta se actualiza, lo de CVA no se pisa.
+        state.import_xlsx_catalog(&path).unwrap();
+        let despues = state.find_by_sku(sku).unwrap();
+        assert_eq!(
+            (despues.kind, despues.subcategory),
+            (ComponentKind::CoolerAir, Subcategory::AirCoolers)
+        );
+        assert_eq!(despues.department, "VENTILADORES");
+        assert_eq!(despues.offers.len(), 2);
+        assert_eq!(despues.list_kind, ComponentKind::CoolerAir);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Un SKU que solo está en arroba se clasifica con arroba en cada
+    /// importación.
+    #[test]
+    fn arroba_still_classifies_its_own_skus() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let sku = "EV-1015";
+
+        // Una clasificación vieja en la base: la lista la corrige al importar.
+        state
+            .db()
+            .execute(
+                "UPDATE products SET kind = 'gpu', subcategory = 'gpus', specs = '{}' WHERE sku = ?1",
+                rusqlite::params![sku],
+            )
+            .unwrap();
+        assert_eq!(state.find_by_sku(sku).unwrap().kind, ComponentKind::Gpu);
+
+        let path = write_fixture(&dir);
+        state.import_xlsx_catalog(&path).unwrap();
+        let case = state.find_by_sku(sku).unwrap();
+        assert_eq!((case.kind, case.subcategory), (ComponentKind::Case, Subcategory::Cases));
+        assert_eq!(case.specs.psu_watts, Some(700), "las especificaciones vienen de la lista");
+        assert_eq!(case.department, "COMPONENTES");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Una corrección manual de tipo o de especificaciones sobrevive a la
+    /// importación de arroba y a la de CVA.
+    #[test]
+    fn manual_kind_override_survives_both_imports() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let sku = "EV-1015";
+        let case = state.find_by_sku(sku).unwrap();
+        let mut input = edit_input(&case);
+        input.kind = ComponentKind::Other;
+        input.specs.includes_psu = Some(false);
+        let edited = state.update_component(case.id, input).unwrap();
+        assert_eq!(edited.overrides.kind, Some(ComponentKind::Other));
+        assert_eq!(edited.specs.includes_psu, Some(false));
+
+        let path = write_fixture(&dir);
+        state.import_xlsx_catalog(&path).unwrap();
+        let tras_arroba = state.find_by_sku(sku).unwrap();
+        assert_eq!(tras_arroba.kind, ComponentKind::Other, "arroba no pisa el tipo corregido");
+        assert_eq!(tras_arroba.specs.includes_psu, Some(false), "ni la especificación corregida");
+        assert_eq!(tras_arroba.list_kind, ComponentKind::Case);
+
+        let item = item_cva("CL-GAB", sku, "GABINETES", "GABINETE DE PRUEBA ATX SIN FUENTE DE PODER");
+        importar_item_cva(&mut state, &item).unwrap();
+        let tras_cva = state.find_by_sku(sku).unwrap();
+        assert_eq!(tras_cva.kind, ComponentKind::Other, "CVA tampoco pisa el tipo corregido");
+        assert_eq!(tras_cva.specs.includes_psu, Some(false));
+        assert_eq!(tras_cva.overrides.kind, Some(ComponentKind::Other));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Un título normalizado con IA no toca la clasificación: la corrección
+    /// manual sigue distinguiéndose de lo que trajo la lista.
+    #[test]
+    fn ai_titles_do_not_touch_classification() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let case = state.find_by_sku("EV-1015").unwrap();
+        let mut input = edit_input(&case);
+        input.specs.includes_psu = Some(false);
+        let editado = state.update_component(case.id, input).unwrap();
+        assert_eq!(editado.list_specs.includes_psu, Some(true));
+
+        let antes: BTreeMap<String, (ComponentKind, Subcategory, String)> = state
+            .catalog()
+            .components
+            .iter()
+            .map(|c| (c.sku.clone(), (c.kind, c.subcategory, c.department.clone())))
+            .collect();
+        let fetch = |_: &str, entries: &[(String, String)]| {
+            Ok(entries
+                .iter()
+                .map(|(sku, titulo)| (sku.clone(), format!("TITULO IA {titulo}")))
+                .collect())
+        };
+        let (mejorados, _) = state.ai_normalize_titles_with(1000, fetch).expect("lote de IA");
+        assert!(mejorados > 0);
+
+        for c in &state.catalog().components {
+            assert_eq!(
+                (c.kind, c.subcategory, c.department.clone()),
+                antes[&c.sku],
+                "{}",
+                c.sku
+            );
+        }
+        let despues = state.find_by_sku("EV-1015").unwrap();
+        assert!(despues.description.starts_with("TITULO IA"), "{}", despues.description);
+        assert_eq!(despues.list_specs.includes_psu, Some(true), "lo que trajo la lista no cambia");
+        assert_eq!(despues.specs.includes_psu, Some(false), "y la corrección sigue aplicando");
+        assert_eq!(despues.overrides.specs.len(), 1, "{:?}", despues.overrides.specs);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// La captura manual nace con la subcategoría propia del tipo que se
+    /// eligió, y así se guarda.
+    #[test]
+    fn manual_capture_gets_the_subcategory_of_its_kind() {
+        use crate::domain::component::StorageKind;
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let mut esperados = Vec::new();
+        for (n, (kind, specs, esperada)) in [
+            (ComponentKind::Cpu, Specs::default(), Subcategory::Cpus),
+            (
+                ComponentKind::Storage,
+                Specs {
+                    storage_kind: Some(StorageKind::Hdd),
+                    ..Default::default()
+                },
+                Subcategory::InternalHdd,
+            ),
+            (ComponentKind::Storage, Specs::default(), Subcategory::InternalSsd),
+            (ComponentKind::Other, Specs::default(), Subcategory::Unclassified),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let sku = format!("MANUAL-SUB-{n}");
+            let c = state
+                .add_manual_component(NewComponentInput {
+                    description: "PRODUCTO DE PRUEBA CAPTURADO A MANO".into(),
+                    sku: Some(sku.clone()),
+                    brand: None,
+                    kind,
+                    price_amount: "10".into(),
+                    price_currency: crate::domain::money::Currency::Mxp,
+                    condition: crate::domain::component::Condition::Usado,
+                    specs,
+                    supplier: None,
+                    stock: None,
+                })
+                .unwrap();
+            assert_eq!(c.kind, kind);
+            assert_eq!(c.subcategory, esperada, "{sku}");
+            esperados.push((sku, esperada));
+        }
+        let reloaded = AppState::load(Some(SEED), dir.clone());
+        for (sku, esperada) in esperados {
+            assert_eq!(reloaded.find_by_sku(&sku).unwrap().subcategory, esperada, "{sku}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3057,7 +3285,7 @@ mod tests {
         {
             let mut comp = dual.clone();
             comp.supplier = "arroba".into();
-            db::upsert_master(&state.db, &comp, true).unwrap();
+            db::upsert_master(&state.db, &comp, true, true).unwrap();
             use rusqlite::params;
             let conn = &state.db;
             conn.execute(
