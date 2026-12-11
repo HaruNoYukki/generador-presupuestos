@@ -1,18 +1,19 @@
-# Esquema de la base de datos (SQLite) — versión 13
+# Esquema de la base de datos (SQLite) — versión 14
 
 ```mermaid
 erDiagram
     PRODUCTS {
         TEXT id PK "UUID estable (no cambia al actualizar por SKU)"
-        TEXT sku UK "Codigo de Fabricante (SKU mandatorio)"
+        TEXT sku UK "Codigo de Fabricante (SKU mandatorio; en CVA, lo que va antes de la primera coma)"
         TEXT barcode
         TEXT description "Titulo unico normalizado"
         INTEGER brand_id FK "Catalogo de marcas"
         INTEGER department_id FK "Catalogo de departamentos"
         TEXT kind "cpu | motherboard | ram | storage | psu | case | cooler_air | cooler_liquid | gpu | monitor | keyboard | mouse | keyboard_mouse_kit | expansion_card | software | other"
+        TEXT subcategory "v14: codigo de la taxonomia (16 categorias, 123 subcategorias); el tipo de ensamble sale de aqui"
         TEXT condition "nuevo | usado"
         TEXT specs "JSON (diseno acordado): socket, ddr, form_factor, wattage, includes_psu, includes_cooler, ram_form, capacity..."
-        TEXT overrides "JSON (v8): correcciones manuales de kind/specs protegidas del import"
+        TEXT overrides "JSON (v8): correcciones manuales de kind, subcategoria (v14) y specs protegidas del import"
         TEXT title_source "raw | ai | manual (editado a mano: la IA no lo toca)"
         TEXT updated_at
     }
@@ -39,13 +40,14 @@ erDiagram
         TEXT price_amount "Precio de ESTE proveedor"
         TEXT price_currency "USD | MXP"
         INTEGER on_promotion
-        INTEGER cd_only "1 = solo Disp CD (CVA)"
+        INTEGER cd_only "1 = sin existencia de ensamble y si de venta (CVA)"
+        TEXT supplier_key "v14: clave propia del proveedor (la de CVA)"
         TEXT updated_at
     }
 
     WAREHOUSES {
         INTEGER id PK
-        TEXT name UK "a_cen | ave_2 | cedis | cmal | gdl | disp | disp_cd"
+        TEXT name UK "a_cen | ave_2 | cedis | cmal | gdl | disp | disp_cd | retail_cdmx | cdm_mexico | sucursales de CVA"
     }
 
     OFFER_STOCK {
@@ -151,8 +153,10 @@ erDiagram
 - **Snapshots**: `sale_note_lines` congela descripción y precio al momento
   de la venta (correcto contablemente), aunque `products` cambie después.
 - **Stock por flujo**: `offer_stock.stock_ensamble` (arroba: CEN+AVE-2+CEDIS;
-  CVA: Disp) y `offer_stock.stock_individual` (arroba: igual; CVA:
-  Disp + Disp CD).
+  CVA: disponible + CD México + Retail CDMX) y `offer_stock.stock_individual`
+  (arroba: igual; CVA: la suma de todas las sucursales, incluidos disponible
+  y disponible CD). Con el Excel de CVA, que solo trae Disp y Disp CD, la
+  regla da ensamble = Disp y venta = Disp + Disp CD.
 - **Hoja de cotización (v11)**: `assemblies.client_name` y
   `assembly_items.used` son datos de la hoja, no del catálogo: la misma
   pieza puede ir nueva en un ensamble y usada en otro, y la marca sobrevive
@@ -187,3 +191,11 @@ erDiagram
   alimenta «Actualizar»: si la última carga fue hoy, el asistente no vuelve
   a pedir el XLSX. Un import parcial y el refresh por SKU de CVA no tocan
   estas llaves.
+- **Taxonomía del catálogo (v14)**: `products.subcategory` guarda el código
+  de la subcategoría. La migración lo rellena con la subcategoría propia
+  del tipo guardado (los tipo «otro» quedan «sin clasificar»); la siguiente
+  importación o «Reclasificar catálogo» los clasifica con la taxonomía. Una
+  subcategoría corregida a mano vive en `products.overrides`, igual que el
+  tipo. `product_offers.supplier_key` guarda la clave con la que el
+  proveedor publica el SKU (la de CVA), con la que «Actualizar» lo localiza
+  en el feed.

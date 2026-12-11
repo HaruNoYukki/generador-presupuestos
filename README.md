@@ -10,7 +10,7 @@
 ![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=3b4252)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
 ![SQLite](https://img.shields.io/badge/SQLite-WAL%20·%203FN-003B57?logo=sqlite&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-126%20%E2%9C%94-3FB950)
+![Tests](https://img.shields.io/badge/tests-196%20%E2%9C%94-3FB950)
 ![Licencia](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?logo=gnu&logoColor=white)
 
 Aplicación de escritorio para cotizar y vender computadoras armadas **y
@@ -76,12 +76,14 @@ datos, en los recursos del paquete y en `data/`).
 Cada formato de lista es un **adaptador** (`SupplierAdapter`): nombre,
 detección por firma de encabezados y valores por defecto. La lectura del
 Excel (calamine), el mapeo de columnas por nombre (insensible a orden,
-acentos y mayúsculas) y la clasificación de tipos son compartidos.
+acentos y mayúsculas) y la tabla de reglas de clasificación son compartidos;
+cada proveedor entra a esa tabla por su propio campo (CVA por su grupo,
+arroba por su departamento; ver «Taxonomía del catálogo»).
 
 | Adaptador | Formato |
 |---|---|
 | `arroba` | Lista actual: departamento, moneda, promoción, almacenes A-CEN/AVE-2/CEDIS/CMAL/GDL y fila de T.C |
-| `cva` | `.xls` o `.xlsx`: Clave, **Codigo de Fabricante** (SKU), Marca, Grupo, Precio, Moneda, Promos, **Disp** y **Disp CD**, UPC |
+| `cva` | `.xls` o `.xlsx`: Clave, **Codigo de Fabricante** (SKU), Marca, Grupo, Precio, Moneda, Promos, **Disp** y **Disp CD**, UPC. El **SKU es lo que va antes de la primera coma**; lo que sigue solo se guarda si es un **código de barras** (un trozo de 12 a 14 dígitos). La **Clave** de CVA queda con la oferta |
 | `generico` | Fallback: SKU + descripción + costo; el tipo se infiere de la descripción |
 | captura manual | Sin lista: alta a mano desde la app (Catálogo o el picker de ensambles), con existencia propia. Incluye al proveedor **PCH** |
 
@@ -96,11 +98,18 @@ CVA (`lista_precios.xml`). Configura tu **número de cliente** en
 en el portal de CVA. El servicio solo responde de **19:01 a 08:59** — fuera
 de ese horario devuelve la lista vacía (la app lo avisa).
 
-- **Importar grupos de ensamble**: los 11 grupos de interés con
-  `sucursales=1&promos=1&subgpo=1`. Dentro de memorias y energía, lo que no
-  es de ensamble (USB, flash, UPS…) se importa como tipo «otro» — vendible
-  en venta individual y como **extra** de una cotización; no entra a los
-  slots del equipo.
+- **Importar grupos de ensamble**: los 12 grupos de interés con
+  `sucursales=1&promos=1&subgpo=1`. Cada artículo queda en una subcategoría
+  de la taxonomía (ver «Taxonomía del catálogo»), elegida por su grupo
+  y el texto de su descripción, y hereda el tipo de ensamble de esa
+  subcategoría. Lo que no tiene tipo de ensamble (USB, flash, UPS…) se
+  importa como tipo «otro» — vendible en venta individual y como **extra**
+  de una cotización; no entra a los slots del equipo.
+- **Un código, un producto**: si CVA publica el mismo SKU varias veces con
+  la misma descripción, se importa una sola vez (la publicación más barata
+  que tenga existencia). Si el mismo SKU trae descripciones distintas, cada
+  una es un producto y su SKU lleva la clave de CVA entre corchetes
+  (`COD-2 [AC-1]`). Los artículos sin código no se importan.
 - **Precio efectivo = precio de promoción** cuando existe
   (`PrecioDescuento`); la promo queda registrada (descripción, vencimiento,
   unidades) en `offer_promos` como referencia.
@@ -121,6 +130,73 @@ evitar problemas de normalización. Valores nuevos se agregan desde
 Los imports de listas también registran automáticamente cualquier valor
 nuevo que traigan.
 
+## 🗂️ Taxonomía del catálogo
+
+Cada producto tiene una **subcategoría** dentro de una taxonomía fija de
+**16 categorías y 123 subcategorías** (`src-tauri/src/domain/taxonomy.rs`):
+Componentes de cómputo, Periféricos, Pantallas y proyección, Almacenamiento,
+Energía, Redes y telefonía, Impresión y digitalización, Software y servicios,
+Servidores, Seguridad y videovigilancia, Accesorios de cómputo, Punto de
+venta, Equipo armado, Gaming y mobiliario, Hogar y consumo y Otros.
+
+- **El tipo de ensamble sale de la subcategoría**: 24 subcategorías traen un
+  tipo de ensamble (procesador, tarjeta madre, memoria…) y el producto lo
+  hereda. Las demás son tipo «otro»: se venden por separado y pueden ir como
+  extra de una cotización, pero no entran a los slots del equipo. Todos los
+  monitores son tipo monitor, cada uno en su subcategoría; los discos
+  externos y los servidores tienen las suyas.
+- **Navegación**: el Catálogo filtra por categoría y por subcategoría
+  además de por tipo y texto, y cada renglón muestra su subcategoría. El
+  selector de cada slot filtra por las subcategorías de su tipo, y el de
+  Extras por categoría y subcategoría.
+
+**Cómo se clasifica.** El texto de la descripción decide; el grupo de CVA (o
+el departamento de arroba) solo acota a un bloque de reglas, y en CVA el
+subgrupo y la solución solo desempatan. Las reglas están en
+`src-tauri/src/domain/classification_rules.rs` (322 reglas sobre texto
+normalizado: mayúsculas, sin acentos, solo letras y dígitos, un espacio
+entre palabras). Dentro de cada bloque gana la primera regla que cumple.
+
+| Origen | Con qué clasifica |
+|---|---|
+| CVA (feed XML) | Grupo + descripción; subgrupo y solución para desempatar |
+| CVA (Excel) | Grupo + descripción |
+| arroba | Departamento + descripción |
+| Proveedor genérico | Solo la descripción |
+| Captura manual y PCH | Solo la descripción, como **sugerencia** |
+
+- **CVA manda**: si un SKU está en arroba y en CVA, la clasificación (tipo,
+  subcategoría, especificaciones y departamento) es la de CVA; arroba solo
+  clasifica los SKU que le son propios. Título y marca siguen como siempre:
+  arroba los actualiza, CVA no.
+- **Sin regla, sin clasificar**: lo que no cumple ninguna regla queda en
+  «Sin clasificar», que se localiza con el filtro de subcategoría del
+  Catálogo y se corrige a mano.
+- **Las correcciones manuales se respetan**: el tipo, la subcategoría o una
+  especificación editados en el formulario de un SKU de lista se guardan
+  aparte (`overrides`) y ninguna importación los pisa. En la captura manual,
+  al escribir la
+  descripción la app sugiere subcategoría, tipo y especificaciones, y todo
+  se puede cambiar antes de guardar.
+- **Especificaciones desde el texto**: el socket (dicho de forma explícita
+  `LGA1700` o `AM4`, en la forma de CVA `S-1700`, o deducido del chipset de
+  la tarjeta madre o de la generación del procesador), si un gabinete
+  incluye fuente y de cuántos watts, y el tipo de disco (SSD o HDD) salen de
+  la subcategoría y de la descripción.
+
+**Mantenimiento** (Ajustes → Avanzado → Mantenimiento del catálogo). Las dos
+herramientas se **simulan** antes de **aplicarse**, y al aplicar la app deja
+una copia de respaldo de la base junto a ella
+(`presupuestos.respaldo-<fecha>-<hora>.db`):
+
+- **Fusionar SKU duplicados**: los SKU de CVA que se importaron con coma (con
+  la versión anterior) se unifican con su producto: sus ofertas, su código
+  de barras y los renglones de las cotizaciones pasan al SKU sin coma.
+- **Reclasificar catálogo**: vuelve a clasificar los productos de lista con
+  la taxonomía. Importa antes la lista completa de CVA: la reclasificación
+  sale del grupo que guarda cada importación, y lo que se importó con la
+  versión anterior no lo trae.
+
 ## 📦 Inventario multi-proveedor
 
 ```mermaid
@@ -129,7 +205,7 @@ flowchart LR
     FEED["🌐 Feed XML CVA"] --> UPSERT["⤓ UPSERT por SKU"]
     PCH["✍️ Captura manual / PCH"] --> UPSERT
     UPSERT --> DB[("SQLite 💾")]
-    DB --> ENS["🖥️ Ensamble<br/>Retail CDMX + CDM Méx"]
+    DB --> ENS["🖥️ Ensamble<br/>Disp + Retail CDMX + CDM Méx"]
     DB --> IND["🛒 Venta individual<br/>cualquier producto, cualquier sucursal"]
 ```
 
@@ -138,11 +214,14 @@ flowchart LR
 - El catálogo muestra siempre el **menor precio disponible** con su
   procedencia (chip @ o CVA).
 - **Inventario desglosado** por proveedor en la vista Catálogo.
-- **Stock por flujo**:
-  - Ensamble: arroba → CEN+AVE-2+CEDIS; CVA → **Disp** (feed XML: Retail
-    CDMX + CDM México).
-  - Venta individual: arroba → igual; CVA → **Disp + Disp CD** (feed XML:
-    **cualquier sucursal**).
+- **Stock por flujo** (una sola regla, calculada sobre el desglose por
+  almacén):
+  - Ensamble: arroba → CEN+AVE-2+CEDIS; CVA → **disponible + CD México +
+    Retail CDMX**.
+  - Venta individual: arroba → igual; CVA → **la suma de todas las
+    sucursales** (incluye disponible y disponible CD).
+  - Con el Excel de CVA, que no trae sucursales, la regla da lo mismo que
+    siempre: ensamble = Disp; venta = Disp + Disp CD.
 - **Venta individual = cualquier producto con existencias** 🛒 (cámaras,
   cables, memorias USB…): la búsqueda incluye los tipo «otro» y tiene
   **filtro por marca** además del texto (SKU, modelo, descripción o marca).
@@ -162,15 +241,16 @@ flowchart LR
   oferta conserva el último precio conocido pero su existencia queda en 0
   (la genérica puede ser parcial y no barre).
 - **Edición del catálogo**: botón ✎ por renglón. El maestro (descripción,
-  marca, tipo, condición, specs) se edita siempre. Precio y existencia se
+  marca, tipo, subcategoría, condición, specs) se edita siempre. Precio y existencia se
   corrigen por oferta: manual/PCH se escriben directo; en ofertas de lista
   (arroba/cva) quedan como **corrección protegida del import** — útil
   cuando el Excel trae datos incompletos (p. ej. CVA). Con varias ofertas
   se elige cuál editar; "↺ usar lista" revierte al valor importado. Solo
   se protege lo que difiere del valor vigente: si se guarda igual a la
   lista, la próxima importación vuelve a mandar.
-- **Correcciones protegidas del import**: al editar el tipo o las specs de
-  un SKU de lista (p. ej. marcar que un gabinete sí/no incluye fuente), el
+- **Correcciones protegidas del import**: al editar el tipo, la subcategoría
+  o las specs de un SKU de lista (p. ej. marcar que un gabinete sí/no incluye
+  fuente), el
   cambio vive en `overrides` y **ningún import lo pisa**. Solo se protegen
   las claves que difieren de la lista (🔒); el botón "usar lista" regresa
   al valor original y desprotege la clave.
@@ -227,7 +307,8 @@ flowchart LR
 - **Extras en la cotización**: sección «Extras» en Ensamble (paso 1) para
   agregar **cualquier producto del catálogo** — incluidos los tipo «otro» y
   lo que no se puede ensamblar — con cantidad, marca de usado y filtro por
-  tipo. Se venden con la existencia de la venta individual, usan la mejor
+  categoría y subcategoría. Se venden con la existencia de la venta
+  individual, usan la mejor
   oferta y entran al costo, a Ganancias, a la hoja (al final de la tabla,
   antes de la fila de Windows) y a la nota de venta, donde su número de
   serie es opcional.
@@ -273,8 +354,8 @@ flowchart LR
 - **Actualizar cotización** 🔄: botón en toda cotización (preensamble y
   personalizado). El asistente muestra el conteo por proveedor y luego:
   **CVA** se consulta por **feed XML SKU por SKU** para actualizar precios y
-  existencias (Retail CDMX + CDM México para ensamble, todas las sucursales
-  para venta; si no hay componentes CVA se omite sin error); **arroba** pide
+  existencias (disponible + CD México + Retail CDMX para ensamble, todas las
+  sucursales para venta; si no hay componentes CVA se omite sin error); **arroba** pide
   **cargar el XLSX solo si la lista del día no está cargada** (la última
   carga completa se registra con su hora; si ya es de hoy, se usa esa lista
   y el asistente lo avisa; puedes cancelar el archivo y continuar);
@@ -298,8 +379,10 @@ src-tauri/src/
 ├── cva_feed.rs     Consultas e importación al feed XML de CVA
 ├── domain/         Dominio puro: componente, dinero, ensamble, costo,
 │                   ganancias, carrito, notas de venta, precio de la
-│                   cotización (comisión cargada y meses sin intereses)
-│                   y cotizaciones individuales
+│                   cotización (comisión cargada y meses sin intereses),
+│                   cotizaciones individuales, taxonomía del catálogo
+│                   (taxonomy.rs) y clasificador por reglas de texto
+│                   (classification.rs y classification_rules.rs, generado)
 ├── suppliers.rs    Importación de Excel por proveedor (calamine)
 ├── catalog/        Catálogo en memoria (mejor oferta por SKU)
 ├── store.rs        Estado de la app y persistencia
@@ -332,7 +415,9 @@ esquema actual: **v14** — claves foráneas de partidas con borrado en
 cascada, folio de cotización único e índices secundarios; la v14 agrega la
 subcategoría de catálogo del producto y la clave propia del proveedor en la
 oferta). El diagrama
-completo está en [docs/esquema.mmd](docs/esquema.mmd).
+completo está en [docs/esquema.mmd](docs/esquema.mmd). Antes de abrir por
+primera vez una versión que migra la base (como la v14), copia
+`presupuestos.db` a un lugar seguro.
 
 ## 📄 Licencia
 
