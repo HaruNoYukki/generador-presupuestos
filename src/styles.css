@@ -1369,3 +1369,43 @@ details.card-fold[open] > summary { margin-bottom: 10px; }
 
 /* Panel Rendimiento (Ajustes) */
 .perf-table { min-width: 0; }
+
+/* Tarjeta «Módulos de la descripción» (Ajustes → Cotización) */
+.mod-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  margin-bottom: 6px;
+}
+.mod-row.editing {
+  border-color: rgb(var(--c-fuchsia-400) / 0.7);
+  background: rgb(var(--c-fuchsia-400) / 0.06);
+}
+.mod-row.off .mod-titulo { opacity: 0.55; }
+.mod-row .mod-titulo { font-weight: 600; }
+.mod-row .muted.small { margin-left: auto; }
+.mod-row button { flex-shrink: 0; }
+.mod-editor {
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-xl);
+  padding: 12px;
+  margin-top: 10px;
+}
+.mod-editor .mod-texto { width: 100%; resize: vertical; font-family: var(--font-mono); }
+
+/* Vista previa de la hoja: caja blanca con las clases de la hoja real */
+.sheet-preview {
+  background: #ffffff;
+  color: #111111;
+  border-radius: var(--radius-xl);
+  padding: 16px 20px;
+  max-height: 340px;
+  overflow: auto;
+}
+.sheet-preview .q-block-title { font-weight: 700; margin: 14px 0 8px; font-size: 14px; }
+.sheet-preview .q-list { list-style: disc; padding-left: 20px; margin: 0; }
+.sheet-preview .q-list li { margin: 2px 0; }
+.sheet-preview p { margin: 4px 0; }

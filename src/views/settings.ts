@@ -4,9 +4,10 @@
 import { api } from '../api';
 import { kindLabel } from '../meta';
 import { uiPerfSnapshot } from '../perf';
+import { seccionModulos } from './quote_modules_ui';
 import { subcategoryLabel } from '../taxonomy';
 import {
-  AlcanceRedondeo, CatalogOverview, MergeReport, OutOfStockHit, PerfEntry, PrecioLista,
+  AlcanceRedondeo, CatalogOverview, MergeReport, ModulosHojaDto, OutOfStockHit, PerfEntry, PrecioLista,
   QuoteSettings, QuoteSettingsDto, RateInfo, ReclassifyReport, TaxonomyEntry, Trato, XlsxImportSummary,
 } from '../types';
 import { aviso, closeModal, el, modal, mxn, runBusy } from '../ui';
@@ -114,13 +115,16 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
   async function render() {
     const info: RateInfo = await api.getRate();
     const feedCfg = await api.getCvaFeedConfig().catch(() => null);
-    const quoteCfg = await api.getQuoteSettings().catch(() => null);
+    const [quoteCfg, modulosCfg] = await Promise.all([
+      api.getQuoteSettings().catch(() => null),
+      api.getQuoteModulos().catch(() => null),
+    ]);
     const perfPanel = sectionRendimiento();
     const panels: Record<SectionId, HTMLElement> = {
       listas: sectionListas(info, feedCfg?.cliente ?? '', await api.catalogTaxonomy().catch(() => [] as TaxonomyEntry[])),
       tipo_cambio: sectionTipoCambio(info),
       cotizacion: quoteCfg
-        ? sectionCotizacion(quoteCfg)
+        ? sectionCotizacion(quoteCfg, modulosCfg)
         : el('div', { class: 'settings-panel' },
             el('p', { class: 'form-error' }, 'No se pudieron cargar los ajustes de la cotización.')),
       atributos: await sectionAtributos(),
@@ -609,9 +613,9 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
   }
 
   // ------------------------------------------------------------------
-  // Cotización: pagos a meses (comisión y plazos) y datos de la hoja
+  // Cotización: pagos a meses (comisión y plazos), módulos y datos de la hoja
   // ------------------------------------------------------------------
-  function sectionCotizacion(cfg: QuoteSettingsDto): HTMLElement {
+  function sectionCotizacion(cfg: QuoteSettingsDto, modulosCfg: ModulosHojaDto | null): HTMLElement {
     // Pagos a meses: la comisión mensual del proveedor y los plazos activos.
     const tasa = el('input', {
       class: 'input',
@@ -632,10 +636,42 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
     const paintMeses = () => {
       const activos = mesesBoxes.filter((m) => m.box.checked).length;
       mesesCount.textContent = activos === 0
-        ? ' (ninguno activo)'
+        ? ' (apagados)'
         : ` (${activos} activo${activos === 1 ? '' : 's'})`;
     };
     paintMeses();
+
+    // Interruptor de meses sin intereses (decisión A): sin plazos activos
+    // = apagados; no hay una bandera aparte en los datos. Al apagar se
+    // destildan los plazos y se deshabilitan — conservando su valor — la
+    // comisión, el redondeo y su alcance; al encender se restauran los
+    // plazos que había (o 3 y 6 si no había ninguno).
+    let interruptorMeses = cfg.meses.length > 0;
+    const plazosPrevios: number[] = [...cfg.meses];
+    const swMeses = el('input', { type: 'checkbox', checked: interruptorMeses }) as HTMLInputElement;
+    const pintarEstadoMeses = () => {
+      for (const { n, box } of mesesBoxes) {
+        box.disabled = !swMeses.checked;
+        box.checked = swMeses.checked && plazosPrevios.includes(n);
+      }
+      tasa.disabled = !swMeses.checked;
+      redondearCentena.disabled = !swMeses.checked;
+      syncAlcanceDisabled();
+      paintMeses();
+    };
+    swMeses.addEventListener('change', () => {
+      if (!swMeses.checked) {
+        // Recordar los plazos activos antes de apagar.
+        plazosPrevios.length = 0;
+        for (const { n, box } of mesesBoxes) if (box.checked) plazosPrevios.push(n);
+      } else if (plazosPrevios.length === 0) {
+        plazosPrevios.push(3, 6);
+      }
+      interruptorMeses = swMeses.checked;
+      pintarEstadoMeses();
+      repintarVista();
+      modulosUI?.repintarVista();
+    });
 
     // Datos que salen en la hoja.
     const razon = el('input', { class: 'input', value: cfg.razon_social }) as HTMLInputElement;
@@ -691,17 +727,24 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
       ),
     );
     const syncAlcanceDisabled = () => {
-      for (const r of alcanceRadios) r.input.disabled = !redondearCentena.checked;
-      alcanceWrap.classList.toggle('muted', !redondearCentena.checked);
+      // El alcance sigue al redondeo y también al interruptor de meses.
+      for (const r of alcanceRadios) r.input.disabled = !swMeses.checked || !redondearCentena.checked;
+      alcanceWrap.classList.toggle('muted', !swMeses.checked || !redondearCentena.checked);
     };
+    // Estado inicial según el interruptor (tasa, redondeo y alcance).
+    pintarEstadoMeses();
 
-    /** Ajustes tal como están capturados en el formulario. */
+    /** Ajustes tal como están capturados en el formulario. Sin el
+     *  interruptor los plazos van vacíos (meses apagados); lo demás
+     *  conserva su valor aunque esté deshabilitado. */
     const leer = (): QuoteSettings => ({
       tasa_mensual: tasa.value.trim(),
-      meses: mesesBoxes
-        .filter((m) => m.box.checked)
-        .map((m) => m.n)
-        .sort((a, b) => a - b),
+      meses: swMeses.checked
+        ? mesesBoxes
+            .filter((m) => m.box.checked)
+            .map((m) => m.n)
+            .sort((a, b) => a - b)
+        : [],
       trato: trato.value as Trato,
       razon_social: razon.value,
       rfc: rfc.value,
@@ -761,8 +804,18 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
     for (const control of [tasa, razon, rfc, trato]) control.addEventListener('input', repintarVista);
     for (const { box } of mesesBoxes) {
       box.addEventListener('change', () => {
+        // Los plazos elegidos se recuerdan para el interruptor.
+        const n = mesesBoxes.find((m) => m.box === box)?.n;
+        if (n !== undefined) {
+          if (box.checked && !plazosPrevios.includes(n)) plazosPrevios.push(n);
+          if (!box.checked) {
+            const i = plazosPrevios.indexOf(n);
+            if (i >= 0) plazosPrevios.splice(i, 1);
+          }
+        }
         paintMeses();
         repintarVista();
+        modulosUI?.repintarVista();
       });
     }
     redondearCentena.addEventListener('change', () => {
@@ -770,14 +823,25 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
       repintarVista();
     });
     for (const { input } of alcanceRadios) input.addEventListener('change', repintarVista);
+    trato.addEventListener('change', () => modulosUI?.repintarVista());
+
+    // Módulos de la descripción (tarjeta propia, en quote_modules_ui.ts).
+    const modulosUI = modulosCfg
+      ? seccionModulos(modulosCfg, {
+          trato: () => trato.value as Trato,
+          conMsi: () => swMeses.checked && mesesBoxes.some((m) => m.box.checked),
+        })
+      : null;
 
     const msg = el('p', { class: 'form-error' });
     const save = el('button', { class: 'btn btn-primary' }, 'Guardar');
-    save.addEventListener('click', async () => {
+    save.addEventListener('click', () => runBusy(save, async () => {
       msg.textContent = '';
       msg.className = 'form-error';
-      save.disabled = true;
       try {
+        // Un solo botón (decisión N): primero los módulos; si fallan, no se
+        // guardan los pagos y el editor queda como está.
+        const guardadosModulos = await api.setQuoteModulos(modulosUI!.leer());
         const guardado = await api.setQuoteSettings(leer());
         // Lo guardado manda: plazos ordenados, RFC en mayúsculas, sin espacios.
         razon.value = guardado.razon_social;
@@ -786,15 +850,19 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
         redondearCentena.checked = guardado.redondear_centena;
         for (const r of alcanceRadios) r.input.checked = r.value === guardado.redondear_alcance;
         syncAlcanceDisabled();
+        // El interruptor refleja lo guardado (sin plazos = apagado) y el
+        // editor de módulos se recarga con lo normalizado.
+        swMeses.checked = guardado.meses.length > 0;
+        pintarEstadoMeses();
+        modulosUI?.repintarVista();
+        void guardadosModulos;
         vista.replaceChildren(...filasDeVista(guardado.vista_previa));
         msg.className = 'ok-note';
         msg.textContent = 'Ajustes guardados. La hoja del paso 3 los usa desde ahora.';
       } catch (e) {
         msg.textContent = String(e);
-      } finally {
-        save.disabled = false;
       }
-    });
+    }));
 
     const hoy = cfg.meses.length > 0
       ? `${Math.max(...cfg.meses)} × ${pct(cfg.tasa_mensual)} = ${pct(cfg.vista_previa.comision_pct)}`
@@ -805,6 +873,13 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
         el('h3', {}, 'Pagos a meses'),
         el('p', { class: 'muted small' },
           'Comisión que cobra el proveedor de pagos por cada mes de diferimiento y plazos que ofrece la hoja.'),
+        el('div', { class: 'form-row' },
+          el('label', { class: 'filter-check' },
+            swMeses,
+            ' Ofrecer meses sin intereses'),
+        ),
+        el('p', { class: 'muted small' },
+          'Apagado: la hoja va al precio de Ganancias, en un solo pago, sin descuento de contado.'),
         el('div', { class: 'form-row' },
           el('label', {}, 'Comisión mensual del proveedor (%)', tasa),
         ),
@@ -824,15 +899,17 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
         el('p', { class: 'muted small' }, 'Vista previa con un precio base de ', el('strong', {}, '$10,000.00'), ':'),
         vista,
         help(
-          'El precio de la cotización trae cargada la comisión del proveedor para el plazo más largo que tengas activo ' +
-          `(hoy ${hoy}). A meses se paga ese precio en partes iguales, sin intereses; de contado se descuenta ese mismo ` +
-          'porcentaje y queda el precio base de Ganancias. Para que el descuento regrese exacto al precio base, el precio ' +
-          'se carga dividiendo entre (1 − comisión): sumar y restar el mismo porcentaje no regresa al original.' +
-          ' Si activas el redondeo a la centena superior, puedes aplicarlo a preensambles, a personalizados o a ambos ' +
-          '(las ventas individuales no se redondean); el total de la hoja sube al siguiente múltiplo de $100 y el ' +
-          'descuento de contado mantiene el porcentaje exacto sobre ese total.',
+          `El precio trae cargada la comisión del plazo más largo activo (hoy ${hoy}). ` +
+          'Sin meses sin intereses no hay carga ni descuento: se paga en una sola exhibición. ' +
+          'El redondeo a la centena solo aplica con meses activos.',
         ),
       ),
+      ...(modulosUI ? [modulosUI.node] : modulosCfg === null
+        ? [el('div', { class: 'card' },
+            el('h3', {}, 'Módulos de la descripción'),
+            el('p', { class: 'form-error' },
+              'No se pudieron cargar los módulos de la descripción.'))]
+        : []),
       el('div', { class: 'card' },
         el('h3', {}, 'Datos que salen en la cotización'),
         el('p', { class: 'muted small' },
