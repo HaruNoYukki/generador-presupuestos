@@ -12,5 +12,6 @@ pub mod direct_quote;
 pub mod money;
 pub mod profit;
 pub mod quote;
+pub mod quote_modules;
 pub mod sale;
 pub mod taxonomy;
