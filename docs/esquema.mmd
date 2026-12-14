@@ -59,13 +59,15 @@ erDiagram
 
     ASSEMBLIES {
         TEXT id PK "UUID"
-        TEXT name
+        TEXT name "Referencia (decisión A): en plantilla es su nombre"
         TEXT created_at "Base de la vigencia"
         TEXT quote_type "preensamble | personalizado"
         INTEGER in_fabrication "1 = no caduca, puede vender"
         TEXT quote_number UK "DDMMAA-NC"
         TEXT based_on "Origen de personalizados"
         TEXT client_name "v11: cliente al que va dirigida la hoja (NULL = sin capturar)"
+        TEXT attended_by "v15: quién atiende esta cotización (NULL = sin capturar)"
+        TEXT archived_at "v15: fecha de archivado (NULL = no archivada)"
         TEXT confirmed_at
     }
 
@@ -81,7 +83,7 @@ erDiagram
     SALE_NOTES {
         TEXT number PK "DDMMAAAA-NC"
         TEXT quote_number "Cotizacion ligada"
-        TEXT assembly_id FK "NULL = venta individual"
+        TEXT assembly_id "Referencia informativa a assemblies.id (NO es FK; el borrado lo impide el store)"
         TEXT direct_quote_id FK "v12: cotizacion individual de origen"
         TEXT created_at
     }
@@ -90,8 +92,9 @@ erDiagram
         TEXT id PK "v12: cotizacion individual (carrito de ventas)"
         TEXT quote_number UK "DDMMAA-NC, contador compartido con ensambles"
         TEXT client_name
-        TEXT attended_by
+        TEXT attended_by "Quién atiende (v12)"
         TEXT note_number "Ultima nota emitida (bloquea el borrado)"
+        TEXT archived_at "v15: fecha de archivado (NULL = no archivada)"
         TEXT created_at
         TEXT updated_at
     }
@@ -134,7 +137,7 @@ erDiagram
     WAREHOUSES ||--o{ OFFER_STOCK : ""
     ASSEMBLIES ||--o{ ASSEMBLY_ITEMS : "partidas (3FN)"
     PRODUCTS ||--o{ ASSEMBLY_ITEMS : ""
-    ASSEMBLIES ||--o{ SALE_NOTES : "flujo 1: ensambles"
+    ASSEMBLIES ..o{ SALE_NOTES : "flujo 1: referencia informativa (sin FK)"
     DIRECT_QUOTES ||--o{ DIRECT_QUOTE_ITEMS : "carrito (v12)"
     PRODUCTS ||--o{ DIRECT_QUOTE_ITEMS : ""
     DIRECT_QUOTES ||--o{ SALE_NOTES : "flujo 2: ventas individuales"

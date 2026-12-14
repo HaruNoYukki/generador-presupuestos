@@ -10,7 +10,7 @@
 ![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=3b4252)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
 ![SQLite](https://img.shields.io/badge/SQLite-WAL%20·%203FN-003B57?logo=sqlite&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-217%20%E2%9C%94-3FB950)
+![Tests](https://img.shields.io/badge/tests-231%20%E2%9C%94-3FB950)
 ![Licencia](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?logo=gnu&logoColor=white)
 
 Aplicación de escritorio para cotizar y vender computadoras armadas **y
@@ -320,10 +320,32 @@ flowchart LR
   antes de la fila de Windows) y a la nota de venta, donde su número de
   serie es opcional.
 - **Cotizaciones**: número DDMMAA-NC consecutivo por día; tipos
-  **preensamble** (caduca el día 1 del mes siguiente; si se genera el
-  último día del mes, 15 días naturales) y **personalizado** (15 días
-  naturales). Estados: vigente, en fabricación (no caduca) y caducada (no
-  genera nota de venta).
+  **preensamble** (plantilla; caduca el día 1 del mes siguiente; si se
+  genera el último día del mes, 15 días naturales) y **personalizado**
+  (15 días naturales). Tres campos con nombre claro: **Cliente** (a quién
+  va; se imprime bajo «Para:»), **Atiende** (quién vende; se imprime bajo
+  «Atiende:», prellenado con Ajustes) y **Referencia** (cómo encontrarla
+  en la lista; no se imprime). Estados: vigente, en fabricación (no
+  caduca), caducada y **archivada**. La lista trae pestañas **Vigentes ·
+  Vencidas · Archivadas** con conteo y buscador por folio, cliente o
+  referencia sin mayúsculas ni acentos.
+- **Vencidas y archivadas**: una vencida ya no se puede confirmar, asignar
+  folio ni exportar (el aviso sugiere «genera una nueva desde aquí»); sí
+  se puede editar y marcar «En fabricación», que la revive. **Archivar**
+  no borra nada: las archivadas salen de la lista principal y de los
+  avisos de agotados, se restauran con un clic (conservan folio y
+  confirmación) y siguen pudiendo exportarse y editarse; no se pueden
+  confirmar, tomar folio, fabricar ni emitir nota. «Archivar todas las
+  vencidas» solo toma personalizadas caducadas (las plantillas se renuevan
+  con «Actualizar») y pide confirmación. **Eliminar** pide confirmación
+  con folio y cliente y no se puede deshacer; las que tienen nota de venta
+  emitida no se pueden borrar.
+- **Nueva desde aquí** reemplaza a «Duplicar»: copia partidas y marcas de
+  usado; nace sin folio ni confirmación ni archivado. Un personalizado
+  hereda cliente y atiende; una plantilla nace sin cliente y con la
+  referencia «{nombre} (personalizado)». Las cotizaciones viejas no se
+  renombran solas: el paso Cotización ofrece «Nombre anterior: «X» ·
+  Usarlo como cliente» en las personalizados sin cliente.
 - **Hoja de cotización**: muestra UN precio que ya trae cargada la comisión
   del proveedor de pagos para el plazo más largo activo de meses sin
   intereses (`c = comisión mensual × plazo`). A meses se paga en partes
@@ -467,12 +489,13 @@ las listas reales de proveedores no se publican en el repositorio.
 SQLite en modo WAL: `presupuestos.db` en el directorio de datos de la app
 (macOS: `~/Library/Application Support/com.harunoyukki.generador-presupuestos/`).
 Migraciones automáticas con control de versión (`PRAGMA user_version`,
-esquema actual: **v14** — claves foráneas de partidas con borrado en
-cascada, folio de cotización único e índices secundarios; la v14 agrega la
-subcategoría de catálogo del producto y la clave propia del proveedor en la
-oferta). El diagrama
+esquema actual: **v15** — la v13 trajo claves foráneas de partidas con
+borrado en cascada, folio de cotización único e índices secundarios; la
+v14 agrega la subcategoría de catálogo del producto y la clave propia del
+proveedor en la oferta; la v15 agrega quién atiende en los ensambles y la
+fecha de archivado de ensambles y cotizaciones individuales). El diagrama
 completo está en [docs/esquema.mmd](docs/esquema.mmd). Antes de abrir por
-primera vez una versión que migra la base (como la v14), copia
+primera vez una versión que migra la base (como la v15), copia
 `presupuestos.db` a un lugar seguro.
 
 ## 📄 Licencia
