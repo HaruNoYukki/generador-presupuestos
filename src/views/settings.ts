@@ -720,18 +720,27 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
       if (a === 'personalizados') return 'solo personalizados';
       return 'preensambles y personalizados';
     };
-    const filasDeVista = (p: PrecioLista): HTMLElement[] => [
-      row('Comisión cargada', `${pct(p.comision_pct)} (plazo de ${p.plazo_referencia} meses)`),
-      row('Recargo sobre el precio base', `+${pct(p.recargo_pct)}`),
-      row('Precio en la cotización', mxn(p.total_lista)),
-      ...(parseFloat(p.ajuste_redondeo) > 0
-        ? [row(`Redondeo a la centena (${etiquetaAlcance()})`, `+${mxn(p.ajuste_redondeo)} sobre el cargado exacto (base Ganancias ${mxn(p.total_base)})`)]
-        : []),
-      row('Descuento de contado', `${pct(p.comision_pct)} = -${mxn(p.descuento)} · se paga ${mxn(p.total_contado)}`),
-      ...p.pagos.map((x) =>
-        row(`${x.meses} meses sin intereses`,
-          `${x.meses} × ${mxn(x.pago)}${x.ultimo_pago ? ` (último ${mxn(x.ultimo_pago)})` : ''} = ${mxn(x.total)}`)),
-    ];
+    const filasDeVista = (p: PrecioLista): HTMLElement[] => {
+      // Sin meses activos: dos filas, la hoja va al precio base.
+      if (p.pagos.length === 0) {
+        return [
+          row('Meses sin intereses', 'apagados'),
+          row('Precio en la cotización', mxn(p.total_lista)),
+        ];
+      }
+      return [
+        row('Comisión cargada', `${pct(p.comision_pct)} (plazo de ${p.plazo_referencia} meses)`),
+        row('Recargo sobre el precio base', `+${pct(p.recargo_pct)}`),
+        row('Precio en la cotización', mxn(p.total_lista)),
+        ...(parseFloat(p.ajuste_redondeo) > 0
+          ? [row(`Redondeo a la centena (${etiquetaAlcance()})`, `+${mxn(p.ajuste_redondeo)} sobre el cargado exacto (base Ganancias ${mxn(p.total_base)})`)]
+          : []),
+        row('Descuento de contado', `${pct(p.comision_pct)} = -${mxn(p.descuento)} · se paga ${mxn(p.total_contado)}`),
+        ...p.pagos.map((x) =>
+          row(`${x.meses} meses sin intereses`,
+            `${x.meses} × ${mxn(x.pago)}${x.ultimo_pago ? ` (último ${mxn(x.ultimo_pago)})` : ''} = ${mxn(x.total)}`)),
+      ];
+    };
     const vista = el('div', { class: 'rate-rows' }, ...filasDeVista(cfg.vista_previa));
     // Debounce corto, y solo pinta la última respuesta: una respuesta
     // atrasada no debe pisar lo que el usuario acaba de teclear.
@@ -789,7 +798,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
 
     const hoy = cfg.meses.length > 0
       ? `${Math.max(...cfg.meses)} × ${pct(cfg.tasa_mensual)} = ${pct(cfg.vista_previa.comision_pct)}`
-      : 'sin plazos activos';
+      : 'sin meses sin intereses';
 
     return el('div', { class: 'settings-panel' },
       el('div', { class: 'card' },

@@ -76,7 +76,8 @@ export const TIPOS_PRODUCTO: Record<string, string> = {
 
 export interface QuoteTexts {
   factura: string;
-  notaIva: (descuento: string) => string;
+  /** Con meses: la nota de siempre con el descuento; sin meses: solo IVA. */
+  notaIva: (conMsi: boolean, descuento: string) => string;
   incluir: string[];
   pagar1: string;
   pagar2: string;
@@ -98,8 +99,10 @@ export function quoteTexts(trato: Trato, variante: VarianteHoja = 'ensamble'): Q
   const t = trato === 'usted';
   return {
     factura: t ? 'Facturamos a su nombre: ' : 'Facturamos a tu nombre: ',
-    notaIva: (descuento) =>
-      `Los precios de la lista ya incluyen IVA. Pagando de contado ${t ? 'aplica' : 'aplicas'} un descuento del ${descuento}.`,
+    notaIva: (conMsi, descuento) =>
+      conMsi
+        ? `Los precios de la lista ya incluyen IVA. Pagando de contado ${t ? 'aplica' : 'aplicas'} un descuento del ${descuento}.`
+        : 'Los precios ya incluyen IVA.',
     incluir: [
       'Ensamble y acomodo de cables',
       'Instalación y actualización de Windows 11 Pro',

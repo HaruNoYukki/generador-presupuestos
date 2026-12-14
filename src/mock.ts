@@ -175,18 +175,25 @@ function ajustesDesde(raw: unknown): QuoteSettings {
   };
 }
 
-/** Mismas reglas de captura que QuoteSettings::validate del dominio. */
+/** Mismas reglas de captura que QuoteSettings::validate del dominio. La
+ *  lista vacía de meses es válida (meses apagados) y la comisión cargada
+ *  (mensual × plazo más largo) no puede llegar al 100 %. */
 function validarAjustes(s: QuoteSettings): void {
   const tasa = Number(s.tasa_mensual);
   if (s.tasa_mensual === '' || Number.isNaN(tasa) || tasa < 0 || tasa > 20) {
     throw new Error('La comisión mensual debe estar entre 0 y 20%.');
   }
-  if (Math.round(tasa * 100) !== tasa * 100) {
+  // Dos decimales con tolerancia (1e-6): la igualdad exacta rechaza valores
+  // legítimos como 0.07 o 1.1 por el error de punto flotante.
+  if (Math.abs(Math.round(tasa * 100) - tasa * 100) > 1e-6) {
     throw new Error('La comisión mensual admite hasta 2 decimales.');
   }
   const meses = [...new Set(s.meses)].sort((a, b) => a - b);
-  if (meses.length === 0) throw new Error('Activa al menos un plazo de meses sin intereses.');
+  // Vacío = meses sin intereses apagados: captura válida.
   if (meses.some((n) => n < 1 || n > 48)) throw new Error('Los plazos deben ir de 1 a 48 meses.');
+  if (meses.length > 0 && meses[meses.length - 1] * tasa >= 100) {
+    throw new Error('La comisión cargada (mensual × plazo más largo) debe ser menor al 100%.');
+  }
   if (s.razon_social.trim() === '') throw new Error('Captura la razón social.');
   const rfc = s.rfc.trim().toUpperCase();
   if ((rfc.length !== 12 && rfc.length !== 13) || !/^[A-Z0-9]+$/.test(rfc)) {
@@ -234,12 +241,33 @@ function aplicaRedondeo(ajustes: QuoteSettings, quoteType: 'preensamble' | 'pers
  *  DIVIDIENDO entre (1 − c) con c = tasa × plazo más largo, el total es la
  *  suma de los renglones cargados y el descuento regresa al precio base.
  *  Con `redondear` el total sube al múltiplo de $100 superior
- *  (prorrateado) y el descuento conserva el porcentaje exacto.
+ *  (prorrateado) y el descuento conserva el porcentaje exacto. Sin plazos
+ *  activos no hay meses sin intereses: comisión 0, sin pagos y sin
+ *  redondeo — la hoja va al precio base.
  *  Los importes van en centavos enteros. */
 function precioLista(base: number[], ajustes: QuoteSettings, redondear = ajustes.redondear_centena): PrecioLista {
   const meses = [...new Set(ajustes.meses)].sort((a, b) => a - b);
   if (meses.length === 0) {
-    throw new Error('Activa al menos un plazo de meses sin intereses.');
+    // Misma regla que Rust: sin meses la hoja va al precio base.
+    const totalBase = base.reduce((n, c) => n + c, 0);
+    const sub = Math.round((totalBase * 100) / 116);
+    return {
+      comision_pct: '0',
+      recargo_pct: '0',
+      plazo_referencia: null,
+      lineas: base.map((c) => (c / 100).toFixed(2)),
+      lineas_contado: base.map((c) => (c / 100).toFixed(2)),
+      total_base: (totalBase / 100).toFixed(2),
+      total_contado: (totalBase / 100).toFixed(2),
+      subtotal_contado: (sub / 100).toFixed(2),
+      iva_contado: ((totalBase - sub) / 100).toFixed(2),
+      total_lista: (totalBase / 100).toFixed(2),
+      subtotal_lista: (sub / 100).toFixed(2),
+      iva_lista: ((totalBase - sub) / 100).toFixed(2),
+      ajuste_redondeo: '0.00',
+      descuento: '0.00',
+      pagos: [],
+    };
   }
   const masLargo = meses[meses.length - 1];
   const cBp = Math.round(Number(ajustes.tasa_mensual) * masLargo * 100);

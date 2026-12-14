@@ -189,7 +189,7 @@ export function construirHoja(op: OpcionesHoja): HTMLElement {
           el('td', { class: 'q-type q-totlabel q-total-label' }, ROTULOS.total),
           el('td', { class: 'q-totvalue num q-total-value' }, mxn(total)))),
     ),
-    el('p', { class: 'q-note' }, tx.notaIva(pct(precio.comision_pct))));
+    el('p', { class: 'q-note' }, tx.notaIva(precio.pagos.length > 0, pct(precio.comision_pct))));
 
   const block = (title: string, ...body: (Node | string | null | undefined)[]) =>
     el('section', { class: `q-block ${CORTE}` },
@@ -199,25 +199,37 @@ export function construirHoja(op: OpcionesHoja): HTMLElement {
     el('ul', { class: 'q-list' }, ...items.map((i) => el('li', {}, i)));
 
   // Cómo pagar: contado con su descuento y los plazos sin intereses.
-  const payBody = el('tbody', {},
-    el('tr', { class: 'q-group-start' },
-      el('td', { class: 'q-opt q-strong' }, ROTULOS.deContado),
-      el('td', { class: 'q-pay' }),
-      el('td', { class: 'q-amt' }, mxn(total))),
-    el('tr', {},
-      el('td', { class: 'q-opt q-indent' }, tx.descuentoContado(pct(precio.comision_pct))),
-      el('td', { class: 'q-pay' }),
-      el('td', { class: 'q-amt' }, `-${mxn(precio.descuento)}`)),
-    el('tr', {},
-      el('td', { class: 'q-opt q-indent q-strong' }, ROTULOS.totalContado),
-      el('td', { class: 'q-pay' }, ROTULOS.unPago),
-      el('td', { class: 'q-amt q-strong' }, mxn(precio.total_contado))));
-  for (const x of precio.pagos) {
+  // Sin meses activos queda una sola fila: el total de contado.
+  const conMeses = precio.pagos.length > 0;
+  const payBody = el('tbody', {});
+  if (conMeses) {
     payBody.append(
       el('tr', { class: 'q-group-start' },
-        el('td', { class: 'q-opt' }, tx.mesesSinIntereses(x.meses)),
-        el('td', { class: 'q-pay' }, `${x.meses} × ${mxn(x.pago)}${x.ultimo_pago ? ' *' : ''}`),
-        el('td', { class: 'q-amt' }, mxn(x.total))),
+        el('td', { class: 'q-opt q-strong' }, ROTULOS.deContado),
+        el('td', { class: 'q-pay' }),
+        el('td', { class: 'q-amt' }, mxn(total))),
+      el('tr', {},
+        el('td', { class: 'q-opt q-indent' }, tx.descuentoContado(pct(precio.comision_pct))),
+        el('td', { class: 'q-pay' }),
+        el('td', { class: 'q-amt' }, `-${mxn(precio.descuento)}`)),
+      el('tr', {},
+        el('td', { class: 'q-opt q-indent q-strong' }, ROTULOS.totalContado),
+        el('td', { class: 'q-pay' }, ROTULOS.unPago),
+        el('td', { class: 'q-amt q-strong' }, mxn(precio.total_contado))));
+    for (const x of precio.pagos) {
+      payBody.append(
+        el('tr', { class: 'q-group-start' },
+          el('td', { class: 'q-opt' }, tx.mesesSinIntereses(x.meses)),
+          el('td', { class: 'q-pay' }, `${x.meses} × ${mxn(x.pago)}${x.ultimo_pago ? ' *' : ''}`),
+          el('td', { class: 'q-amt' }, mxn(x.total))),
+      );
+    }
+  } else {
+    payBody.append(
+      el('tr', { class: 'q-group-start' },
+        el('td', { class: 'q-opt q-strong' }, ROTULOS.totalContado),
+        el('td', { class: 'q-pay' }, ROTULOS.unPago),
+        el('td', { class: 'q-amt q-strong' }, mxn(precio.total_contado))),
     );
   }
   // Los ajustes de centavos van con asterisco, como en la tabla.
@@ -225,7 +237,7 @@ export function construirHoja(op: OpcionesHoja): HTMLElement {
   const pagar = block(ROTULOS.pagar,
     el('p', {}, tx.pagar1),
     el('p', {}, tx.pagar2),
-    el('p', {}, tx.pagar3),
+    ...(conMeses ? [el('p', {}, tx.pagar3)] : []),
     el('table', { class: 'q-table q-pay-table' },
       el('thead', {},
         el('tr', {},
@@ -233,9 +245,11 @@ export function construirHoja(op: OpcionesHoja): HTMLElement {
           el('th', { class: 'q-pay' }, ROTULOS.pagosDe),
           el('th', { class: 'q-amt' }, ROTULOS.totalAPagar))),
       payBody),
-    el('p', { class: 'q-pay-note' },
-      tx.sinIntereses,
-      ...ajustes.map((x) => ` * ${tx.ultimoPago(x.meses, mxn(x.ultimo_pago ?? x.pago))}`)));
+    ...(conMeses
+      ? [el('p', { class: 'q-pay-note' },
+          tx.sinIntereses,
+          ...ajustes.map((x) => ` * ${tx.ultimoPago(x.meses, mxn(x.ultimo_pago ?? x.pago))}`))]
+      : []));
 
   return el('div', { class: 'quote-sheet', id: op.id },
     el('div', { class: 'q-topline' }),

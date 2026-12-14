@@ -529,8 +529,9 @@ export interface PrecioLista {
   comision_pct: string;
   /** Recargo implícito sobre el precio base, en porcentaje. */
   recargo_pct: string;
-  /** Plazo que fija la comisión cargada: el más largo activo. */
-  plazo_referencia: number;
+  /** Plazo que fija la comisión cargada: el más largo activo. `null` =
+   *  sin meses sin intereses (la hoja va al precio base). */
+  plazo_referencia: number | null;
   /** Precio cargado de cada renglón, en el mismo orden que los del reporte. */
   lineas: string[];
   /** Precio de contado de cada renglón (la suma cierra en total_contado). */

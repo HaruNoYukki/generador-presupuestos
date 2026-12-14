@@ -120,6 +120,8 @@ export function createDirectNoteView(deps: DirectNoteDeps): HTMLElement {
         target.trim() === '' ? null : target.trim(),
       );
       buildUnits();
+      // Sin meses activos solo existe el importe de contado.
+      if (data.precio.pagos.length === 0) importe = 'contado';
       // El desglose del total lo calcula el dominio; la nota solo lo muestra.
       desgloseIva = desgloseActual();
     } catch (e) {
@@ -314,6 +316,8 @@ export function createDirectNoteView(deps: DirectNoteDeps): HTMLElement {
 
     // Importe de la nota: el total de contado de la hoja (con el descuento
     // exacto; con redondeo difiere del precio base) o el cargado a meses.
+    // Sin meses activos no hay «A meses».
+    const conMeses = data.precio.pagos.length > 0;
     const totalContado = data.precio.total_contado;
     const totalLista = data.precio.total_lista;
     const importeBox = el('div', { class: 'toolbar' },
@@ -321,9 +325,11 @@ export function createDirectNoteView(deps: DirectNoteDeps): HTMLElement {
       el('label', { class: 'filter-check' },
         el('input', { type: 'radio', name: 'importe-nota', checked: importe === 'contado' }),
         ` De contado — ${mxn(totalContado)}`),
-      el('label', { class: 'filter-check' },
-        el('input', { type: 'radio', name: 'importe-nota', checked: importe === 'meses' }),
-        ` A meses (como en la hoja) — ${mxn(totalLista)}`),
+      ...(conMeses
+        ? [el('label', { class: 'filter-check' },
+            el('input', { type: 'radio', name: 'importe-nota', checked: importe === 'meses' }),
+            ` A meses (como en la hoja) — ${mxn(totalLista)}`)]
+        : []),
     );
     const radios = importeBox.querySelectorAll('input[type=radio]');
     radios[0]?.addEventListener('change', () => { importe = 'contado'; buildUnits(); desgloseIva = desgloseActual(); render(); });

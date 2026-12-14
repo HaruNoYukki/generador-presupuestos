@@ -184,14 +184,17 @@ export function createDirectQuoteView(deps: DirectQuoteViewDeps): HTMLElement {
     pngBtn.addEventListener('click', () => runBusy(pngBtn, () => exportar('png'), 'Generando…'));
 
     const precio = data.precio;
+    const conMeses = precio.pagos.length > 0;
     view.replaceChildren(
       el('div', { class: 'toolbar' },
         cliente, atiende, numberBtn, pdfBtn, pngBtn),
       el('p', { class: 'muted small' },
-        (parseFloat(precio.ajuste_redondeo) > 0
-          ? `Precio de contado: ${mxn(precio.total_contado)} (base Ganancias ${mxn(precio.total_base)} · redondeo a centena +${mxn(precio.ajuste_redondeo)}) · en la cotización: ${mxn(precio.total_lista)} (${precio.plazo_referencia} meses).`
-          : `Precio de contado: ${mxn(precio.total_contado)} · en la cotización va cargado ` +
-            `+${pct(precio.recargo_pct)} por la comisión de ${precio.plazo_referencia} meses.`) +
+        (conMeses
+          ? (parseFloat(precio.ajuste_redondeo) > 0
+            ? `Precio de contado: ${mxn(precio.total_contado)} (base Ganancias ${mxn(precio.total_base)} · redondeo a centena +${mxn(precio.ajuste_redondeo)}) · en la cotización: ${mxn(precio.total_lista)} (${precio.plazo_referencia} meses).`
+            : `Precio de contado: ${mxn(precio.total_contado)} · en la cotización va cargado ` +
+              `+${pct(precio.recargo_pct)} por la comisión de ${precio.plazo_referencia} meses.`)
+          : `Precio en la cotización: ${mxn(precio.total_lista)} · sin meses ni descuento de contado.`) +
         (quote.note_number ? ` · Nota de venta emitida: #${quote.note_number}.` : '')),
       sheet,
     );
