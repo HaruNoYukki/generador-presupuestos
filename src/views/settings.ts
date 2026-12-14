@@ -8,7 +8,7 @@ import {
   AlcanceRedondeo, MergeReport, OutOfStockHit, PrecioLista, QuoteSettings, QuoteSettingsDto,
   RateInfo, ReclassifyReport, TaxonomyEntry, Trato, XlsxImportSummary,
 } from '../types';
-import { closeModal, el, modal, mxn } from '../ui';
+import { closeModal, el, modal, mxn, runBusy } from '../ui';
 import { pct } from './quote_text';
 import { Check, Download, Info, Sparkles, TriangleExclamationPoint, Upload, icon } from '../icons';
 
@@ -270,7 +270,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
     const xlsxMsg = el('p', { class: 'form-error' });
     const xlsxBtn = el('button', { class: 'btn btn-primary' },
       icon(Upload), 'Importar Excel del proveedor (.xlsx)');
-    xlsxBtn.addEventListener('click', async () => {
+    xlsxBtn.addEventListener('click', () => runBusy(xlsxBtn, async () => {
       xlsxMsg.textContent = '';
       xlsxMsg.className = 'form-error';
       try {
@@ -297,7 +297,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
       } catch (e) {
         xlsxMsg.textContent = String(e);
       }
-    });
+    }));
 
     const xlsxReport = lastXlsx
       ? el('div', {},
@@ -418,7 +418,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
     const importMsg = el('p', { class: 'form-error' });
     const importBtn = el('button', { class: 'btn btn-primary' },
       icon(Upload), 'Importar catálogo (JSON)');
-    importBtn.addEventListener('click', async () => {
+    importBtn.addEventListener('click', () => runBusy(importBtn, async () => {
       importMsg.textContent = '';
       importMsg.className = 'form-error';
       try {
@@ -442,7 +442,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
       } catch (e) {
         importMsg.textContent = String(e);
       }
-    });
+    }));
 
     return el('div', { class: 'settings-panel' },
       el('p', { class: 'muted small settings-status' },
@@ -966,7 +966,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
     });
     const zaiImprove = el('button', { class: 'btn btn-primary' },
       icon(Sparkles), 'Normalizar títulos con IA (lote de 100)');
-    zaiImprove.addEventListener('click', async () => {
+    zaiImprove.addEventListener('click', () => runBusy(zaiImprove, async () => {
       zaiMsg.textContent = '';
       try {
         const { improved, remaining } = await api.aiNormalizeTitles(100);
@@ -980,7 +980,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
       } catch (e) {
         zaiMsg.textContent = String(e);
       }
-    });
+    }));
 
     return el('div', { class: 'settings-panel' },
       el('div', { class: 'card' },

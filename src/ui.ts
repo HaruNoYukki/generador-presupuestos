@@ -49,6 +49,34 @@ export function clear(node: HTMLElement) {
   while (node.firstChild) node.removeChild(node.firstChild);
 }
 
+/** Corre una acción asíncrona con el botón deshabilitado: evita el doble
+ *  clic. Conserva el ícono; solo cambia el último texto. El error lo
+ *  maneja quien llama (el try/catch va dentro de la acción). */
+export async function runBusy(
+  btn: HTMLButtonElement,
+  accion: () => Promise<void>,
+  texto = 'Un momento…',
+): Promise<void> {
+  if (btn.disabled) return;
+  btn.disabled = true;
+  // El texto de ocupado va en el último nodo de texto (los íconos SVG
+  // quedan intactos); sin nodo de texto, se agrega uno y se retira al final.
+  const ultimoTexto = [...btn.childNodes]
+    .reverse()
+    .find((n): n is Text => n.nodeType === Node.TEXT_NODE && (n.textContent ?? '').trim() !== '');
+  const previo = ultimoTexto?.textContent ?? null;
+  const agregado = ultimoTexto ? null : document.createTextNode(` ${texto}`);
+  if (ultimoTexto) ultimoTexto.textContent = ` ${texto}`;
+  if (agregado) btn.append(agregado);
+  try {
+    await accion();
+  } finally {
+    if (agregado) agregado.remove();
+    else if (ultimoTexto) ultimoTexto.textContent = previo;
+    btn.disabled = false;
+  }
+}
+
 let activeOverlay: HTMLElement | null = null;
 
 export function closeModal() {

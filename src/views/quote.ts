@@ -7,7 +7,7 @@
 import { api } from '../api';
 import { Assembly, ComponentDto, QuoteData } from '../types';
 import { kindLabel, ubicarRenglones } from '../meta';
-import { el, mxn, typeChip } from '../ui';
+import { el, mxn, typeChip, runBusy } from '../ui';
 import { Download, icon } from '../icons';
 import { aplicarDisposicion, construirHoja, exportarHojaPdf, exportarHojaPng, type RenglonHoja } from './hoja';
 import { pct, TIPOS_PRODUCTO } from './quote_text';
@@ -204,7 +204,7 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
       quoteNumber()
         ? `Número: ${quoteNumber()} (asignar otro)`
         : '# Asignar número de cotización');
-    numberBtn.addEventListener('click', async () => {
+    numberBtn.addEventListener('click', () => runBusy(numberBtn, async () => {
       const asm = selected();
       if (!asm) return;
       try {
@@ -216,7 +216,7 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
       } catch (e) {
         flash(String(e));
       }
-    });
+    }));
 
     // Sin cliente no hay hoja que entregar.
     const sinCliente = (asm.client_name ?? '').trim() === '';
@@ -236,10 +236,10 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
     };
     const pdfBtn = el('button', { class: 'btn btn-primary', disabled: sinCliente, title: titleExportar },
       icon(Download), 'Exportar PDF') as HTMLButtonElement;
-    pdfBtn.addEventListener('click', () => exportar('pdf'));
+    pdfBtn.addEventListener('click', () => runBusy(pdfBtn, () => exportar('pdf'), 'Generando…'));
     const pngBtn = el('button', { class: 'btn btn-outline', disabled: sinCliente, title: titleExportar },
       icon(Download), 'Exportar PNG') as HTMLButtonElement;
-    pngBtn.addEventListener('click', () => exportar('png'));
+    pngBtn.addEventListener('click', () => runBusy(pngBtn, () => exportar('png'), 'Generando…'));
 
     const precio = data.precio;
     view.replaceChildren(

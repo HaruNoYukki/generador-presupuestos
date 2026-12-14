@@ -5,7 +5,7 @@ import { api } from '../api';
 import {
   ComponentDto, DirectQuote, DirectQuoteSummary, ProfitLine, ProfitReport,
 } from '../types';
-import { el, mxn, modal, closeModal } from '../ui';
+import { el, mxn, modal, closeModal, runBusy } from '../ui';
 import { kindLabel } from '../meta';
 import { Minus, Plus, X, icon } from '../icons';
 
@@ -194,15 +194,21 @@ export function createDirectCartView(deps: DirectCartDeps): HTMLElement {
         btn.disabled = !ok;
         btn.textContent = ok ? 'Crear cotización' : 'Escribe el nombre del cliente…';
       });
+      let creando = false;
       const create = async () => {
-        if (cliente.value.trim() === '') return;
-        const quote = await api.createDirectQuote(cliente.value.trim());
-        deps.onChanged?.();
-        closeModal();
-        await loadQuotes(quote.id);
+        if (cliente.value.trim() === '' || creando) return;
+        creando = true;
+        try {
+          const quote = await api.createDirectQuote(cliente.value.trim());
+          deps.onChanged?.();
+          closeModal();
+          await loadQuotes(quote.id);
+        } finally {
+          creando = false;
+        }
       };
       cliente.addEventListener('keydown', (e) => e.key === 'Enter' && create());
-      btn.addEventListener('click', create);
+      btn.addEventListener('click', () => runBusy(btn, create));
       modal('Nueva cotización individual', el('div', { class: 'form' },
         el('div', { class: 'form-row' }, el('label', {}, 'Cliente', cliente)),
         el('div', { class: 'form-actions' }, btn),

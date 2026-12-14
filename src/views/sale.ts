@@ -5,7 +5,7 @@
 import { api } from '../api';
 import { Assembly, ComponentDto, DesgloseIva, ProfitLine, QuoteData } from '../types';
 import { kindLabel, ubicarRenglones } from '../meta';
-import { el, mxn, typeChip } from '../ui';
+import { el, mxn, typeChip, runBusy } from '../ui';
 import { Check, Download, icon } from '../icons';
 import logoUrl from '../assets/nykniu-logo.png';
 
@@ -467,7 +467,7 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
       saleNumber
         ? `Número: ${saleNumber} (asignar otro)`
         : '# Asignar número de nota de venta');
-    numberBtn.addEventListener('click', async () => {
+    numberBtn.addEventListener('click', () => runBusy(numberBtn, async () => {
       try {
         saleNumber = await api.nextSaleNoteNumber();
         render();
@@ -475,7 +475,7 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
         flashMsg = String(e);
         render();
       }
-    });
+    }));
 
     // Importe de la nota: el total de contado de la hoja (con el descuento
     // exacto; con redondeo difiere del precio base) o el cargado a meses.
@@ -505,12 +505,12 @@ export function createSaleView(deps: SaleViewDeps): HTMLElement {
       render();
     });
 
-    const pdfBtn = el('button', { class: 'btn btn-primary' }, icon(Download), 'Exportar PDF');
-    pdfBtn.addEventListener('click', exportPdf);
-    const pngBtn = el('button', { class: 'btn btn-outline' }, icon(Download), 'Exportar PNG');
-    pngBtn.addEventListener('click', exportPng);
-    const issueBtn = el('button', { class: 'btn btn-primary' }, icon(Check), 'Emitir nota de venta');
-    issueBtn.addEventListener('click', issue);
+    const pdfBtn = el('button', { class: 'btn btn-primary' }, icon(Download), 'Exportar PDF') as HTMLButtonElement;
+    pdfBtn.addEventListener('click', () => runBusy(pdfBtn, exportPdf, 'Generando…'));
+    const pngBtn = el('button', { class: 'btn btn-outline' }, icon(Download), 'Exportar PNG') as HTMLButtonElement;
+    pngBtn.addEventListener('click', () => runBusy(pngBtn, exportPng, 'Generando…'));
+    const issueBtn = el('button', { class: 'btn btn-primary' }, icon(Check), 'Emitir nota de venta') as HTMLButtonElement;
+    issueBtn.addEventListener('click', () => runBusy(issueBtn, issue));
 
     const quoteNum = selected()?.quote_number ?? null;
     const totalSale = unitRows.reduce((n, r) => n + parseFloat(r.price), 0);

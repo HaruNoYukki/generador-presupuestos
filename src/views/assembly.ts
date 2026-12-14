@@ -3,7 +3,7 @@ import { api } from '../api';
 import { SLOTS, SlotMeta, kindLabel } from '../meta';
 import { categoryOf, subcategorySelect, taxonomyFilters } from '../taxonomy';
 import { Assembly, AssemblyRefreshReport, AssemblySummary, ComponentDto, CostBreakdown, TaxonomyEntry, ValidationReport } from '../types';
-import { closeModal, el, modal, mxn } from '../ui';
+import { closeModal, el, modal, mxn, runBusy } from '../ui';
 import {
   ArrowUpRight, ChartColumn, Check, ChevronLeft, ChevronRight, Cog, Copy, Globe,
   Minus, PenLine, Play, Plus, RefreshCw, Repeat, Trash, TriangleExclamationPoint, X, icon,
@@ -1069,20 +1069,28 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
       cardPer.addEventListener('click', () => select('personalizado'));
       cliente.addEventListener('input', paintCreate);
 
+      // El guardia local cubre el Enter y el clic: con la acción corriendo
+      // no se crea dos veces (ni quema dos folios).
+      let creando = false;
       const create = async () => {
-        if (!chosen || faltaCliente()) return;
-        const asm = await api.createAssembly(
-          name.value.trim() || 'Equipo sin nombre',
-          chosen,
-          chosen === 'personalizado' ? cliente.value.trim() : null,
-        );
-        closeModal();
-        await loadAssemblies(asm.id);
+        if (!chosen || faltaCliente() || creando) return;
+        creando = true;
+        try {
+          const asm = await api.createAssembly(
+            name.value.trim() || 'Equipo sin nombre',
+            chosen,
+            chosen === 'personalizado' ? cliente.value.trim() : null,
+          );
+          closeModal();
+          await loadAssemblies(asm.id);
+        } finally {
+          creando = false;
+        }
       };
       const crearConEnter = (e: KeyboardEvent) => e.key === 'Enter' && chosen && create();
       name.addEventListener('keydown', crearConEnter);
       cliente.addEventListener('keydown', crearConEnter);
-      btn.addEventListener('click', create);
+      btn.addEventListener('click', () => runBusy(btn, create));
       modal('Nueva cotización', el('div', { class: 'form' },
         el('div', { class: 'quote-cards' }, cardPre, cardPer),
         el('div', { class: 'form-row' }, el('label', {}, 'Nombre', name)),
@@ -1100,11 +1108,11 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
       current?.quote_type === 'preensamble'
         ? 'Generar personalizado desde este preensamble'
         : 'Duplicar como personalizado');
-    dupBtn.addEventListener('click', async () => {
+    dupBtn.addEventListener('click', () => runBusy(dupBtn, async () => {
       if (!current) return;
       const copy = await api.duplicateAssembly(current.id);
       await loadAssemblies(copy.id);
-    });
+    }));
 
     // En fabricación: bloquea la caducidad y permite vender aunque pase la fecha
     const fabBtn = el('button', { class: 'btn btn-outline' },

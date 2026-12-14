@@ -16,7 +16,7 @@
 import { api, NewManualComponent, UpdateComponentInput } from '../api';
 import { OWN_SUBCATEGORY, findSubcategory, subcategorySelect } from '../taxonomy';
 import { ClassificationSuggestion, ComponentDto, Kind, Offer, Specs, TaxonomyEntry } from '../types';
-import { closeModal, el, modal, money } from '../ui';
+import { closeModal, el, modal, money, runBusy } from '../ui';
 import { Lock, RotateCcw, icon } from '../icons';
 
 export interface ProductFormOptions {
@@ -485,7 +485,7 @@ export async function openProductForm(opts: ProductFormOptions): Promise<void> {
   const errorBox = el('p', { class: 'form-error' });
   const submit = el('button', { class: 'btn btn-primary' },
     editing ? 'Guardar cambios' : 'Agregar al catálogo');
-  submit.addEventListener('click', async () => {
+  submit.addEventListener('click', () => runBusy(submit, async () => {
     errorBox.textContent = '';
     if (!desc.value.trim() || (priceEditable && !price.value)) {
       errorBox.textContent = 'La descripción y el precio son obligatorios.';
@@ -528,7 +528,7 @@ export async function openProductForm(opts: ProductFormOptions): Promise<void> {
     } catch (e) {
       errorBox.textContent = String(e);
     }
-  });
+  }));
 
   const box = el('div', { class: 'form' },
     el('div', { class: 'form-row' },

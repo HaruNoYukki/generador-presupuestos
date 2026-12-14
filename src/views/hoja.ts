@@ -275,6 +275,10 @@ export function construirHoja(op: OpcionesHoja): HTMLElement {
 // -----------------------------------------------------------------------
 async function captureSheet(sheet: HTMLElement): Promise<HTMLCanvasElement> {
   const html2canvas = (await import('html2canvas-pro')).default;
+  // Ceder un instante antes de capturar: html2canvas es síncrono y congela
+  // lo que haya en pantalla; sin esta pausa el «Generando…» del botón no
+  // alcanza a pintarse.
+  await new Promise((r) => setTimeout(r, 30));
   return html2canvas(sheet, { scale: 2, backgroundColor: '#ffffff' });
 }
 

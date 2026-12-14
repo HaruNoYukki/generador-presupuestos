@@ -3,7 +3,7 @@
 // exportable, ligada al folio de la cotización individual.
 import { api } from '../api';
 import { ComponentDto, DesgloseIva, DirectQuote, QuoteData } from '../types';
-import { el, mxn } from '../ui';
+import { el, mxn, runBusy } from '../ui';
 import { Check, Download, icon } from '../icons';
 import logoUrl from '../assets/nykniu-logo.png';
 import { guardarBlob } from './hoja';
@@ -331,7 +331,7 @@ export function createDirectNoteView(deps: DirectNoteDeps): HTMLElement {
 
     const numberBtn = el('button', { class: 'btn btn-outline' },
       saleNumber ? `Número: ${saleNumber} (asignar otro)` : '# Asignar número de nota de venta');
-    numberBtn.addEventListener('click', async () => {
+    numberBtn.addEventListener('click', () => runBusy(numberBtn, async () => {
       try {
         saleNumber = await api.nextSaleNoteNumber();
         render();
@@ -339,14 +339,14 @@ export function createDirectNoteView(deps: DirectNoteDeps): HTMLElement {
         flashMsg = String(e);
         render();
       }
-    });
+    }));
 
-    const issueBtn = el('button', { class: 'btn btn-primary' }, icon(Check), 'Emitir nota de venta');
-    issueBtn.addEventListener('click', issue);
-    const pdfBtn = el('button', { class: 'btn btn-primary' }, icon(Download), 'Exportar PDF');
-    pdfBtn.addEventListener('click', exportPdf);
-    const pngBtn = el('button', { class: 'btn btn-outline' }, icon(Download), 'Exportar PNG');
-    pngBtn.addEventListener('click', exportPng);
+    const issueBtn = el('button', { class: 'btn btn-primary' }, icon(Check), 'Emitir nota de venta') as HTMLButtonElement;
+    issueBtn.addEventListener('click', () => runBusy(issueBtn, issue));
+    const pdfBtn = el('button', { class: 'btn btn-primary' }, icon(Download), 'Exportar PDF') as HTMLButtonElement;
+    pdfBtn.addEventListener('click', () => runBusy(pdfBtn, exportPdf, 'Generando…'));
+    const pngBtn = el('button', { class: 'btn btn-outline' }, icon(Download), 'Exportar PNG') as HTMLButtonElement;
+    pngBtn.addEventListener('click', () => runBusy(pngBtn, exportPng, 'Generando…'));
 
     // Números de serie opcionales, como en la venta individual de siempre.
     const serialTable = units.length === 0 ? el('span') : el('table', { class: 'catalog-table serial-table' },
