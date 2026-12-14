@@ -6,6 +6,7 @@ import {
   ComponentDto, DirectQuote, DirectQuoteSummary, ProfitLine, ProfitReport,
 } from '../types';
 import { el, mxn, modal, closeModal, runBusy } from '../ui';
+import { createQuoteList, QuoteRow } from './quote_list';
 import { kindLabel } from '../meta';
 import { Minus, Plus, X, icon } from '../icons';
 
@@ -28,15 +29,17 @@ export function createDirectCartView(deps: DirectCartDeps): HTMLElement {
   let current: DirectQuote | null = null;
   let report: ProfitReport | null = null;
   let error = '';
-  // Búsqueda de cotizaciones por folio o cliente.
-  let search = '';
 
   const components = () => deps.components;
   const byId = () => new Map(components().map((c) => [c.id, c]));
 
   async function loadQuotes(selectId?: string) {
-    quotes = await api.listDirectQuotes();
-    const target = (selectId && quotes.find((q) => q.id === selectId)) || quotes[0];
+    // Archivadas incluidas: la lista con pestañas las muestra.
+    quotes = await api.listDirectQuotes(true);
+    // Sin objetivo, la primera no archivada (decisión O).
+    const target = (selectId && quotes.find((q) => q.id === selectId))
+      || quotes.find((q) => !q.archived_at)
+      || quotes[0];
     if (target) {
       await select(target.id);
     } else {
@@ -143,104 +146,90 @@ export function createDirectCartView(deps: DirectCartDeps): HTMLElement {
   }
 
   // ------------------------------------------------------------------
-  // Selector de cotizaciones y alta
+  // Lista de cotizaciones (mismo componente que el flujo de ensambles):
+  // las individuales no vencen, solo traen Vigentes y Archivadas.
   // ------------------------------------------------------------------
-  const GRUPOS: { label: string; match: (q: DirectQuoteSummary) => boolean }[] = [
-    { label: 'Sin nota emitida', match: (q) => q.note_number === null },
-    { label: 'Con nota emitida', match: (q) => q.note_number !== null },
-  ];
+  const lista = createQuoteList({
+    rows: [],
+    selectedId: null,
+    tabs: ['vigentes', 'archivadas'],
+    onSelect: (id) => { void select(id); },
+    onNueva: () => abrirModalNueva(),
+  });
 
-  function applyFilters(list: DirectQuoteSummary[]): DirectQuoteSummary[] {
-    const q = search.trim().toUpperCase();
-    if (q === '') return list;
-    return list.filter(
-      (x) =>
-        (x.quote_number ?? '').includes(q) ||
-        (x.client_name ?? '').toUpperCase().includes(q),
-    );
+  /** Filas para la lista: cliente (o «sin cliente»), productos y nota. */
+  function filasLista(): QuoteRow[] {
+    return quotes.map((q) => ({
+      id: q.id,
+      folio: q.quote_number,
+      tipo: 'individual' as const,
+      titulo: q.client_name?.trim() ? q.client_name : 'Sin cliente',
+      subtitulo: q.note_number ? `Nota de venta #${q.note_number}` : null,
+      estado: q.archived_at ? ('archivada' as const) : ('vigente' as const),
+      detalle: `${q.item_count} producto${q.item_count === 1 ? '' : 's'} · ${q.total_quantity} ud.`,
+      acciones: q.archived_at
+        ? [
+            { texto: 'Restaurar', alHacerClic: async () => { await api.archiveDirectQuote(q.id, false); await loadQuotes(q.id); } },
+            { texto: 'Eliminar', peligro: true, alHacerClic: async () => {
+                try { await api.deleteDirectQuote(q.id); } catch (e) { avisoAqui(String(e)); }
+                await loadQuotes();
+              } },
+          ]
+        : undefined,
+    }));
+  }
+
+  /** Aviso dentro de la vista (las acciones de la lista). */
+  function avisoAqui(texto: string) {
+    const banner = el('p', { class: 'form-error confirm-msg' }, texto);
+    view.prepend(banner);
+    window.setTimeout(() => banner.remove(), 6000);
+  }
+
+  function abrirModalNueva() {
+    const cliente = el('input', {
+      class: 'input',
+      placeholder: 'Nombre del cliente (p. ej. María López)',
+    }) as HTMLInputElement;
+    const btn = el('button', {
+      class: 'btn btn-primary', disabled: true,
+    }, 'Escribe el nombre del cliente…') as HTMLButtonElement;
+    cliente.addEventListener('input', () => {
+      const ok = cliente.value.trim() !== '';
+      btn.disabled = !ok;
+      btn.textContent = ok ? 'Crear cotización' : 'Escribe el nombre del cliente…';
+    });
+    let creando = false;
+    const create = async () => {
+      if (cliente.value.trim() === '' || creando) return;
+      creando = true;
+      try {
+        const quote = await api.createDirectQuote(cliente.value.trim());
+        deps.onChanged?.();
+        closeModal();
+        await loadQuotes(quote.id);
+      } finally {
+        creando = false;
+      }
+    };
+    cliente.addEventListener('keydown', (e) => e.key === 'Enter' && create());
+    btn.addEventListener('click', () => runBusy(btn, create));
+    modal('Nueva cotización individual', el('div', { class: 'form' },
+      el('div', { class: 'form-row' }, el('label', {}, 'Cliente', cliente)),
+      el('div', { class: 'form-actions' }, btn),
+    ));
   }
 
   function renderSelector() {
-    const searchInput = el('input', {
-      class: 'input',
-      placeholder: 'Buscar por folio o cliente…',
-      value: search,
-    }) as HTMLInputElement;
-    searchInput.addEventListener('input', () => {
-      search = searchInput.value;
-      refreshSelector();
-    });
-    const clearBtn = el('button', { class: 'icon-btn', title: 'Limpiar búsqueda' }, icon(X));
-    clearBtn.addEventListener('click', () => {
-      search = '';
-      searchInput.value = '';
-      refreshSelector();
-    });
-
-    const sel = el('select', { class: 'input' }) as HTMLSelectElement;
-    const optionFor = (q: DirectQuoteSummary) =>
-      el('option', { value: q.id },
-        `${q.quote_number ? `#${q.quote_number} · ` : ''}${q.client_name ?? 'sin cliente'} ` +
-        `(${q.item_count} producto${q.item_count === 1 ? '' : 's'})` +
-        (q.note_number ? ` · nota #${q.note_number}` : ''));
-    function fill(list: DirectQuoteSummary[]) {
-      sel.replaceChildren();
-      for (const g of GRUPOS) {
-        const items = list.filter(g.match);
-        if (items.length === 0) continue;
-        sel.append(el('optgroup', { label: g.label }, ...items.map(optionFor)));
-      }
-      // Si la cotización en edición quedó fuera de la búsqueda, se muestra
-      // aparte, para que las acciones no operen a escondidas.
-      if (current && !list.some((q) => q.id === current!.id)) {
-        const oculta = quotes.find((q) => q.id === current!.id);
-        if (oculta) sel.append(el('optgroup', { label: 'Fuera de la búsqueda' }, optionFor(oculta)));
-      }
-      if (current) sel.value = current.id;
-    }
-    function refreshSelector() {
-      fill(applyFilters(quotes));
-    }
-    refreshSelector();
-    sel.addEventListener('change', () => select(sel.value));
-
-    const newBtn = el('button', { class: 'btn btn-primary' }, 'Nueva cotización');
-    newBtn.addEventListener('click', async () => {
-      const cliente = el('input', {
-        class: 'input',
-        placeholder: 'Nombre del cliente (p. ej. María López)',
-      }) as HTMLInputElement;
-      const btn = el('button', {
-        class: 'btn btn-primary', disabled: true,
-      }, 'Escribe el nombre del cliente…') as HTMLButtonElement;
-      cliente.addEventListener('input', () => {
-        const ok = cliente.value.trim() !== '';
-        btn.disabled = !ok;
-        btn.textContent = ok ? 'Crear cotización' : 'Escribe el nombre del cliente…';
-      });
-      let creando = false;
-      const create = async () => {
-        if (cliente.value.trim() === '' || creando) return;
-        creando = true;
-        try {
-          const quote = await api.createDirectQuote(cliente.value.trim());
-          deps.onChanged?.();
-          closeModal();
-          await loadQuotes(quote.id);
-        } finally {
-          creando = false;
-        }
-      };
-      cliente.addEventListener('keydown', (e) => e.key === 'Enter' && create());
-      btn.addEventListener('click', () => runBusy(btn, create));
-      modal('Nueva cotización individual', el('div', { class: 'form' },
-        el('div', { class: 'form-row' }, el('label', {}, 'Cliente', cliente)),
-        el('div', { class: 'form-actions' }, btn),
-      ));
-    });
-
+    // El botón Eliminar se construye con el render: depende de la cotización
+    // elegida (con nota emitida no se puede borrar).
     const delBtn = current
-      ? el('button', { class: 'btn btn-danger', title: current.note_number ? 'Tiene nota emitida: no se puede borrar' : 'Borrar la cotización y su carrito' }, 'Eliminar')
+      ? el('button', {
+          class: 'btn btn-danger',
+          title: current.note_number
+            ? 'Tiene nota emitida: no se puede borrar'
+            : 'Borrar la cotización y su carrito',
+        }, 'Eliminar')
       : null;
     delBtn?.addEventListener('click', async () => {
       if (!current) return;
@@ -249,19 +238,15 @@ export function createDirectCartView(deps: DirectCartDeps): HTMLElement {
         await loadQuotes();
         await deps.onChanged?.();
       } catch (e) {
-        const banner = el('p', { class: 'form-error confirm-msg' }, String(e));
-        view.prepend(banner);
-        window.setTimeout(() => banner.remove(), 6000);
+        avisoAqui(String(e));
       }
     });
-
     return el('div', { class: 'filters-wrap' },
       current && current.note_number
         ? el('p', { class: 'ok-note small' },
             `Esta cotización ya tiene la nota #${current.note_number} emitida: los cambios ya no alteran esa nota.`)
         : null,
-      el('div', { class: 'toolbar filter-bar' }, searchInput, clearBtn),
-      el('div', { class: 'toolbar' }, sel, newBtn, delBtn),
+      delBtn,
     );
   }
 
@@ -520,9 +505,12 @@ export function createDirectCartView(deps: DirectCartDeps): HTMLElement {
   // Render
   // ------------------------------------------------------------------
   function render() {
+    // La lista con pestañas se repinta con lo último en cada render.
+    lista.repintar(filasLista(), current?.id ?? null);
     const children: HTMLElement[] = [];
     children.push(
       el('h2', { class: 'view-title' }, 'Venta individual'),
+      lista.node,
       renderSelector(),
     );
     if (!current) {

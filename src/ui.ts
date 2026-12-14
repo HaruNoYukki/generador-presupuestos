@@ -38,6 +38,14 @@ export function mxn(amount: string): string {
   return mxnFmt.format(parseFloat(amount));
 }
 
+/** Fecha corta: «25 dic». Acepta fecha ISO (día calentario) o completa. */
+export function fechaCorta(fechaIso: string): string {
+  const d = new Date(`${fechaIso.slice(0, 10)}T12:00:00`);
+  return Number.isNaN(d.getTime())
+    ? fechaIso
+    : d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' });
+}
+
 /** Chip compacto del tipo de cotización (preensamble/personalizado). */
 export function typeChip(quoteType: string | null | undefined): HTMLElement {
   const isPre = quoteType === 'preensamble';

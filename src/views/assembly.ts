@@ -4,7 +4,8 @@ import { SLOTS, SlotMeta, kindLabel } from '../meta';
 import type { SlotId } from '../types';
 import { categoryOf, subcategorySelect, taxonomyFilters } from '../taxonomy';
 import { Assembly, AssemblyRefreshReport, AssemblySummary, AssemblyTick, ComponentDto, CostBreakdown, TaxonomyEntry, ValidationReport } from '../types';
-import { aviso, closeModal, el, modal, mxn, runBusy } from '../ui';
+import { aviso, closeModal, el, fechaCorta, modal, mxn, runBusy } from '../ui';
+import { createQuoteList, EstadoCotizacion, QuoteRow } from './quote_list';
 import {
   ArrowUpRight, ChartColumn, Check, ChevronLeft, ChevronRight, Cog, Copy, Globe,
   Minus, PenLine, Play, Plus, RefreshCw, Repeat, Trash, TriangleExclamationPoint, X, icon,
@@ -28,9 +29,6 @@ export interface AssemblyViewDeps {
 export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
   const view = el('section', { class: 'view assembly-view' });
   let assemblies: AssemblySummary[] = [];
-  // Búsqueda de cotizaciones por folio (el selector ya agrupa por tipo y
-  // vigencia, así que no hace falta otro filtro).
-  let searchNumber = '';
   let current: Assembly | null = null;
   let report: ValidationReport | null = null;
   let cost: CostBreakdown | null = null;
@@ -58,11 +56,15 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
 
   async function loadAssemblies(selectId?: string) {
     const n = ++secuencia;
-    const list = await api.listAssemblies();
+    // Archivadas incluidas: las pestañas las cuentan y muestran.
+    const list = await api.listAssemblies(true);
     if (n !== secuencia) return;
     assemblies = list;
+    // Decisión O: sin objetivo, se elige la primera no archivada.
     const target =
-      (selectId && assemblies.find((a) => a.id === selectId)) || assemblies[0];
+      (selectId && assemblies.find((a) => a.id === selectId)) ||
+      assemblies.find((a) => !a.archived_at) ||
+      assemblies[0];
     if (target) {
       await select(target.id);
     } else {
@@ -727,19 +729,98 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
     caducada: 'Caducada',
   };
 
-  // Grupos del selector: tipo × vigencia. "Vigente" = no caducada (incluye
-  // en fabricación, que no caduca), igual que el backend al emitir notas.
-  const SELECTOR_GROUPS: { label: string; match: (a: AssemblySummary) => boolean }[] = [
-    { label: 'Preensambles vigentes', match: (a) => a.quote_type === 'preensamble' && a.status !== 'caducada' },
-    { label: 'Preensambles no vigentes', match: (a) => a.quote_type === 'preensamble' && a.status === 'caducada' },
-    { label: 'Personalizados vigentes', match: (a) => a.quote_type === 'personalizado' && a.status !== 'caducada' },
-    { label: 'Personalizados no vigentes', match: (a) => a.quote_type === 'personalizado' && a.status === 'caducada' },
-  ];
+  /** Filas para la lista con pestañas: título con la regla de la decisión C
+   *  (cliente, o la referencia si no tiene), subtítulo con ref./atiende. */
+  function filasLista(): QuoteRow[] {
+    const hoy = Date.now();
+    return assemblies.map((a) => {
+      const estado: EstadoCotizacion = a.archived_at
+        ? 'archivada'
+        : a.status === 'caducada'
+          ? 'caducada'
+          : a.status === 'en_fabricacion'
+            ? 'fabricacion'
+            : 'vigente';
+      const titulo = a.client_name?.trim() ? a.client_name : a.name || 'Sin título';
+      const partes: string[] = [];
+      if (a.client_name?.trim()) partes.push(`Ref. «${a.name}»`);
+      if (a.attended_by?.trim()) partes.push(`Atiende: ${a.attended_by}`);
+      const subtitulo = partes.length > 0 ? partes.join(' · ') : null;
+      let detalle: string;
+      if (estado === 'archivada') {
+        detalle = `Archivada el ${fechaCorta(a.archived_at!)}`;
+      } else if (estado === 'caducada') {
+        const dias = Math.max(0, Math.round((hoy - new Date(a.expiry_date).getTime()) / 86400000));
+        detalle = `Vencida el ${fechaCorta(a.expiry_date)} · hace ${dias} día${dias === 1 ? '' : 's'}`;
+      } else if (estado === 'fabricacion') {
+        detalle = `En fabricación · vence el ${fechaCorta(a.expiry_date)}`;
+      } else {
+        detalle = `Vigente · vence el ${fechaCorta(a.expiry_date)}`;
+      }
+      return {
+        id: a.id,
+        folio: a.quote_number,
+        tipo: a.quote_type,
+        titulo,
+        subtitulo,
+        estado,
+        detalle,
+        acciones: accionesDe({ id: a.id, folio: a.quote_number, tipo: a.quote_type, titulo, subtitulo, estado, detalle }),
+      } satisfies QuoteRow;
+    });
+  }
 
-  function applyFilters(list: AssemblySummary[]): AssemblySummary[] {
-    const q = searchNumber.trim().replace('#', '');
-    if (q === '') return list;
-    return list.filter((a) => (a.quote_number ?? '').includes(q));
+  /** Acciones por renglón según la pestaña (tarea 5): Vencidas —Nueva desde
+   *  aquí y Archivar—; Archivadas —Restaurar y Eliminar—. */
+  function accionesDe(row: QuoteRow): QuoteRow['acciones'] {
+    if (row.estado === 'caducada') {
+      return [
+        { texto: 'Nueva desde aquí', alHacerClic: async () => { const copy = await api.duplicateAssembly(row.id); await loadAssemblies(copy.id); } },
+        { texto: 'Archivar', alHacerClic: async () => { await api.archiveAssembly(row.id, true); await loadAssemblies(mantenerSeleccion()); } },
+      ];
+    }
+    if (row.estado === 'archivada') {
+      return [
+        { texto: 'Restaurar', alHacerClic: async () => { await api.archiveAssembly(row.id, false); await loadAssemblies(row.id); } },
+        { texto: 'Eliminar', peligro: true, alHacerClic: async () => {
+            try { await api.deleteAssembly(row.id); } catch (e) { avisar(String(e)); }
+            await loadAssemblies(mantenerSeleccion());
+          } },
+      ];
+    }
+    return undefined;
+  }
+
+  /** Tras borrar, la selección pasa a la primera cotización no archivada. */
+  function mantenerSeleccion(): string | undefined {
+    if (current && !current.archived_at) return current.id;
+    return undefined;
+  }
+
+  /** El componente vive FUERA del repintado de la vista (decisión 7):
+   *  se crea una vez y se repinta con las filas nuevas. */
+  const lista = createQuoteList({
+    rows: [],
+    selectedId: null,
+    tabs: ['vigentes', 'vencidas', 'archivadas'],
+    onSelect: (id) => { void select(id); },
+    onNueva: () => abrirModalNuevaCotizacion(),
+    onArchivarVencidas: (n) => {
+      // La confirmación de diálogo llega en la tarea 8; aquí basta confirm().
+      if (!window.confirm(`¿Archivar las ${n} cotización(es) vencida(s)? Se pueden restaurar cuando quieras.`)) return;
+      void (async () => {
+        const m = await api.archiveExpiredAssemblies();
+        avisar(`Archivadas ${m} cotización(es) vencida(s).`, 'ok');
+        await loadAssemblies(mantenerSeleccion());
+      })();
+    },
+  });
+
+  /** Aviso flotante con el manejo de errores de las acciones de la lista. */
+  function avisar(texto: string, tipo: 'error' | 'ok' = 'error') {
+    const banner = el('p', { class: `form-error confirm-msg${tipo === 'ok' ? ' ok-note' : ''}` }, texto);
+    view.prepend(banner);
+    window.setTimeout(() => banner.remove(), 5000);
   }
 
   /** Advertencia de productos PCH cuando el ensamble está en fabricación:
@@ -999,64 +1080,9 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
     modal('Actualizar cotización', body);
   }
 
-  function renderHeader() {
-    const filtered = applyFilters(assemblies);
-
-    // Búsqueda por número de cotización
-    const numberSearch = el('input', {
-      class: 'input',
-      placeholder: 'Buscar por # de cotización…',
-      value: searchNumber,
-    }) as HTMLInputElement;
-    numberSearch.addEventListener('input', () => {
-      searchNumber = numberSearch.value;
-      // Re-render solo del selector para no perder el foco del buscador
-      refreshSelector(filtered);
-    });
-    numberSearch.addEventListener('change', () => {
-      searchNumber = numberSearch.value;
-      refreshSelector(filtered);
-    });
-    const clearSearch = el('button', { class: 'icon-btn', title: 'Limpiar búsqueda' }, icon(X));
-    clearSearch.addEventListener('click', () => {
-      searchNumber = '';
-      numberSearch.value = '';
-      refreshSelector(filtered);
-      numberSearch.focus();
-    });
-
-    const sel = el('select', { class: 'input' }) as HTMLSelectElement;
-    // El grupo ya dice el tipo y la vigencia: la opción no los repite.
-    const optionFor = (a: AssemblySummary) =>
-      el('option', { value: a.id },
-        `${a.quote_number ? `#${a.quote_number} · ` : ''}${a.name} ` +
-        `[${STATUS_LABELS[a.status]}]` +
-        (a.confirmed ? ' ✓' : a.is_valid ? '' : ` (${a.missing_count} pendientes)`) +
-        ` · vence ${a.expiry_date}`);
-    function fillSelector(list: AssemblySummary[]) {
-      sel.replaceChildren();
-      for (const g of SELECTOR_GROUPS) {
-        const items = list.filter(g.match);
-        if (items.length === 0) continue;
-        sel.append(el('optgroup', { label: g.label }, ...items.map(optionFor)));
-      }
-      // Si la cotización en edición quedó fuera de la búsqueda, se muestra
-      // aparte, para que las acciones no operen a escondidas.
-      if (current && !list.some((a) => a.id === current!.id)) {
-        const hidden = assemblies.find((a) => a.id === current!.id);
-        if (hidden) {
-          const tipo = hidden.quote_type === 'preensamble' ? 'Preensamble' : 'Personalizado';
-          sel.append(el('optgroup', { label: `Fuera de la búsqueda · ${tipo}` }, optionFor(hidden)));
-        }
-      }
-      if (current) sel.value = current.id;
-    }
-    function refreshSelector(_prev?: AssemblySummary[]) {
-      fillSelector(applyFilters(assemblies));
-    }
-    fillSelector(filtered);
-    sel.addEventListener('change', () => select(sel.value));
-
+  /** Barra de la cotización elegida (chips + acciones de siempre). La lista
+   *  con pestañas vive aparte y se repinta por su cuenta. */
+  function renderBarra() {
     // Confirmar: guarda el ensamble como cotización (fase 3)
     const confirmBtn = el('button', { class: 'btn btn-primary' }, icon(Check), 'Confirmar');
     confirmBtn.addEventListener('click', async () => {
@@ -1066,86 +1092,8 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
         await loadAssemblies(current.id);
         deps.onConfirmed?.();
       } catch (e) {
-        const banner = el('p', { class: 'form-error confirm-msg' }, String(e));
-        view.prepend(banner);
-        window.setTimeout(() => banner.remove(), 5000);
+        avisar(String(e));
       }
-    });
-
-    const newBtn = el('button', { class: 'btn btn-primary' }, icon(Plus), 'Nueva cotización');
-    newBtn.addEventListener('click', async () => {
-      const name = el('input', {
-        class: 'input',
-        placeholder: 'Nombre de la cotización (p. ej. Oficina Básica)',
-      }) as HTMLInputElement;
-      // El cliente va en la hoja de cotización. Los personalizados son para
-      // una sola persona, así que lo piden desde el alta; los preensambles
-      // son plantilla y no lo piden (se captura al generar la hoja).
-      const cliente = el('input', {
-        class: 'input',
-        placeholder: 'Nombre del cliente (p. ej. María López)',
-      }) as HTMLInputElement;
-      const clienteRow = el('div', { class: 'form-row', hidden: true },
-        el('label', {}, 'Cliente', cliente));
-      let chosen: 'preensamble' | 'personalizado' | null = null;
-      const cardPre = el('div', { class: 'quote-card card-pre' },
-        el('div', { class: 'quote-card-title' }, 'PREENSAMBLE'),
-        el('p', { class: 'muted' },
-          'Plantilla para uno o varios clientes. Caduca el día 1 del mes siguiente.'),
-      );
-      const cardPer = el('div', { class: 'quote-card card-per' },
-        el('div', { class: 'quote-card-title' }, 'PERSONALIZADO'),
-        el('p', { class: 'muted' },
-          'Cotización única para un cliente. Caduca 15 días naturales después de crearse.'),
-      );
-      const btn = el('button', { class: 'btn btn-primary', disabled: true },
-        'Selecciona un tipo…') as HTMLButtonElement;
-      const faltaCliente = () => chosen === 'personalizado' && cliente.value.trim() === '';
-      const paintCreate = () => {
-        btn.disabled = !chosen || faltaCliente();
-        btn.textContent = !chosen
-          ? 'Selecciona un tipo…'
-          : faltaCliente() ? 'Escribe el nombre del cliente…' : 'Crear cotización';
-      };
-      const select = (which: 'preensamble' | 'personalizado') => {
-        chosen = which;
-        cardPre.classList.toggle('selected', which === 'preensamble');
-        cardPer.classList.toggle('selected', which === 'personalizado');
-        clienteRow.hidden = which !== 'personalizado';
-        paintCreate();
-      };
-      cardPre.addEventListener('click', () => select('preensamble'));
-      cardPer.addEventListener('click', () => select('personalizado'));
-      cliente.addEventListener('input', paintCreate);
-
-      // El guardia local cubre el Enter y el clic: con la acción corriendo
-      // no se crea dos veces (ni quema dos folios).
-      let creando = false;
-      const create = async () => {
-        if (!chosen || faltaCliente() || creando) return;
-        creando = true;
-        try {
-          const asm = await api.createAssembly(
-            name.value.trim() || 'Equipo sin nombre',
-            chosen,
-            chosen === 'personalizado' ? cliente.value.trim() : null,
-          );
-          closeModal();
-          await loadAssemblies(asm.id);
-        } finally {
-          creando = false;
-        }
-      };
-      const crearConEnter = (e: KeyboardEvent) => e.key === 'Enter' && chosen && create();
-      name.addEventListener('keydown', crearConEnter);
-      cliente.addEventListener('keydown', crearConEnter);
-      btn.addEventListener('click', () => runBusy(btn, create));
-      modal('Nueva cotización', el('div', { class: 'form' },
-        el('div', { class: 'quote-cards' }, cardPre, cardPer),
-        el('div', { class: 'form-row' }, el('label', {}, 'Nombre', name)),
-        clienteRow,
-        el('div', { class: 'form-actions' }, btn),
-      ));
     });
 
     // Generar cotización personalizada desde este ensamble
@@ -1169,8 +1117,12 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
       current?.in_fabrication ? 'Quitar fabricación' : 'En fabricación');
     fabBtn.addEventListener('click', async () => {
       if (!current) return;
-      await api.setFabrication(current.id, !current.in_fabrication);
-      await loadAssemblies(current.id);
+      try {
+        await api.setFabrication(current.id, !current.in_fabrication);
+        await loadAssemblies(current.id);
+      } catch (e) {
+        avisar(String(e));
+      }
     });
 
     // «Actualizar» existe para preensambles Y personalizados: CVA por SKU
@@ -1206,21 +1158,109 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
     const delBtn = el('button', { class: 'btn btn-danger' }, 'Eliminar');
     delBtn.addEventListener('click', async () => {
       if (!current) return;
-      await api.deleteAssembly(current.id);
-      await loadAssemblies();
+      try {
+        await api.deleteAssembly(current.id);
+        await loadAssemblies();
+      } catch (e) {
+        avisar(String(e));
+      }
     });
 
     return el('div', { class: 'filters-wrap' },
       current ? renderTypeBanner() : null,
       current?.in_fabrication ? renderPchWarning() : null,
-      el('div', { class: 'toolbar filter-bar' },
-        numberSearch,
-        clearSearch,
-      ),
       el('div', { class: 'toolbar' },
-        sel, confirmBtn, fabBtn, dupBtn, refreshBtn, newBtn, renameBtn, delBtn,
+        confirmBtn, fabBtn, dupBtn, refreshBtn, renameBtn, delBtn,
       ),
     );
+  }
+
+  /** Alta de una cotización (decisión B). La interfaz fina llega en la
+   *  tarea 6; aquí vive el modal para el botón «Nueva cotización» de la
+   *  lista. */
+  function abrirModalNuevaCotizacion() {
+    const name = el('input', {
+      class: 'input',
+      placeholder: 'Nombre de la cotización (p. ej. Oficina Básica)',
+    }) as HTMLInputElement;
+    // El cliente va en la hoja de cotización. Los personalizados son para
+    // una sola persona, así que lo piden desde el alta; los preensambles
+    // son plantilla y no lo piden (se captura al generar la hoja).
+    const cliente = el('input', {
+      class: 'input',
+      placeholder: 'Nombre del cliente (p. ej. María López)',
+    }) as HTMLInputElement;
+    const clienteRow = el('div', { class: 'form-row', hidden: true },
+      el('label', {}, 'Cliente', cliente));
+    let chosen: 'preensamble' | 'personalizado' | null = null;
+    const cardPre = el('div', { class: 'quote-card card-pre' },
+      el('div', { class: 'quote-card-title' }, 'PREENSAMBLE'),
+      el('p', { class: 'muted' },
+        'Plantilla para uno o varios clientes. Caduca el día 1 del mes siguiente.'),
+    );
+    const cardPer = el('div', { class: 'quote-card card-per' },
+      el('div', { class: 'quote-card-title' }, 'PERSONALIZADO'),
+      el('p', { class: 'muted' },
+        'Cotización única para un cliente. Caduca 15 días naturales después de crearse.'),
+    );
+    const btn = el('button', { class: 'btn btn-primary', disabled: true },
+      'Selecciona un tipo…') as HTMLButtonElement;
+    const faltaCliente = () => chosen === 'personalizado' && cliente.value.trim() === '';
+    const faltaNombre = () => chosen === 'preensamble' && name.value.trim() === '';
+    const paintCreate = () => {
+      btn.disabled = !chosen || faltaCliente() || faltaNombre();
+      btn.textContent = !chosen
+        ? 'Selecciona un tipo…'
+        : faltaCliente()
+          ? 'Escribe el nombre del cliente…'
+          : faltaNombre()
+            ? 'Escribe el nombre de la plantilla…'
+            : chosen === 'preensamble' ? 'Crear plantilla' : 'Crear cotización';
+    };
+    const choose = (which: 'preensamble' | 'personalizado') => {
+      chosen = which;
+      cardPre.classList.toggle('selected', which === 'preensamble');
+      cardPer.classList.toggle('selected', which === 'personalizado');
+      clienteRow.hidden = which !== 'personalizado';
+      paintCreate();
+    };
+    cardPre.addEventListener('click', () => choose('preensamble'));
+    cardPer.addEventListener('click', () => choose('personalizado'));
+    cliente.addEventListener('input', paintCreate);
+    name.addEventListener('input', paintCreate);
+
+    // El guardia local cubre el Enter y el clic: con la acción corriendo
+    // no se crea dos veces (ni quema dos folios).
+    let creando = false;
+    const create = async () => {
+      if (!chosen || faltaCliente() || faltaNombre() || creando) return;
+      creando = true;
+      try {
+        const asm = await api.createAssembly(
+          name.value.trim() || 'Equipo sin nombre',
+          chosen,
+          chosen === 'personalizado' ? cliente.value.trim() : null,
+        );
+        closeModal();
+        await loadAssemblies(asm.id);
+      } catch (e) {
+        modalError.textContent = String(e);
+      } finally {
+        creando = false;
+      }
+    };
+    const modalError = el('p', { class: 'form-error' });
+    const crearConEnter = (e: KeyboardEvent) => e.key === 'Enter' && chosen && create();
+    name.addEventListener('keydown', crearConEnter);
+    cliente.addEventListener('keydown', crearConEnter);
+    btn.addEventListener('click', () => runBusy(btn, create));
+    modal('Nueva cotización', el('div', { class: 'form' },
+      el('div', { class: 'quote-cards' }, cardPre, cardPer),
+      el('div', { class: 'form-row' }, el('label', {}, 'Nombre', name)),
+      clienteRow,
+      modalError,
+      el('div', { class: 'form-actions' }, btn),
+    ));
   }
 
   function renderCost() {
@@ -1248,10 +1288,12 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
   }
 
   function render() {
+    // La lista con pestañas se repinta con lo último en cada render.
+    lista.repintar(filasLista(), current?.id ?? null);
     if (!current) {
       idMap = null;
       view.replaceChildren(
-        renderHeader(),
+        lista.node,
         el('div', { class: 'panel-muted' },
           'Aún no hay cotizaciones. Crea una con «Nueva cotización».'),
       );
@@ -1259,7 +1301,8 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
     }
     idMap = byId();
     view.replaceChildren(
-      renderHeader(),
+      lista.node,
+      renderBarra(),
       el('div', { class: 'assembly-grid' },
         el('div', { class: 'slots-col' }, ...SLOTS.map(renderSlot)),
         el('aside', { class: 'report-col' }, renderValidation(), renderCost()),
