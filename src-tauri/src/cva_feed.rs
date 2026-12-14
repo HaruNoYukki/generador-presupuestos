@@ -1,10 +1,12 @@
 //! Consultas e importación al feed XML de CVA.
 //!
 //! La autenticación es por IP (dar de alta la IP del local en el portal de
-//! CVA); la app solo necesita el NÚMERO DE CLIENTE. El servicio solo
-//! responde en el horario 19:01–08:59 — fuera de él devuelve
-//! `<articulos></articulos>` vacío sin error, así que un resultado vacío
-//! fuera de horario se convierte en un mensaje explicativo.
+//! CVA); la app solo necesita el NÚMERO DE CLIENTE. Solo el CATÁLOGO
+//! COMPLETO (`grupo=%`) depende del horario 19:01–08:59: fuera de él
+//! devuelve `<articulos></articulos>` vacío sin error. Por grupo y por
+//! SKU el servicio responde todo el día, así que un resultado vacío en
+//! esas consultas NO se atribuye al horario (se devuelve como lista
+//! vacía y quien llama lo cuenta como «no encontrado»).
 //!
 //! Parámetros usados: `marca`, `grupo`, `clave`, `codigo` (nuestro SKU),
 //! `sucursales=1` (existencias por sucursal), `promos=1` (promociones) y
@@ -15,6 +17,7 @@ use quick_xml::events::Event;
 use quick_xml::Reader;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::db;
 use crate::domain::classification::{classify_cva, kind_of};
@@ -257,16 +260,141 @@ pub fn fetch_items(
         .into_string()
         .map_err(|e| format!("Error leyendo la respuesta de CVA: {e}"))?;
     let items = parse_xml(&body)?;
-    if items.is_empty() && !within_service_hours(chrono::Local::now()) {
+    // Solo el CATÁLOGO COMPLETO depende del horario (19:01–08:59): fuera
+    // de él el servicio devuelve la lista vacía sin error. Por grupo y por
+    // SKU responde todo el día: un vacío se devuelve tal cual y quien
+    // llama lo cuenta como «no encontrado».
+    if items.is_empty() && grupo.is_none() && clave.is_none() && codigo.is_none()
+        && !within_service_hours(chrono::Local::now())
+    {
         use chrono::Timelike;
         let now = chrono::Local::now();
         return Err(format!(
-            "CVA devolvió 0 artículos y son las {:02}:{:02} — fuera del horario 19:01–08:59 el servicio siempre devuelve la lista vacía.",
+            "CVA devolvió 0 artículos y son las {:02}:{:02} — fuera del horario 19:01–08:59 el catálogo completo siempre devuelve la lista vacía.",
             now.hour(),
             now.minute(),
         ));
     }
     Ok(items)
+}
+
+/// Descarga SIN candado de un plan de CVA: el bucle de grupos del import.
+/// El resultado va a `AppState::apply_cva_download` para aplicarlo con
+/// candado. Solo el catálogo completo depende del horario: por grupo el
+/// servicio responde todo el día.
+pub fn download_cva(
+    plan: &crate::store::CvaImportPlan,
+) -> Result<crate::store::CvaImportDownload, String> {
+    // `collect` solo acumula: las publicaciones repetidas de un código se
+    // resuelven sobre TODO lo bajado al aplicar, porque el mismo código
+    // puede venir en más de un grupo.
+    let mut items: Vec<CvaItem> = Vec::new();
+    let mut groups: Vec<(String, usize)> = Vec::new();
+    let full_import = plan.group_filters.is_empty();
+
+    let mut collect = |grupo: Option<&str>| -> Result<(), String> {
+        let bajados = fetch_items(&plan.cliente, plan.marca.as_deref(), grupo, None, None)?;
+        let label = grupo
+            .map(|g| g.trim_matches('%').to_string())
+            .unwrap_or_else(|| "%".to_string());
+        groups.push((label, bajados.len()));
+        items.extend(bajados);
+        Ok(())
+    };
+
+    if full_import {
+        collect(None)?;
+    } else {
+        for g in &plan.group_filters {
+            collect(Some(&format!("%{g}%")))?;
+        }
+    }
+
+    Ok(crate::store::CvaImportDownload { items, groups })
+}
+
+/// Descarga SIN candado del refresh de una cotización: consulta el feed
+/// SKU por SKU (el bucle de `refresh_assembly_feed`). El resultado va a
+/// `AppState::apply_refresh` para aplicarlo con candado.
+pub fn download_refresh(
+    plan: &crate::store::CvaImportPlan,
+) -> Result<crate::store::RefreshDownload, String> {
+    let mut products: Vec<crate::suppliers::ParsedProduct> = Vec::new();
+    let mut promos: BTreeMap<String, Option<crate::db::OfferPromoRow>> = BTreeMap::new();
+    let mut items: Vec<crate::store::RefreshItem> = Vec::new();
+    let mut skipped = 0usize;
+    let mut not_found = 0usize;
+
+    for referencia in &plan.skus {
+        let sku = referencia.sku.as_str();
+        // Se pregunta por el código sin coma ni clave: es lo que entiende
+        // el servicio. La publicación se elige por la clave guardada.
+        let feed = fetch_items(
+            &plan.cliente,
+            plan.marca.as_deref(),
+            None,
+            None,
+            Some(query_code(sku)),
+        )?;
+        let Some(item) = pick_publication(&feed, referencia.clave.as_deref(), sku) else {
+            not_found += 1;
+            items.push(crate::store::RefreshItem {
+                sku: sku.to_string(),
+                found: false,
+                description: String::new(),
+                price: String::new(),
+                currency: String::new(),
+                stock_ensamble: 0,
+                stock_individual: 0,
+                promo_description: None,
+            });
+            continue;
+        };
+        match to_parsed_product(item) {
+            Ok(mut parsed) => {
+                // Se actualiza el PRODUCTO, no la publicación: conserva
+                // su SKU (con la clave entre corchetes si la tiene) para
+                // que el alta no cree un duplicado con el código pelado.
+                parsed.sku = sku.to_string();
+                promos.insert(sku.to_string(), item.promo_row());
+                items.push(crate::store::RefreshItem {
+                    sku: sku.to_string(),
+                    found: true,
+                    description: item.descripcion.clone(),
+                    price: parsed.price_amount.to_string(),
+                    currency: serde_json::to_value(parsed.price_currency)
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_default(),
+                    stock_ensamble: parsed.stock_ensamble,
+                    stock_individual: parsed.stock_individual,
+                    promo_description: item.promo.as_ref().and_then(|p| p.descripcion.clone()),
+                });
+                products.push(parsed);
+            }
+            Err(_) => {
+                skipped += 1;
+                items.push(crate::store::RefreshItem {
+                    sku: sku.to_string(),
+                    found: false,
+                    description: String::new(),
+                    price: String::new(),
+                    currency: String::new(),
+                    stock_ensamble: 0,
+                    stock_individual: 0,
+                    promo_description: None,
+                });
+            }
+        }
+    }
+
+    Ok(crate::store::RefreshDownload {
+        products,
+        promos,
+        items,
+        skipped,
+        not_found,
+    })
 }
 
 /// Parser tolerante del feed: acumula el texto de cada etiqueta hija de

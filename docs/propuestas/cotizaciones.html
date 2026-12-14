@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Propuesta visual — Cotizaciones: vigentes, vencidas y archivadas · Cliente y Atiende</title>
+<style>
+  :root{
+    --bg:#020617;--card:#0f172a;--sec:#1e293b;--fg:#fff;--text:#cbd5e1;--muted:#94a3b8;--border:#1e293b;--input:#334155;
+    --blue3:#93c5fd;--blue:#60a5fa;--interact:#e879f9;--purple:#c084fc;--purpled:#a855f7;--pink:#f472b6;--emerald:#34d399;--emerald3:#6ee7b7;--orange:#fb923c;--red:#f87171;--slate5:#64748b;
+    --grad:linear-gradient(to right,#2563eb,#9333ea,#db2777);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",sans-serif}
+  /* ---- franja de la propuesta (no es parte de la app) ---- */
+  .prop{height:44px;display:flex;align-items:center;gap:10px;padding:0 12px;background:#0b1020;border-bottom:1px solid #3b1f6b;font-size:11.5px;color:#c4b5fd;position:relative;z-index:3;white-space:nowrap;overflow:hidden}
+  .prop b{color:#fff;font-size:12px;letter-spacing:.02em;margin-right:6px}
+  .prop nav{display:flex;gap:2px;flex-wrap:nowrap}
+  .prop nav a{color:#c4b5fd;text-decoration:none;padding:3px 7px;border-radius:8px;border:1px solid transparent;white-space:nowrap}
+  .prop nav a:hover{border-color:#7c3aed;color:#fff}
+  .prop nav a.on{background:#7c3aed22;border-color:#a855f7;color:#fff}
+  .prop .nota{margin-left:auto;color:#a78bfa;overflow:hidden;text-overflow:ellipsis}
+  body.limpio .prop{display:none}
+  body.limpio .app{height:100vh}
+  /* ---- shell de la app ---- */
+  .app{display:grid;grid-template-columns:216px 1fr;height:calc(100vh - 44px)}
+  .sidebar{background:#050a18;border-right:1px solid var(--border);padding:18px 14px;display:flex;flex-direction:column;gap:22px}
+  .lock{line-height:1.1}
+  .lock b{display:block;font-size:20px;letter-spacing:.22em;color:#fff}
+  .lock span{font-size:10px;letter-spacing:.14em;color:var(--purple)}
+  .snav{display:flex;flex-direction:column;gap:2px}
+  .snav h4{margin:0 0 6px;font-size:10px;letter-spacing:.18em;color:var(--muted);font-weight:600;text-transform:uppercase}
+  .sitem{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:10px;color:var(--text);font-size:13px}
+  .sitem i{width:22px;height:22px;border:1px solid var(--border);border-radius:7px;display:grid;place-items:center;font-size:10px;font-style:normal;color:var(--muted)}
+  .sitem.on{color:#e9d5ff;background:#a855f714}
+  .sitem.on i{border-color:var(--purple);color:#e9d5ff}
+  .srate{margin-top:auto;border:1px solid var(--border);border-radius:14px;padding:10px 12px;font-size:12px;color:var(--muted)}
+  .srate b{display:block;color:#fff;font-size:16px}
+  .main{display:flex;flex-direction:column;min-width:0}
+  .stepbar{height:52px;display:flex;align-items:center;justify-content:space-between;padding:0 20px;border-bottom:1px solid var(--border);background:#050a18cc;font-size:13px}
+  .stepbar .ghost{color:var(--muted)}
+  .stepbar .ctx{color:var(--muted)}
+  .content{padding:18px 20px;overflow:auto;position:relative}
+  .view{max-width:980px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+  /* ---- piezas de interfaz ---- */
+  .card{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:16px}
+  .btn{border:1px solid var(--input);background:var(--sec);color:var(--fg);border-radius:10px;padding:7px 13px;font-size:12.5px;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+  .btn.primary{background:linear-gradient(to right,#2563eb,#9333ea,#db2777);border-color:transparent;font-weight:600}
+  .btn.danger{border-color:#f8717180;color:var(--red);background:transparent}
+  .btn.ghost{background:transparent;color:var(--muted)}
+  .btn.off{opacity:.38}
+  .input{background:#0b1220;border:1px solid var(--input);border-radius:10px;padding:8px 11px;color:#fff;font-size:13px}
+  .chip{display:inline-flex;align-items:center;border:1px solid;border-radius:999px;padding:1px 8px;font-size:10.5px;font-weight:600;letter-spacing:.06em}
+  .chip.per{--type:#c084fc;color:var(--type);border-color:color-mix(in srgb,var(--type) 45%,transparent)}
+  .chip.pre{--type:#60a5fa;color:var(--type);border-color:color-mix(in srgb,var(--type) 45%,transparent)}
+  .st{font-size:11.5px;white-space:nowrap}
+  .st.ok{color:var(--emerald)} .st.warn{color:var(--orange)} .st.fab{color:var(--blue)} .st.none{color:var(--muted)} .st.out{color:var(--slate5)}
+  .banner{border:1px solid var(--border);border-left:3px solid var(--purple);border-radius:12px;background:#a855f70f;padding:11px 14px;font-size:13px;color:var(--text)}
+  .banner.amber{border-left-color:var(--orange);background:#fb923c0f}
+  .banner.red{border-left-color:var(--red);background:#f871710f}
+  .banner small{display:block;color:var(--muted);margin-top:3px}
+  /* ---- panel de cotizaciones ---- */
+  .qp-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+  .qp-head h2{margin:0;font-size:17px;color:#fff;letter-spacing:-.01em;margin-right:4px}
+  .search{flex:1 1 260px;display:flex;align-items:center;gap:8px;background:#0b1220;border:1px solid var(--input);border-radius:10px;padding:0 11px;color:var(--muted)}
+  .search input{all:unset;flex:1;padding:8px 0;font-size:13px;color:#fff}
+  .seg{display:flex;border:1px solid var(--input);border-radius:11px;overflow:hidden}
+  .seg button{all:unset;cursor:pointer;padding:7px 12px;font-size:12.5px;color:var(--muted);display:flex;gap:6px;align-items:center;border-right:1px solid var(--input)}
+  .seg button:last-child{border-right:0}
+  .seg button b{font-weight:600;background:#1e293b;border-radius:999px;padding:0 7px;font-size:11px;color:var(--text)}
+  .seg button.on{background:#a855f726;color:#fff}
+  .seg button.on b{background:var(--purple);color:#1e1b4b}
+  .qlist{border:1px solid var(--border);border-radius:12px;overflow:hidden;background:#0b1220}
+  .qgroup{display:flex;align-items:center;gap:10px;padding:8px 12px;background:#111a2e;font-size:11px;letter-spacing:.14em;font-weight:600;color:var(--muted);text-transform:uppercase;cursor:pointer}
+  .qgroup .n{color:#fff;letter-spacing:0;font-size:11.5px}
+  .qgroup .right{margin-left:auto;display:flex;gap:10px;align-items:center;letter-spacing:0;text-transform:none;font-weight:400}
+  .qgroup .hint{color:var(--slate5);font-size:11.5px}
+  .qrow{display:grid;grid-template-columns:86px 118px minmax(0,1fr) auto auto;align-items:center;gap:12px;padding:9px 12px;border-top:1px solid #16213a;cursor:pointer;position:relative}
+  .qrow:hover{background:#111a2e}
+  .qrow.sel{background:#a855f71f;box-shadow:inset 3px 0 0 var(--purple)}
+  .qrow.dim{opacity:.62}
+  .qrow .folio{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;color:var(--blue3)}
+  .qrow .who b{display:block;color:#fff;font-weight:600;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .qrow .who small{display:block;color:var(--muted);font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .qrow .acts{display:flex;gap:6px;margin-left:8px}
+  .qrow .acts .btn{padding:4px 9px;font-size:11px}
+  .more{padding:8px 12px;border-top:1px solid #16213a;color:var(--muted);font-size:12px}
+  /* ---- barra de la cotización seleccionada ---- */
+  .selbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .selbar .who{font-size:15px;color:#fff;font-weight:600}
+  .selbar .ref{color:var(--muted);font-size:12.5px}
+  .selbar .sp{flex:1}
+  .tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .tools .lbl{font-size:11px;letter-spacing:.14em;color:var(--muted);text-transform:uppercase;font-weight:600}
+  /* ---- modal ---- */
+  .overlay{position:absolute;inset:0;background:#02061799;display:grid;place-items:center;backdrop-filter:blur(2px);z-index:5}
+  .modal{width:520px;max-width:94%;background:#0b1220;border:1px solid var(--input);border-radius:16px;padding:18px 20px;box-shadow:0 25px 50px -12px #0009}
+  .modal h3{margin:0 0 4px;color:#fff;font-size:17px}
+  .modal .sub{color:var(--muted);font-size:12.5px;margin-bottom:14px}
+  .cards{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}
+  .qcard{border:1px solid var(--input);border-radius:14px;padding:12px 13px;cursor:pointer;background:#0f172a}
+  .qcard b{display:block;font-size:12px;letter-spacing:.12em;color:var(--muted)}
+  .qcard p{margin:5px 0 0;font-size:12px;color:var(--muted);line-height:1.4}
+  .qcard.on{border-color:var(--purple);background:#a855f71c;box-shadow:0 0 0 1px var(--purple)}
+  .qcard.on b{color:#e9d5ff}
+  .frow{display:flex;flex-direction:column;gap:5px;margin-bottom:12px}
+  .frow label{font-size:12.5px;color:#fff;font-weight:600;display:flex;gap:6px;align-items:baseline}
+  .frow label em{font-style:normal;font-weight:400;color:var(--muted);font-size:11.5px}
+  .frow .req{color:var(--pink)}
+  .frow .help{font-size:11.5px;color:var(--muted)}
+  .frow .help .link{color:var(--purple);cursor:pointer}
+  .macts{display:flex;justify-content:flex-end;gap:8px;margin-top:6px}
+  /* ---- paso 3 ---- */
+  .sheet-tools{display:grid;grid-template-columns:1fr 1fr auto;gap:12px;align-items:end}
+  .sheet{background:#fff;color:#111;border-radius:8px;padding:22px 26px;font-family:"Courier New",ui-monospace,monospace;font-size:13px;max-width:640px}
+  .sheet .brand{font-weight:700;letter-spacing:.2em}
+  .sheet .title{font-size:16px;margin:4px 0 8px}
+  .sheet div{margin:2px 0}
+  .sheet b{font-weight:700}
+  .switch{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--input);border-radius:10px;padding:6px 10px;font-size:12.5px;color:#fff;white-space:nowrap}
+  .switch i{width:34px;height:18px;border-radius:999px;background:#a855f7;position:relative;display:inline-block}
+  .switch i::after{content:"";position:absolute;top:2px;right:2px;width:14px;height:14px;border-radius:50%;background:#fff}
+  .switch.off i{background:#334155}
+  .switch.off i::after{right:auto;left:2px}
+  .callout{position:absolute;border:2px dashed var(--interact);border-radius:14px;pointer-events:none}
+  .tag{position:absolute;background:var(--interact);color:#1e1b4b;font-size:10.5px;font-weight:700;padding:2px 7px;border-radius:6px;letter-spacing:.02em;white-space:nowrap;z-index:2}
+  .subnav{display:flex;gap:6px;max-width:1040px;margin:0 auto;width:100%;font-size:12.5px}
+  .subnav span{padding:5px 12px;border-radius:999px;border:1px solid var(--border);color:var(--muted)}
+  .subnav span.on{color:#e9d5ff;border-color:var(--purple);background:#a855f714}
+  .cols{display:flex;gap:14px;flex-wrap:wrap;align-items:flex-start}
+  .grid2{display:grid;grid-template-columns:1fr 1.3fr;gap:14px}
+  .tg{width:34px;height:20px;border-radius:999px;background:var(--purple);position:relative;display:inline-block;flex:none}
+  .tg::after{content:"";position:absolute;top:2px;right:2px;width:16px;height:16px;border-radius:50%;background:#fff}
+  .tg.off{background:#334155}
+  .tg.off::after{right:auto;left:2px}
+  .checks{display:flex;gap:6px;flex-wrap:wrap}
+  .chk{border:1px solid var(--input);border-radius:999px;padding:4px 11px;font-size:12px;color:var(--muted)}
+  .chk.on{border-color:var(--purple);color:#e9d5ff;background:#a855f714}
+  .rate-rows{margin-top:12px;border:1px solid var(--border);border-radius:12px;overflow:hidden}
+  .rate-rows div{display:flex;justify-content:space-between;gap:12px;padding:6px 12px;font-size:12.5px;color:var(--muted);border-top:1px solid var(--border)}
+  .rate-rows div:first-child{border-top:0}
+  .rate-rows b{color:var(--text);font-weight:600;text-align:right}
+  .promo{display:flex;gap:10px;align-items:center;border:1px solid #a855f766;background:#a855f714;border-radius:12px;padding:10px 12px;margin-bottom:12px}
+  .promo small{display:block;font-size:11.5px}
+  .mods{border:1px solid var(--border);border-radius:12px;overflow:hidden}
+  .mod{display:grid;grid-template-columns:34px minmax(0,1fr) auto auto auto;gap:10px;align-items:center;padding:8px 12px;border-top:1px solid var(--border);font-size:13px}
+  .mod:first-child{border-top:0}
+  .mod b{color:#fff;font-weight:600}
+  .mod .scope{color:var(--muted);font-size:11.5px;white-space:nowrap}
+  .mod .btn{padding:3px 9px;font-size:11px}
+  .mod.sel{background:#a855f71f}
+  .mod.off b{color:var(--muted);text-decoration:line-through}
+  .editor{margin-top:12px;border:1px solid var(--purple);border-radius:14px;padding:14px;background:#a855f70a}
+  code{background:#1e293b;border-radius:5px;padding:1px 5px;font-size:12px;color:#e9d5ff}
+  .sheet mark{background:#fef08a;color:#111;padding:0 2px;border-radius:3px}
+  .index{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  .index a{display:block;text-decoration:none;color:var(--text);border:1px solid var(--border);border-radius:16px;padding:14px 16px;background:var(--card)}
+  .index a:hover{border-color:var(--purple)}
+  .index b{display:block;color:#fff;font-size:14px;margin-bottom:4px}
+  .index span{font-size:12.5px;color:var(--muted)}
+</style>
+</head>
+<body>
+<div class="prop">
+  <b>PROPUESTA VISUAL</b>
+  <nav id="nav"></nav>
+  <span class="nota">Datos de ejemplo. Nada de esto está construido todavía.</span>
+</div>
+<div class="app">
+  <aside class="sidebar">
+    <div class="lock"><b>NYKNIU</b><span>JUST INCREDIBLE</span></div>
+    <div class="snav" data-sec="flujo"><h4>Flujo de cotización</h4></div>
+    <div class="snav" data-sec="ventas"><h4>Ventas</h4></div>
+    <div class="snav" data-sec="admin"><h4>Administración</h4></div>
+    <div class="srate">USD → MXP<b>$20</b>redondeado hacia arriba</div>
+  </aside>
+  <main class="main">
+    <div class="stepbar" id="stepbar"></div>
+    <section class="content" id="c"></section>
+  </main>
+</div>
+<script>
+// ---- datos de ejemplo (inventados) ----
+const VIG = [
+  {f:'#121210-1', t:'PERSONALIZADO', k:'per', q:'María López Ríos', r:'Ref. «PC diseño i7» · Atiende: Haru', s:'ok', e:'Vigente · vence el 25 de dic'},
+  {f:'#121209-2', t:'PERSONALIZADO', k:'per', q:'Construcciones del Norte', r:'Ref. «Oficina ×3» · Atiende: Haru', s:'warn', e:'Vence mañana'},
+  {f:'#121208-1', t:'PERSONALIZADO', k:'per', q:'Laura Méndez', r:'Atiende: Haru', s:'fab', e:'En fabricación'},
+  {f:'—', t:'PERSONALIZADO', k:'per', q:'Jorge Ramírez', r:'Atiende: Ana', s:'none', e:'Sin confirmar'},
+  {f:'—', t:'PREENSAMBLE', k:'pre', q:'Oficina Básica', r:'Plantilla para varios clientes', s:'ok', e:'Plantilla · vigente hasta el 31 de dic'},
+  {f:'—', t:'PREENSAMBLE', k:'pre', q:'Gamer intermedio', r:'Plantilla para varios clientes', s:'ok', e:'Plantilla · vigente hasta el 31 de dic'},
+];
+const VEN = [
+  {f:'#121101-3', t:'PERSONALIZADO', k:'per', q:'Ana Torres', r:'Ref. «PC editing»', e:'Vencida el 16 de nov · hace 25 días'},
+  {f:'#111826-2', t:'PERSONALIZADO', k:'per', q:'Escuela Primaria 12 de Octubre', r:'', e:'Vencida el 10 de nov · hace 31 días'},
+  {f:'#111726-1', t:'PERSONALIZADO', k:'per', q:'Roberto Díaz', r:'Ref. «Gamer RGB»', e:'Vencida el 2 de dic · hace 9 días'},
+];
+const ARC = [
+  {f:'#110526-1', t:'PERSONALIZADO', k:'per', q:'Tienda La Esquina', r:'Archivada el 20 de nov', e:'Archivada'},
+  {f:'#103126-4', t:'PERSONALIZADO', k:'per', q:'Carlos Herrera', r:'Archivada el 10 de nov', e:'Archivada'},
+];
+
+const chip = (x) => `<span class="chip ${x.k}">${x.t}</span>`;
+const row = (x, i, sel, dim, acts) => `
+  <div class="qrow ${sel ? 'sel' : ''} ${dim ? 'dim' : ''}" role="option" aria-selected="${sel ? 'true' : 'false'}">
+    <span class="folio">${x.f}</span>${chip(x)}
+    <span class="who"><b>${x.q}</b><small>${x.r || 'Sin referencia'}</small></span>
+    <span class="st ${x.s || 'out'}">${x.e}</span>${acts ? `<span class="acts">${acts}</span>` : ''}
+  </div>`;
+const group = (title, n, open, right) => `
+  <div class="qgroup">${open ? '▾' : '▸'} <span>${title}</span><span class="n">· ${n}</span>
+    <span class="right">${right || ''}</span></div>`;
+
+function panel(view) {
+  const seg = (id, label, n) => `<button class="${view === id ? 'on' : ''}">${label} <b>${n}</b></button>`;
+  let list = '';
+  if (view === 'selector') {
+    list = group('Vigentes', 20, true)
+      + VIG.map((x, i) => row(x, i, i === 0)).join('')
+      + `<div class="more">… y 14 cotizaciones vigentes más. Escribe para buscar por folio, cliente o referencia.</div>`
+      + group('Vencidas', 26, false, '<span class="hint">Se ocultan por defecto</span><button class="btn ghost">Archivar todas (26)</button>')
+      + group('Archivadas', 3, false);
+  } else if (view === 'vencidas') {
+    list = group('Vigentes', 20, false)
+      + `<div class="banner amber" style="margin:10px 12px">Las cotizaciones vencidas ya no se pueden vender. Genera una nueva a partir de una vieja, o archívala para quitarla de esta lista.
+          <small>Archivar no borra nada: puedes restaurarla cuando quieras.</small></div>`
+      + group('Vencidas', 26, true, '<button class="btn ghost">Archivar todas (26)</button>')
+      + VEN.map((x) => row(x, 0, false, false, '<button class="btn">Nueva desde aquí</button><button class="btn">Archivar</button>')).join('')
+      + `<div class="more">… y 23 vencidas más. Las más recientes primero.</div>`
+      + group('Archivadas', 3, false);
+  } else if (view === 'archivadas') {
+    list = group('Archivadas', 3, true, '<span class="hint">No salen en la lista principal ni en los avisos de agotados</span>')
+      + `<div class="banner" style="margin:10px 12px">Las cotizaciones archivadas se conservan por si un cliente regresa. Se restauran con un clic y siguen pudiendo exportarse.</div>`
+      + ARC.map((x) => row(x, 0, false, false, '<button class="btn">Restaurar</button><button class="btn danger">Eliminar</button>')).join('');
+  }
+  return `
+  <div class="card" style="padding:0;overflow:hidden">
+    <div style="padding:16px 16px 0">
+      <div class="qp-head">
+        <h2>Cotizaciones</h2>
+        <div class="search">⌕ <input placeholder="Buscar por folio, cliente o referencia…"></div>
+        <div class="seg">${seg('selector', 'Vigentes', 20)}${seg('vencidas', 'Vencidas', 26)}${seg('archivadas', 'Archivadas', 3)}</div>
+        <button class="btn primary">＋ Nueva cotización</button>
+      </div>
+    </div>
+    <div style="padding:12px 14px 14px"><div class="qlist" role="listbox">${list}</div></div>
+  </div>`;
+}
+
+const VISTAS = {
+  indice: {t: 'Índice', paso: null, html: () => `
+    <div class="view"><div class="card"><h2 style="margin:0 0 6px;color:#fff">Propuesta: cómo se organizan las cotizaciones y cómo se llaman sus campos</h2>
+      <p class="muted" style="margin:0;font-size:13px">Tres estados (vigente, vencida, archivada), un solo lugar para buscar, y tres conceptos con nombre propio: <b style="color:#fff">Cliente</b>, <b style="color:#fff">Atiende</b> y <b style="color:#fff">Referencia</b>.</p></div>
+    <div class="index">
+      <a href="?vista=selector"><b>1. Lista de cotizaciones</b><span>Buscador por folio, cliente o referencia; vigentes a la vista y vencidas plegadas.</span></a>
+      <a href="?vista=vencidas"><b>2. Vencidas</b><span>Qué se puede hacer con una cotización vencida y cómo archivar varias.</span></a>
+      <a href="?vista=archivadas"><b>3. Archivadas</b><span>Restaurar o eliminar definitivamente.</span></a>
+      <a href="?vista=eliminar"><b>4. Eliminar</b><span>Confirmación con el nombre de la cotización.</span></a>
+      <a href="?vista=nueva"><b>5. Nueva cotización</b><span>Campos con un solo significado cada uno.</span></a>
+      <a href="?vista=cotizacion"><b>6. Paso Cotización</b><span>Cliente y Atiende separados en la hoja.</span></a>
+      <a href="?vista=promociones"><b>7. Promociones y módulos</b><span>Qué bloques salen al final de la cotización (meses sin intereses, garantía).</span></a>
+    </div></div>`},
+
+  selector: {t: '1. Lista', paso: 1, ctx: '#121210-1 · María López Ríos', html: () => `
+    <div class="view">${panel('selector')}
+      <div class="card selbar">
+        <span class="chip per">PERSONALIZADO</span>
+        <span class="who">María López Ríos</span>
+        <span class="ref">Ref. «PC diseño i7» · folio #121210-1 · Atiende: Haru</span>
+        <span class="st ok">Vigente · vence el 25 de dic</span>
+        <span class="sp"></span>
+        <div class="tools">
+          <button class="btn primary">Confirmar</button>
+          <button class="btn">Actualizar</button>
+          <button class="btn">En fabricación</button>
+          <button class="btn">Duplicar</button>
+          <button class="btn ghost">Referencia</button>
+          <button class="btn">Archivar</button>
+          <button class="btn danger">Eliminar</button>
+        </div>
+      </div></div>`},
+
+  vencidas: {t: '2. Vencidas', paso: 1, ctx: '#121101-3 · Ana Torres', html: () => `
+    <div class="view">${panel('vencidas')}
+      <div class="card selbar">
+        <span class="chip per">PERSONALIZADO</span><span class="who">Ana Torres</span>
+        <span class="ref">Ref. «PC editing» · folio #121101-3</span>
+        <span class="st out">Vencida el 16 de nov</span><span class="sp"></span>
+        <div class="tools">
+          <button class="btn primary">Nueva desde aquí</button>
+          <button class="btn">Archivar</button>
+          <button class="btn danger">Eliminar</button>
+        </div>
+      </div></div>`},
+
+  archivadas: {t: '3. Archivadas', paso: 1, ctx: '#110526-1 · Tienda La Esquina', html: () => `
+    <div class="view">${panel('archivadas')}</div>`},
+
+  eliminar: {t: '4. Eliminar', paso: 1, ctx: '#121101-3 · Ana Torres', html: () => `
+    <div class="view" style="filter:blur(1.5px);opacity:.55">${panel('vencidas')}</div>
+    <div class="overlay"><div class="modal">
+      <h3>¿Eliminar esta cotización?</h3>
+      <div class="sub">#121101-3 · Ana Torres · creada el 1 de noviembre</div>
+      <p style="margin:0 0 8px;font-size:13px">Se borra la cotización con sus componentes y ya no se puede recuperar.</p>
+      <p class="muted" style="margin:0 0 14px;font-size:12.5px">Si solo quieres quitarla de la lista, archívala: se puede restaurar.</p>
+      <div class="macts"><button class="btn">Cancelar</button><button class="btn danger">Eliminar cotización</button></div>
+    </div></div>`},
+
+  nueva: {t: '5. Nueva', paso: 1, ctx: 'Sin cotización seleccionada', html: () => modalNueva('per')},
+  'nueva-pre': {t: '5b. Nueva (plantilla)', paso: 1, ctx: 'Sin cotización seleccionada', html: () => modalNueva('pre')},
+
+  cotizacion: {t: '6. Cotización', paso: 3, ctx: '#121210-1 · María López Ríos', html: () => `
+    <div class="view">
+      <div class="card" style="position:relative">
+        <div class="sheet-tools">
+          <div class="frow" style="margin:0"><label>Cliente <em>se imprime como «Para:»</em></label>
+            <input class="input" value="María López Ríos"></div>
+          <div class="frow" style="margin:0"><label>Atiende <em>se imprime como «Atiende:»</em></label>
+            <input class="input" value="Haru"></div>
+        </div>
+        <p class="help" style="margin:22px 0 0;font-size:12.5px;color:var(--muted)">En una cotización antigua sin cliente, aquí aparecería: Nombre anterior «Ana Torres» · <span style="color:var(--purple)">Usarlo como cliente</span></p>
+        <div class="callout" style="left:14px;top:12px;width:calc(50% - 27px);height:74px"></div>
+        <div class="callout" style="right:14px;top:12px;width:calc(50% - 27px);height:74px"></div>
+        <span class="tag" style="left:18px;top:-11px">A quién</span>
+        <span class="tag" style="right:18px;top:-11px;background:var(--blue);color:#fff">Quién vende</span>
+      </div>
+      <div class="card" style="display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap">
+        <div class="sheet" style="flex:0 1 520px">
+          <div class="brand">NYKNIU</div>
+          <div class="title">Cotización #121210-1</div>
+          <div><b>Para: </b>María López Ríos</div>
+          <div><b>Fecha: </b>10 de diciembre de 2026 · <b>Vence: </b>25 de diciembre de 2026</div>
+          <div><b>Atiende: </b>Haru · ventas@nykniu.com</div>
+        </div>
+        <div style="flex:1 1 240px;font-size:13px">
+          <p style="margin:0 0 8px;color:#fff;font-weight:600">Lo que cambia en la hoja</p>
+          <p style="margin:0">«Para:» siempre es el cliente y «Atiende:» siempre es quien vende. Hoy el segundo dato sale del campo «Nombre», por eso se cruzan.</p>
+        </div>
+      </div></div>`},
+
+  promociones: {t: '7. Promociones y módulos', paso: 0, ctx: '', html: () => `
+    <div class="subnav"><span>Listas</span><span>Tasa de cambio</span><span>CVA</span><span class="on">Cotización</span></div>
+    <div class="view" style="max-width:1040px">
+      <div class="card">
+        <h3 style="margin:0 0 2px;color:#fff;font-size:16px">Pagos a meses</h3>
+        <p class="muted small" style="margin:0 0 12px">Comisión que cobra el proveedor de pagos por cada mes de diferimiento y plazos que ofrece la hoja.</p>
+        <div class="form-row" style="align-items:flex-start">
+          <span class="tg" style="margin-top:2px"></span>
+          <div><b style="color:#fff">Ofrecer meses sin intereses</b><br>
+            <span class="muted small">Apagado: la hoja va al precio de Ganancias, sin descuento de contado.</span></div>
+        </div>
+        <div class="grid2" style="margin-top:12px">
+          <div class="frow" style="margin:0"><label>Comisión mensual del proveedor (%)</label><input class="input" value="1.70" style="width:120px"></div>
+          <div class="frow" style="margin:0"><label>Meses sin intereses <em class="muted">2 activos</em></label>
+            <div class="checks">
+              <label class="chk on">3 meses</label><label class="chk on">6 meses</label><label class="chk">9 meses</label><label class="chk">12 meses</label><label class="chk">18 meses</label>
+            </div></div>
+        </div>
+        <div class="form-row" style="margin-top:12px;align-items:flex-start">
+          <span class="tg" style="margin-top:2px"></span>
+          <div><b style="color:#fff">Redondear precio final con MSI a la centena superior</b><br>
+            <span class="muted small">Ej. $9,056 → $9,100. Solo aplica con meses sin intereses activos.</span></div>
+        </div>
+        <div class="rate-rows">
+          <div><span>Comisión cargada</span><b>5.1% (plazo de 6 meses)</b></div>
+          <div><span>Precio en la cotización</span><b>$10,600.00</b></div>
+          <div><span>Descuento de contado</span><b>5.1% = -$540.60 · se paga $10,059.40</b></div>
+          <div><span>6 meses sin intereses</span><b>6 × $1,766.67 = $10,600.00</b></div>
+        </div>
+      </div>
+
+      <div class="cols">
+        <div class="card" style="flex:1 1 460px">
+          <h3 style="margin:0 0 2px;color:#fff;font-size:16px">Módulos de la descripción</h3>
+          <p class="muted small" style="margin:0 0 12px">Cada bloque que va al final de la cotización, después de los precios. Apaga el que no quieras imprimir o cámbiale el texto.</p>
+          <div class="promo"><span class="tg"></span><div><b style="color:#fff">Promoción vigente: 2 años de garantía en equipos armados</b>
+            <small class="muted">apagada, la hoja imprime «1 año (365 días naturales)»</small></div></div>
+          <div class="mods">
+            <div class="mod"><span class="tg"></span><b>Qué incluye</b><span class="scope">Solo equipos armados</span><button class="btn ghost">Editar</button></div>
+            <div class="mod"><span class="tg"></span><b>Cómo pagar</b><span class="scope">Todas las cotizaciones</span><button class="btn ghost">Editar</button></div>
+            <div class="mod"><span class="tg"></span><b>Tiempo de entrega</b><span class="scope">Solo equipos armados</span><button class="btn ghost">Editar</button></div>
+            <div class="mod"><span class="tg"></span><b>Vigencia</b><span class="scope">Todas las cotizaciones</span><button class="btn ghost">Editar</button></div>
+            <div class="mod sel"><span class="tg"></span><b>Garantía</b><span class="scope">Todas las cotizaciones</span><button class="btn ghost">Editar</button></div>
+            <div class="mod off"><span class="tg off"></span><b>Envío e instalación gratis</b><span class="scope">Todas las cotizaciones</span><button class="btn ghost">Editar</button><button class="btn ghost" style="color:var(--red)">Quitar</button></div>
+          </div>
+          <button class="btn" style="margin-top:10px">＋ Agregar módulo</button>
+
+          <div class="editor">
+            <div class="form-row" style="margin:0 0 10px;align-items:end">
+              <div class="frow" style="margin:0;flex:1"><label>Título</label><input class="input" value="Garantía"></div>
+              <div class="frow" style="margin:0"><label>Formato</label><div class="checks"><label class="chk">Viñetas</label><label class="chk on">Párrafos</label></div></div>
+            </div>
+            <div class="frow"><label>Texto para <select class="input" style="width:auto;padding:5px 8px;font-size:12.5px"><option>Equipos armados · tú</option><option>Equipos armados · usted</option><option>Productos sueltos · tú</option><option>Productos sueltos · usted</option><option>Aviso si hay piezas usadas</option></select></label>
+              <textarea class="input" rows="4" style="font-size:13px;line-height:1.45;resize:vertical">Tu equipo está cubierto por {garantia} de garantía por Nykniu sobre el ensamble, además de la garantía del fabricante de cada componente. No cubre daños físicos, software no original, malware ni ransomware. Para un reclamo se necesita la nota o factura y se hace una revisión previa.</textarea>
+              <span class="help">Un párrafo por línea. <code>{garantia}</code> toma el plazo de la promoción: ahora «2 años (730 días naturales)».</span></div>
+            <button class="btn ghost btn-sm">Restaurar texto original</button>
+          </div>
+        </div>
+
+        <div class="card" style="flex:1 1 320px;background:#0b1220">
+          <p style="margin:0 0 10px;color:#fff;font-weight:600;font-size:13.5px">Así queda al final de la hoja</p>
+          <div class="sheet" style="max-width:none;padding:18px 20px;font-size:12px">
+            <b>Qué incluye</b>
+            <ul style="margin:2px 0 10px 16px;padding:0"><li>Ensamble y acomodo de cables</li><li>Instalación y actualización de Windows 11 Pro</li><li>Envío gratis a todo México</li><li>Garantía de <mark>2 años</mark> por escrito</li></ul>
+            <b>Cómo pagar</b>
+            <p style="margin:2px 0 6px">El pago es completo al ordenar. Transferencia, efectivo en OXXO o tarjeta.</p>
+            <p style="margin:0 0 10px">Con tarjeta también puedes pagar a meses: 6 × $1,766.67</p>
+            <b>Tiempo de entrega</b>
+            <p style="margin:2px 0 10px">Armado: 2 días hábiles · Envío: 5 días hábiles más</p>
+            <b>Vigencia</b>
+            <p style="margin:2px 0 10px">Los precios se mantienen fijos durante los 15 días naturales de vigencia.</p>
+            <b>Garantía</b>
+            <p style="margin:2px 0 0">Tu equipo está cubierto por <mark>2 años (730 días naturales)</mark> de garantía por Nykniu…</p>
+          </div>
+          <p class="muted small" style="margin:10px 0 0">El módulo apagado («Envío e instalación gratis») no sale. Con la promoción apagada, las dos partes resaltadas dirían «1 año».</p>
+          <p style="margin:14px 0 6px;color:#fff;font-weight:600;font-size:13.5px">Sin meses sin intereses</p>
+          <div class="sheet" style="max-width:none;padding:14px 20px;font-size:12px"><b>Cómo pagar</b>
+            <p style="margin:2px 0 6px">El pago es completo al ordenar. Transferencia, efectivo en OXXO o tarjeta.</p>
+            <p style="margin:0"><b>Total a pagar de contado:</b> 1 pago · $10,000.00</p></div>
+        </div>
+      </div>
+      <div class="form-actions"><button class="btn primary">Guardar</button></div>
+    </div>`},
+};
+
+function modalNueva(tipo) {
+  const per = tipo === 'per';
+  return `
+  <div class="view" style="filter:blur(1.5px);opacity:.45">${panel('selector')}</div>
+  <div class="overlay"><div class="modal" style="width:560px;position:relative">
+    <h3>Nueva cotización</h3><div class="sub">Elige de qué tipo es y di a quién va.</div>
+    <div class="cards">
+      <div class="qcard ${per ? '' : 'on'}"><b>PREENSAMBLE</b><p>Plantilla para uno o varios clientes. Caduca el día 1 del mes siguiente.</p></div>
+      <div class="qcard ${per ? 'on' : ''}"><b>PERSONALIZADO</b><p>Cotización única para un cliente. Caduca 15 días naturales después de crearse.</p></div>
+    </div>
+    ${per ? `
+    <div class="frow"><label>Cliente <span class="req">*</span> <em>persona o empresa a quien va dirigida</em></label>
+      <input class="input" placeholder="Nombre del cliente (p. ej. María López)">
+      <span class="help">Es lo único que se imprime bajo «Para:». Necesitas capturarlo para exportar.</span></div>` : `
+    <div class="frow"><label>Nombre de la plantilla <span class="req">*</span></label>
+      <input class="input" placeholder="Cómo la vas a buscar (p. ej. Oficina Básica)">
+      <span class="help">Las plantillas no llevan cliente: se lo pones al generar una cotización.</span></div>`}
+    <div class="frow"><label>Atiende <em>quién vende</em></label>
+      <input class="input" value="Haru">
+      <span class="help">Se imprime bajo «Atiende:». Viene de Ajustes y lo puedes cambiar por cotización.</span></div>
+    ${per ? `
+    <div class="frow"><label>Referencia <em>opcional, no se imprime</em></label>
+      <input class="input" placeholder="Para encontrarla en la lista (p. ej. PC diseño i7)">
+      <span class="help">Si la dejas vacía, la lista muestra el nombre del cliente.</span></div>` : ''}
+    <div class="macts"><button class="btn">Cancelar</button><button class="btn primary">${per ? 'Crear cotización' : 'Crear plantilla'}</button></div>
+  </div></div>`;
+}
+
+const v = new URLSearchParams(location.search);
+const vista = VISTAS[v.get('vista')] ? v.get('vista') : 'indice';
+if (v.get('limpio') === '1') document.body.classList.add('limpio');
+document.getElementById('nav').innerHTML = Object.entries(VISTAS)
+  .map(([id, x]) => `<a href="?vista=${id}" class="${id === vista ? 'on' : ''}">${x.t}</a>`).join('');
+
+const F = { flujo: [['1', 'Ensamble'], ['2', 'Ganancias'], ['3', 'Cotización'], ['4', 'Nota de venta']],
+            ventas: [['1', 'Carrito'], ['2', 'Cotización'], ['3', 'Nota de venta']],
+            admin: [['', 'Catálogo'], ['', 'Ajustes']] };
+const paso = VISTAS[vista].paso;
+for (const s of document.querySelectorAll('.snav')) {
+  s.insertAdjacentHTML('beforeend', F[s.dataset.sec].map(([n, t], i) =>
+    `<div class="sitem ${paso !== null && ((s.dataset.sec === 'flujo' && paso === i + 1) || (s.dataset.sec === 'admin' && paso === 0 && t === 'Ajustes')) ? 'on' : ''}"><i>${n}</i>${t}</div>`).join(''));
+}
+document.getElementById('stepbar').innerHTML = !paso
+  ? '<span class="ghost">‹ Anterior</span><span class="ctx">Administración · Ajustes · Cotización</span><span class="ghost">Siguiente ›</span>'
+  : `<span class="ghost">‹ Anterior</span><span>Paso ${paso} de 4 · <b style="color:#fff">${VISTAS[vista].ctx}</b></span><span class="ghost">Siguiente ›</span>`;
+document.getElementById('c').innerHTML = VISTAS[vista].html();
+</script>
+</body>
+</html>

@@ -34,6 +34,9 @@ pub fn normalize_titles_batch(
 
     let resp = ureq::post("https://api.z.ai/api/paas/v4/chat/completions")
         .set("Authorization", &format!("Bearer {api_key}"))
+        // Tope de tiempo: sin esto una llamada colgada bloquea la app
+        // (y el candado del estado) hasta reiniciar.
+        .timeout(std::time::Duration::from_secs(90))
         .send_json(body)
         .map_err(|e| format!("Error llamando a Z.ai: {e}"))?;
     let v: serde_json::Value = resp

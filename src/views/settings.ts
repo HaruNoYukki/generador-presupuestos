@@ -310,7 +310,8 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
       : null;
 
     // Feed XML de CVA: número de cliente (la auth es por IP) + importación
-    // de los grupos de ensamble. Horario del servicio: 19:01–08:59.
+    // de los grupos de ensamble. Solo el catálogo completo depende del
+    // horario 19:01–08:59; por grupo responde todo el día.
     const ASSEMBLY_GROUPS = [
       'gabinetes', 'monitores', 'teclado y mouse', 'mouse', 'procesadores',
       'tarjeta madre', 'teclados', 'video', 'memorias', 'discos duros', 'energia',
@@ -384,7 +385,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
       }
       cvaImportBtn.disabled = true;
       cvaImportMsg.className = '';
-      cvaImportMsg.textContent = 'Consultando el feed de CVA… (el servicio solo responde de 19:01 a 08:59)';
+      cvaImportMsg.textContent = 'Consultando el feed de CVA…';
       try {
         const summary = await api.importCatalogCva(grupos, marcaInput.value.trim() || null);
         const gruposTxt = summary.groups
@@ -457,7 +458,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
       el('div', { class: 'card' },
         el('h3', {}, 'Feed XML de CVA'),
         el('p', { class: 'muted small' },
-          'Importación directa del catálogo de CVA · el servicio solo responde de 19:01 a 08:59 h.'),
+          'Importación directa del catálogo de CVA · el catálogo completo solo responde de 19:01 a 08:59 h; por grupo o por SKU responde todo el día.'),
         setOnce(cliente ? `Cliente ${cliente}` : null,
           el('div', {},
             el('div', { class: 'form-row' }, el('label', {}, 'Número de cliente', feedCliente)),

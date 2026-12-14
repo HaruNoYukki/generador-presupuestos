@@ -9,6 +9,7 @@
 
 use rust_decimal::Decimal;
 use serde::Serialize;
+use std::path::Path;
 use tauri::State;
 use uuid::Uuid;
 
@@ -279,8 +280,16 @@ pub fn import_catalog_cva(
     grupos: Vec<String>,
     marca: Option<String>,
 ) -> CmdResult<CvaImportSummary> {
+    // Preparar (candado) → descargar (SIN candado) → aplicar (candado):
+    // la descarga puede tardar más de un minuto y no debe bloquear el
+    // resto de la app mientras corre.
+    let plan = {
+        let s = state.0.lock().unwrap();
+        s.cva_import_plan(&grupos, marca.as_deref())?
+    };
+    let download = crate::cva_feed::download_cva(&plan)?;
     let mut s = state.0.lock().unwrap();
-    let r = s.import_catalog_cva(&grupos, marca.as_deref())?;
+    let r = s.apply_cva_download(&plan, download)?;
     Ok(CvaImportSummary {
         updated: r.updated,
         inserted: r.inserted,
@@ -554,11 +563,12 @@ pub fn save_export(
     bytes_base64: String,
 ) -> CmdResult<String> {
     use base64::Engine as _;
-    let s = state.0.lock().unwrap();
+    // Solo escribe un archivo: no toca el estado, no necesita el candado.
+    let _ = &state;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(bytes_base64.as_bytes())
         .map_err(|e| format!("Export inválido: {e}"))?;
-    s.save_export(&path, &bytes)?;
+    crate::store::write_export_file(&path, &bytes)?;
     Ok(path)
 }
 
@@ -606,8 +616,12 @@ pub fn import_catalog_xlsx(
     state: State<'_, SharedState>,
     path: String,
 ) -> CmdResult<XlsxImportSummary> {
+    // Parsear el archivo ANTES del candado: es trabajo de CPU/IO que no
+    // toca el estado; el candado solo cubre la aplicación del catálogo.
+    let parsed = crate::suppliers::import_xlsx(Path::new(&path))
+        .map_err(|e| format!("No se pudo leer el Excel: {e}"))?;
     let mut s = state.0.lock().unwrap();
-    let r = s.import_xlsx_catalog(&path)?;
+    let r = s.apply_xlsx_import(parsed)?;
     Ok(XlsxImportSummary {
         updated: r.updated,
         inserted: r.inserted,
@@ -656,8 +670,16 @@ pub fn ai_normalize_titles(
     state: State<'_, SharedState>,
     limit: u32,
 ) -> CmdResult<AiTitlesSummary> {
+    // Preparar (candado) → descargar (SIN candado) → aplicar (candado):
+    // la llamada a Z.ai puede tardar hasta 90 s y no debe bloquear el resto
+    // de la app mientras corre.
+    let (key, candidatos) = {
+        let s = state.0.lock().unwrap();
+        s.ai_candidates(limit)?
+    };
+    let titulos = crate::ai::normalize_titles_batch(&key, &candidatos)?;
     let mut s = state.0.lock().unwrap();
-    let (improved, remaining) = s.ai_normalize_titles(limit)?;
+    let (improved, remaining) = s.ai_apply(titulos)?;
     Ok(AiTitlesSummary { improved, remaining })
 }
 
@@ -987,9 +1009,15 @@ pub fn refresh_assembly_feed(
     assembly_id: String,
     marca: Option<String>,
 ) -> CmdResult<crate::store::AssemblyRefreshReport> {
-    let mut s = state.0.lock().unwrap();
+    // Preparar (candado) → descargar (SIN candado) → aplicar (candado).
     let assembly_id = parse_uuid(&assembly_id)?;
-    s.refresh_assembly_feed(assembly_id, marca.as_deref())
+    let plan = {
+        let s = state.0.lock().unwrap();
+        s.refresh_plan(assembly_id, marca.as_deref())?
+    };
+    let download = crate::cva_feed::download_refresh(&plan)?;
+    let mut s = state.0.lock().unwrap();
+    s.apply_refresh(download)
 }
 
 /// Tabla de ganancias por componente con el porcentaje dado y, opcionalmente,

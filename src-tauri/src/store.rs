@@ -108,14 +108,44 @@ pub struct CvaRef {
     pub clave: Option<String>,
 }
 
-/// Reporte completo de la actualización de una cotización.
-#[derive(Debug, Clone, Serialize)]
-pub struct AssemblyRefreshReport {
-    pub items: Vec<RefreshItem>,
-    pub skipped: usize,
-    pub not_found: usize,
-    pub out_of_stock: Vec<OutOfStockHit>,
-}
+    /// Reporte completo de la actualización de una cotización.
+    #[derive(Debug, Clone, Serialize)]
+    pub struct AssemblyRefreshReport {
+        pub items: Vec<RefreshItem>,
+        pub skipped: usize,
+        pub not_found: usize,
+        pub out_of_stock: Vec<OutOfStockHit>,
+    }
+
+    /// Configuración y SKUs que una descarga de CVA necesita: se arma CON
+    /// candado (`cva_import_plan` / `refresh_plan`) y viaja a la descarga
+    /// SIN candado (`download_cva` / `download_refresh` en `cva_feed.rs`).
+    #[derive(Debug, Clone)]
+    pub struct CvaImportPlan {
+        pub cliente: String,
+        pub marca: Option<String>,
+        /// Filtros de grupo ya normalizados; vacío = catálogo completo.
+        pub group_filters: Vec<String>,
+        /// SKUs de la cotización con la clave de su oferta (solo refresh).
+        pub skus: Vec<CvaRef>,
+    }
+
+    /// Lo que una descarga de CVA deja listo para aplicar con candado
+    /// (`apply_cva_download` / `apply_refresh`).
+    pub struct CvaImportDownload {
+        pub items: Vec<crate::cva_feed::CvaItem>,
+        pub groups: Vec<(String, usize)>,
+    }
+
+    /// Resultado de la descarga SKU por SKU del refresh de una cotización
+    /// (sin candado); va a `AppState::apply_refresh`.
+    pub struct RefreshDownload {
+        pub products: Vec<crate::suppliers::ParsedProduct>,
+        pub promos: BTreeMap<String, Option<db::OfferPromoRow>>,
+        pub items: Vec<RefreshItem>,
+        pub skipped: usize,
+        pub not_found: usize,
+    }
 
 /// Renglón de un ensamble vigente con su disponibilidad ANTES de importar.
 struct LiveItem {
@@ -382,6 +412,15 @@ impl AppState {
     /// suficiente y están en un preensamble o personalizado vigente.
     pub fn import_xlsx_catalog(&mut self, path: &str) -> Result<XlsxImportResult, String> {
         let parsed = crate::suppliers::import_xlsx(Path::new(path))?;
+        self.apply_xlsx_import(parsed)
+    }
+
+    /// Aplica un Excel ya parseado (el parseo corre fuera del candado;
+    /// ver `import_catalog_xlsx` en commands.rs).
+    pub fn apply_xlsx_import(
+        &mut self,
+        parsed: crate::suppliers::ParsedCatalog,
+    ) -> Result<XlsxImportResult, String> {
         let supplier = parsed.supplier.clone();
         let components: Vec<Component> = parsed
             .products
@@ -416,15 +455,14 @@ impl AppState {
         })
     }
 
-    /// Importa del feed XML de CVA los grupos pedidos (coincidencia por
-    /// comodín `%grupo%`). Parcial por diseño: NO barre existencias — solo
-    /// el import COMPLETO (grupos vacío) lo hace, y es el de la ventana
-    /// nocturna 19:01–08:59 que trae todas las categorías y marcas.
-    pub fn import_catalog_cva(
-        &mut self,
+    /// Paso 1 del import de CVA, CON candado: configuración y filtros de
+    /// grupo. Sin configurar da el aviso. La descarga corre aparte, sin
+    /// candado; después va `apply_cva_download`.
+    pub fn cva_import_plan(
+        &self,
         grupos: &[String],
         marca: Option<&str>,
-    ) -> Result<CvaImportResult, String> {
+    ) -> Result<CvaImportPlan, String> {
         let config = crate::cva_feed::get_config(&self.db).unwrap_or_default();
         if !config.is_configured() {
             return Err(
@@ -437,34 +475,26 @@ impl AppState {
             .map(|g| g.trim().trim_matches('%').to_string())
             .filter(|g| !g.is_empty())
             .collect();
-        let full_import = group_filters.is_empty();
+        Ok(CvaImportPlan {
+            cliente: config.cliente,
+            marca: marca.map(str::to_string),
+            group_filters,
+            skus: Vec::new(),
+        })
+    }
 
-        // `collect` solo acumula: las publicaciones repetidas de un código se
-        // resuelven sobre TODO lo bajado al terminar, porque el mismo código
-        // puede venir en más de un grupo.
-        let mut items: Vec<crate::cva_feed::CvaItem> = Vec::new();
-        let mut groups: Vec<(String, usize)> = Vec::new();
-
-        let mut collect = |grupo: Option<&str>| -> Result<(), String> {
-            let bajados =
-                crate::cva_feed::fetch_items(&config.cliente, marca, grupo, None, None)?;
-            let label = grupo
-                .map(|g| g.trim_matches('%').to_string())
-                .unwrap_or_else(|| "%".to_string());
-            groups.push((label, bajados.len()));
-            items.extend(bajados);
-            Ok(())
-        };
-
-        if full_import {
-            collect(None)?;
-        } else {
-            for g in &group_filters {
-                collect(Some(&format!("%{g}%")))?;
-            }
-        }
-
-        let (items, mut skipped) = crate::cva_feed::resolve_repeated(items);
+    /// Paso 3 del import de CVA, CON candado: convierte lo descargado en
+    /// productos y lo aplica al catálogo. `download` es lo que devolvió
+    /// `download_cva`.
+    pub fn apply_cva_download(
+        &mut self,
+        plan: &CvaImportPlan,
+        download: CvaImportDownload,
+    ) -> Result<CvaImportResult, String> {
+        let full_import = plan.group_filters.is_empty();
+        // Las publicaciones repetidas de un código se resuelven sobre TODO
+        // lo bajado, porque el mismo código puede venir en más de un grupo.
+        let (items, mut skipped) = crate::cva_feed::resolve_repeated(download.items);
         let mut products: Vec<crate::suppliers::ParsedProduct> = Vec::new();
         let mut promos: BTreeMap<String, Option<db::OfferPromoRow>> = BTreeMap::new();
         for item in &items {
@@ -494,7 +524,7 @@ impl AppState {
         } else {
             format!(
                 "Feed XML CVA (grupos: {})",
-                group_filters.join(", ")
+                plan.group_filters.join(", ")
             )
         };
         let (updated, inserted, zeroed) = self.apply_import(
@@ -511,9 +541,26 @@ impl AppState {
             inserted,
             zeroed,
             skipped,
-            groups,
+            groups: download.groups,
             out_of_stock,
         })
+    }
+
+    /// Importa del feed XML de CVA los grupos pedidos (coincidencia por
+    /// comodín `%grupo%`). Parcial por diseño: NO barre existencias — solo
+    /// el import COMPLETO (grupos vacío) lo hace, y es el de la ventana
+    /// nocturna 19:01–08:59 que trae todas las categorías y marcas.
+    ///
+    /// Composición de plan + descarga + aplicación: las pruebas y los
+    /// comandos la usan como una sola llamada.
+    pub fn import_catalog_cva(
+        &mut self,
+        grupos: &[String],
+        marca: Option<&str>,
+    ) -> Result<CvaImportResult, String> {
+        let plan = self.cva_import_plan(grupos, marca)?;
+        let download = crate::cva_feed::download_cva(&plan)?;
+        self.apply_cva_download(&plan, download)
     }
 
     /// Existencia disponible por renglón de cada ensamble VIGENTE antes de
@@ -697,19 +744,26 @@ impl AppState {
         self.ai_normalize_titles_with(limit, crate::ai::normalize_titles_batch)
     }
 
-    /// Variante con el llamador de Z.ai inyectable (para pruebas).
-    fn ai_normalize_titles_with(
-        &mut self,
-        limit: u32,
-        fetch: fn(&str, &[(String, String)]) -> Result<Vec<(String, String)>, String>,
-    ) -> Result<(usize, usize), String> {
+    /// Primer paso del lote de IA, CON candado: lee la clave y elige los
+    /// títulos pendientes. La descarga (la llamada a Z.ai) corre aparte,
+    /// sin candado; después va `ai_apply`.
+    pub fn ai_candidates(&self, limit: u32) -> Result<(String, Vec<(String, String)>), String> {
         let key = self.db_query_zai();
+        if key.trim().is_empty() {
+            return Err("Configura tu clave API de Z.ai en Ajustes primero.".into());
+        }
         let candidatos = db::list_raw_title_candidates(&self.db, limit)
             .map_err(|e| e.to_string())?;
-        if candidatos.is_empty() {
-            return Ok((0, 0));
-        }
-        let titulos = fetch(&key, &candidatos)?;
+        Ok((key, candidatos))
+    }
+
+    /// Segundo paso del lote de IA, CON candado: aplica los títulos que
+    /// devolvió la descarga y recarga el catálogo. Devuelve (mejorados,
+    /// pendientes restantes).
+    pub fn ai_apply(
+        &mut self,
+        titulos: Vec<(String, String)>,
+    ) -> Result<(usize, usize), String> {
         let mut mejorados = 0usize;
         // Toda la partida queda marcada 'ai' — incluso los que Z.ai dejó
         // igual: ya fueron revisados y no se reenvían en la próxima corrida.
@@ -745,6 +799,25 @@ impl AppState {
             self.catalog.list_date.clone(),
         );
         Ok((mejorados, restantes))
+    }
+
+    /// Variante con el llamador de Z.ai inyectable (para pruebas): la
+    /// composición de la lectura de candidatos + la descarga + `ai_apply`.
+    /// Sin la verificación de clave: las pruebas inyectan el llamador y no
+    /// configuran Ajustes.
+    fn ai_normalize_titles_with(
+        &mut self,
+        limit: u32,
+        fetch: fn(&str, &[(String, String)]) -> Result<Vec<(String, String)>, String>,
+    ) -> Result<(usize, usize), String> {
+        let key = self.db_query_zai();
+        let candidatos = db::list_raw_title_candidates(&self.db, limit)
+            .map_err(|e| e.to_string())?;
+        if candidatos.is_empty() {
+            return Ok((0, 0));
+        }
+        let titulos = fetch(&key, &candidatos)?;
+        self.ai_apply(titulos)
     }
 
     pub fn assemblies(&self) -> Vec<&Assembly> {
@@ -878,16 +951,14 @@ impl AppState {
         out
     }
 
-    /// Actualiza precios y existencias de los componentes CVA de una
-    /// cotización (preensamble o personalizado) consultando el feed XML SKU
-    /// por SKU, y aplica los cambios al catálogo. Parcial: NO barre
-    /// existencias. Devuelve el detalle por SKU + el informe de ensambles
-    /// afectados.
-    pub fn refresh_assembly_feed(
-        &mut self,
+    /// Paso 1 del refresh de cotización, CON candado: configuración y SKUs
+    /// de CVA de la cotización. La descarga corre aparte, sin candado;
+    /// después va `apply_refresh`.
+    pub fn refresh_plan(
+        &self,
         id: Uuid,
         marca: Option<&str>,
-    ) -> Result<AssemblyRefreshReport, String> {
+    ) -> Result<CvaImportPlan, String> {
         let config = crate::cva_feed::get_config(&self.db).unwrap_or_default();
         if !config.is_configured() {
             return Err(
@@ -899,86 +970,24 @@ impl AppState {
         if skus.is_empty() {
             return Err("Esta cotización no tiene componentes de CVA que actualizar.".into());
         }
+        Ok(CvaImportPlan {
+            cliente: config.cliente,
+            marca: marca.map(str::to_string),
+            group_filters: Vec::new(),
+            skus,
+        })
+    }
 
-        let mut products: Vec<crate::suppliers::ParsedProduct> = Vec::new();
-        let mut promos: BTreeMap<String, Option<db::OfferPromoRow>> = BTreeMap::new();
-        let mut items: Vec<RefreshItem> = Vec::new();
-        let mut skipped = 0usize;
-        let mut not_found = 0usize;
-
-        for referencia in &skus {
-            let sku = referencia.sku.as_str();
-            // Se pregunta por el código sin coma ni clave: es lo que entiende
-            // el servicio. La publicación se elige por la clave guardada.
-            let feed = crate::cva_feed::fetch_items(
-                &config.cliente,
-                marca,
-                None,
-                None,
-                Some(crate::cva_feed::query_code(sku)),
-            );
-            let feed = match feed {
-                Ok(f) => f,
-                Err(e) => return Err(e),
-            };
-            let Some(item) = crate::cva_feed::pick_publication(&feed, referencia.clave.as_deref(), sku)
-            else {
-                not_found += 1;
-                items.push(RefreshItem {
-                    sku: sku.to_string(),
-                    found: false,
-                    description: String::new(),
-                    price: String::new(),
-                    currency: String::new(),
-                    stock_ensamble: 0,
-                    stock_individual: 0,
-                    promo_description: None,
-                });
-                continue;
-            };
-            match crate::cva_feed::to_parsed_product(item) {
-                Ok(mut parsed) => {
-                    // Se actualiza el PRODUCTO, no la publicación: conserva
-                    // su SKU (con la clave entre corchetes si la tiene) para
-                    // que el alta no cree un duplicado con el código pelado.
-                    parsed.sku = sku.to_string();
-                    promos.insert(sku.to_string(), item.promo_row());
-                    items.push(RefreshItem {
-                        sku: sku.to_string(),
-                        found: true,
-                        description: item.descripcion.clone(),
-                        price: parsed.price_amount.to_string(),
-                        currency: serde_json::to_value(parsed.price_currency)
-                            .ok()
-                            .and_then(|v| v.as_str().map(str::to_string))
-                            .unwrap_or_default(),
-                        stock_ensamble: parsed.stock_ensamble,
-                        stock_individual: parsed.stock_individual,
-                        promo_description: item
-                            .promo
-                            .as_ref()
-                            .and_then(|p| p.descripcion.clone()),
-                    });
-                    products.push(parsed);
-                }
-                Err(_) => {
-                    skipped += 1;
-                    items.push(RefreshItem {
-                        sku: sku.to_string(),
-                        found: false,
-                        description: String::new(),
-                        price: String::new(),
-                        currency: String::new(),
-                        stock_ensamble: 0,
-                        stock_individual: 0,
-                        promo_description: None,
-                    });
-                }
-            }
-        }
-
+    /// Paso 3 del refresh de cotización, CON candado: aplica los productos
+    /// descargados al catálogo. `download` es lo que devolvió
+    /// `download_refresh`.
+    pub fn apply_refresh(
+        &mut self,
+        download: RefreshDownload,
+    ) -> Result<AssemblyRefreshReport, String> {
+        let RefreshDownload { mut products, promos, items, skipped, not_found } = download;
         let components: Vec<Component> = products
-            .into_iter()
+            .drain(..)
             .map(|p| p.into_component())
             .collect();
         let before = self.snapshot_live_items();
@@ -997,6 +1006,24 @@ impl AppState {
             not_found,
             out_of_stock,
         })
+    }
+
+    /// Actualiza precios y existencias de los componentes CVA de una
+    /// cotización (preensamble o personalizado) consultando el feed XML SKU
+    /// por SKU, y aplica los cambios al catálogo. Parcial: NO barre
+    /// existencias. Devuelve el detalle por SKU + el informe de ensambles
+    /// afectados.
+    ///
+    /// Composición de plan + descarga + aplicación: las pruebas y los
+    /// comandos la usan como una sola llamada.
+    pub fn refresh_assembly_feed(
+        &mut self,
+        id: Uuid,
+        marca: Option<&str>,
+    ) -> Result<AssemblyRefreshReport, String> {
+        let plan = self.refresh_plan(id, marca)?;
+        let download = crate::cva_feed::download_refresh(&plan)?;
+        self.apply_refresh(download)
     }
 
     pub fn assign_quote_number(&mut self, id: Uuid) -> Result<String, String> {
@@ -1302,11 +1329,7 @@ impl AppState {
     }
 
     pub fn save_export(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
-        let path = PathBuf::from(path);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("No se pudo crear la carpeta: {e}"))?;
-        }
-        fs::write(&path, bytes).map_err(|e| format!("No se pudo guardar: {e}"))
+        write_export_file(path, bytes)
     }
 
     pub fn confirm_assembly(&mut self, id: Uuid) -> Result<Assembly, String> {
@@ -1747,6 +1770,16 @@ impl AppState {
 pub fn normalize_title(title: &mut String) {
     let collapsed: Vec<String> = title.split_whitespace().map(|w| w.to_string()).collect();
     *title = collapsed.join(" ");
+}
+
+/// Escritura de una exportación (PNG/PDF): no toca el estado, así que no
+/// necesita el candado. Los comandos la llaman directo.
+pub fn write_export_file(path: &str, bytes: &[u8]) -> Result<(), String> {
+    let path = PathBuf::from(path);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("No se pudo crear la carpeta: {e}"))?;
+    }
+    fs::write(&path, bytes).map_err(|e| format!("No se pudo guardar: {e}"))
 }
 
 /// Estado compartido de Tauri.
@@ -3557,6 +3590,51 @@ mod tests {
         // La validación del ensamble ahora lo marca y bloquea confirmar.
         let report = state.validate(asm.id).unwrap();
         assert!(report.issues.iter().any(|i| i.code == "out_of_stock"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// El plan de import de CVA lleva lo que la descarga necesita SIN
+    /// estado: número de cliente y (para el refresh) los SKUs con su
+    /// clave. Sin configuración da el aviso. Sin red: solo el plan.
+    #[test]
+    fn cva_import_plan_lleva_lo_que_la_descarga_necesita() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let asm = state.create_assembly("Con CVA".into(), QuoteType::Preensamble);
+        let cpu = state.find_by_sku("100-100001582WOF").unwrap();
+        state.set_assembly_item(asm.id, Slot::Cpu, cpu.id, 1, None).unwrap();
+        // La oferta ELEGIDA del renglón debe ser CVA: importar el SKU como
+        // artículo del feed (sin red, artículo armado a mano).
+        importar_item_cva(&mut state, &item_cva("CL-TEST", "100-100001582WOF", "PROCESADORES", "PROCESADOR AMD RYZEN 7 5800XT DE PRUEBA")).unwrap();
+        state.reload_catalog().unwrap();
+
+        // Sin configurar: el aviso que ve el usuario en Ajustes.
+        let err = state.cva_import_plan(&[], None).unwrap_err();
+        assert!(err.contains("Configura tu número de cliente"), "{err}");
+        let err = state.refresh_plan(asm.id, None).unwrap_err();
+        assert!(err.contains("Configura tu número de cliente"), "{err}");
+
+        // Configurada: el plan trae el cliente; el refresh, además los
+        // SKUs de la cotización con su clave (aquí sin clave).
+        crate::cva_feed::set_config(&state.db, &crate::cva_feed::FeedConfig {
+            cliente: "74247".into(),
+        }).unwrap();
+        let plan = state.cva_import_plan(&["video".to_string()], Some("ASUS")).unwrap();
+        assert_eq!(plan.cliente, "74247");
+        assert_eq!(plan.marca.as_deref(), Some("ASUS"));
+        assert_eq!(plan.group_filters, vec!["video".to_string()]);
+        assert!(plan.skus.is_empty(), "el import no trae SKUs");
+
+        let plan = state.refresh_plan(asm.id, None).unwrap();
+        assert_eq!(plan.cliente, "74247");
+        assert_eq!(plan.skus.len(), 1, "{:?}", plan.skus);
+        assert_eq!(plan.skus[0].sku, "100-100001582WOF");
+
+        // El import de una cotización SIN SKUs de CVA no es un plan: el
+        // refresh da el aviso que ve el asistente.
+        let pers = state.create_assembly("Sin CVA".into(), QuoteType::Personalizado);
+        let err = state.refresh_plan(pers.id, None).unwrap_err();
+        assert!(err.contains("no tiene componentes de CVA"), "{err}");
         let _ = std::fs::remove_dir_all(dir);
     }
 

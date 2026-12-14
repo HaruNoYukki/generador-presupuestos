@@ -95,8 +95,9 @@ Para agregar un proveedor nuevo: implementa `SupplierAdapter` con su
 `src-tauri/src/cva_feed.rs` consulta e importa directo del servicio XML de
 CVA (`lista_precios.xml`). Configura tu **número de cliente** en
 **Ajustes → Feed XML de CVA** y recuerda **dar de alta la IP** del equipo
-en el portal de CVA. El servicio solo responde de **19:01 a 08:59** — fuera
-de ese horario devuelve la lista vacía (la app lo avisa).
+en el portal de CVA. El **catálogo completo** (`grupo=%`) solo responde de
+**19:01 a 08:59** — fuera de ese horario devuelve la lista vacía (la app lo
+avisa). Por grupo y por SKU el servicio responde **todo el día**.
 
 - **Importar grupos de ensamble**: los 12 grupos de interés con
   `sucursales=1&promos=1&subgpo=1`. Cada artículo queda en una subcategoría
