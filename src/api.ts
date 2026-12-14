@@ -196,11 +196,12 @@ export const api = {
 
   setRate: (rate: string) => call<RateInfo>('set_rate', { rate }),
 
-  createAssembly: (name: string, quoteType?: string, clientName?: string | null) =>
+  createAssembly: (name: string, quoteType?: string, clientName?: string | null, attendedBy?: string | null) =>
     call<Assembly>('create_assembly', {
       name,
       quoteType: quoteType ?? null,
       clientName: clientName?.trim() || null,
+      attendedBy: attendedBy?.trim() || null,
     }),
 
   duplicateAssembly: (id: string) => call<Assembly>('duplicate_assembly', { id }),
@@ -210,7 +211,8 @@ export const api = {
 
   assignQuoteNumber: (id: string) => call<string>('assign_quote_number', { id }),
 
-  listAssemblies: () => call<AssemblySummary[]>('list_assemblies'),
+  listAssemblies: (includeArchived?: boolean) =>
+    call<AssemblySummary[]>('list_assemblies', { includeArchived: includeArchived ?? false }),
 
   getAssembly: (id: string) => call<Assembly>('get_assembly', { id }),
 
@@ -223,6 +225,17 @@ export const api = {
   /** Cliente al que va dirigida la cotización; vacío lo quita. */
   setAssemblyClient: (id: string, clientName: string) =>
     call<Assembly>('set_assembly_client', { id, clientName: clientName.trim() || null }),
+
+  /** Quién atiende la cotización; vacío lo quita. */
+  setAssemblyAttendedBy: (assemblyId: string, attendedBy: string) =>
+    call<Assembly>('set_assembly_attended_by', { assemblyId, attendedBy: attendedBy.trim() || null }),
+
+  /** Archiva o restaura una cotización (no borra nada). */
+  archiveAssembly: (assemblyId: string, archived: boolean) =>
+    call<Assembly>('archive_assembly', { assemblyId, archived }),
+
+  /** Archiva todas las personalizadas vencidas; devuelve cuántas. */
+  archiveExpiredAssemblies: () => call<number>('archive_expired_assemblies'),
 
   deleteAssembly: (id: string) => call<boolean>('delete_assembly', { id }),
 
@@ -378,7 +391,12 @@ export const api = {
       attendedBy: attendedBy?.trim() || null,
     }),
 
-  listDirectQuotes: () => call<DirectQuoteSummary[]>('list_direct_quotes'),
+  listDirectQuotes: (includeArchived?: boolean) =>
+    call<DirectQuoteSummary[]>('list_direct_quotes', { includeArchived: includeArchived ?? false }),
+
+  /** Archiva o restaura una cotización individual. */
+  archiveDirectQuote: (quoteId: string, archived: boolean) =>
+    call<DirectQuote>('archive_direct_quote', { quoteId, archived }),
 
   getDirectQuote: (id: string) => call<DirectQuote>('get_direct_quote', { id }),
 

@@ -417,7 +417,7 @@ export interface DirectQuote {
   /** Folio DDMMYY-N del contador compartido de cotizaciones. */
   quote_number: string | null;
   client_name: string | null;
-  /** Quién atiende (los ensambles usan su nombre; aquí no lo hay). */
+  /** Quién atiende (se imprime bajo «Atiende:»). */
   attended_by: string | null;
   created_at: string;
   updated_at: string;
@@ -425,6 +425,8 @@ export interface DirectQuote {
   items: DirectQuoteItem[];
   /** Última nota de venta emitida a partir de esta cotización. */
   note_number: string | null;
+  /** Fecha de archivado; null = no archivada. */
+  archived_at: string | null;
 }
 
 /** Resumen para el selector de la vista de Carrito. */
@@ -438,6 +440,8 @@ export interface DirectQuoteSummary {
   total_quantity: number;
   note_number: string | null;
   updated_at: string;
+  /** Fecha de archivado; null = no archivada. */
+  archived_at: string | null;
 }
 
 export interface Assembly {
@@ -453,9 +457,14 @@ export interface Assembly {
   based_on: string | null;
   /** Cliente al que va dirigida la cotización (los preensambles van sin él). */
   client_name: string | null;
+  /** Quién atiende (se imprime bajo «Atiende:»). */
+  attended_by: string | null;
+  /** Fecha de archivado; null = no archivada. */
+  archived_at: string | null;
   slots: Partial<Record<SlotId, AssemblyItem[]>>;
 }
 
+/** Un renglón de la lista de cotizaciones del flujo de ensambles. */
 export interface AssemblySummary {
   id: string;
   name: string;
@@ -469,6 +478,12 @@ export interface AssemblySummary {
   expiry_date: string;
   quote_number: string | null;
   based_on: string | null;
+  /** Cliente al que va (se imprime bajo «Para:»). */
+  client_name: string | null;
+  /** Quién atiende (se imprime bajo «Atiende:»). */
+  attended_by: string | null;
+  /** Fecha de archivado; null = no archivada. */
+  archived_at: string | null;
 }
 
 export type Severity = 'error' | 'warning' | 'info';

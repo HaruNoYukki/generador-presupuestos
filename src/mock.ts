@@ -651,7 +651,8 @@ function newDirectQuote(clientName: unknown, attendedBy: unknown): DirectQuote {
     updated_at: now,
     items: [],
     note_number: null,
-  };
+    archived_at: null,
+  } as DirectQuote;
 }
 
 function directQuoteSummary(q: DirectQuote) {
@@ -663,7 +664,24 @@ function directQuoteSummary(q: DirectQuote) {
     total_quantity: q.items.reduce((n, i) => n + i.quantity, 0),
     note_number: q.note_number,
     updated_at: q.updated_at,
+    archived_at: q.archived_at,
   };
+}
+
+/** Misma regla que `ensure_sellable` en Rust: una cotización archivada o
+ *  vencida no se confirma, no toma folio y no emite nota. */
+function rechazarNoVendible(asm: Assembly): void {
+  const folio = asm.quote_number ?? 'sin folio';
+  if (asm.archived_at) {
+    throw new Error(`La cotización ${folio} está archivada: restáurala para usarla.`);
+  }
+  if (statusOf(asm) === 'caducada') {
+    const vence = expiryDate(asm.quote_type ?? 'personalizado', new Date(asm.created_at));
+    throw new Error(
+      `La cotización ${folio} está vencida (desde el ${vence.split('-').reverse().join('/')}): ` +
+      'genera una nueva desde aquí para venderla.',
+    );
+  }
 }
 
 /** Ganancia del carrito con objetivo (misma regla que los ensambles: el
@@ -960,6 +978,8 @@ function newAssembly(
     quote_number: null,
     based_on: null,
     client_name: clientName,
+    attended_by: null,
+    archived_at: null,
     slots: {},
   } as Assembly;
 }
@@ -977,6 +997,9 @@ function summarize(a: Assembly): AssemblySummary {
     expiry_date: expiryDate(a.quote_type ?? 'personalizado', new Date(a.created_at)),
     quote_number: a.quote_number ?? null,
     based_on: a.based_on ?? null,
+    client_name: a.client_name ?? null,
+    attended_by: a.attended_by ?? null,
+    archived_at: a.archived_at ?? null,
     missing_count: r.issues.filter((i) => i.severity === 'error').length,
     item_count: Object.values(a.slots).reduce((n, v) => n + (v?.length ?? 0), 0),
   };
@@ -1469,29 +1492,38 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       } satisfies RateInfo;
     }
     case 'create_assembly': {
+      // Misma regla que Rust: la plantilla necesita nombre; el nombre se
+      // recorta y el personalizado puede quedarse sin él.
+      const nombre = String(args.name ?? '').trim();
+      const tipo = String(args.quoteType ?? 'personalizado');
+      if (nombre === '' && tipo === 'preensamble') {
+        throw new Error('La plantilla necesita un nombre.');
+      }
       const cliente = String(args.clientName ?? '').trim();
-      const asm = newAssembly(
-        String(args.name),
-        String(args.quoteType ?? 'personalizado'),
-        cliente || null,
-      );
+      const atiende = String(args.attendedBy ?? '').trim();
+      const asm = newAssembly(nombre, tipo, cliente || null);
+      asm.attended_by = atiende || null;
       state.assemblies.set(asm.id, asm);
       return asm;
     }
     case 'duplicate_assembly': {
+      // Misma regla que Rust (decisión F): el personalizado hereda cliente y
+      // atiende; la plantilla nace sin cliente y con «{nombre} (personalizado)».
       const src = state.assemblies.get(String(args.id));
-      if (!src) throw new Error('Ensamble no encontrado');
+      if (!src) throw new Error('Cotización no encontrada.');
       const copy: Assembly = JSON.parse(JSON.stringify(src));
       copy.id = crypto.randomUUID();
-      copy.name = `${src.name} (personalizado)`;
+      copy.name = src.quote_type === 'preensamble'
+        ? `${src.name} (personalizado)`
+        : src.name;
       copy.created_at = new Date().toISOString();
       copy.updated_at = copy.created_at;
       copy.confirmed_at = null;
       copy.quote_type = 'personalizado';
       copy.in_fabrication = false;
       copy.quote_number = null;
-      // Las marcas de usado se copian con las partidas; el cliente no.
-      copy.client_name = null;
+      copy.client_name = src.quote_type === 'personalizado' ? src.client_name : null;
+      copy.archived_at = null;
       copy.based_on = src.quote_number
         ? `#${src.quote_number} ${src.name}`
         : src.name;
@@ -1500,21 +1532,29 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
     }
     case 'set_fabrication': {
       const asm = state.assemblies.get(String(args.id));
-      if (!asm) throw new Error('Ensamble no encontrado');
+      if (!asm) throw new Error('Cotización no encontrada.');
+      if (asm.archived_at) {
+        throw new Error(`La cotización ${asm.quote_number ?? 'sin folio'} está archivada: restáurala para usarla.`);
+      }
       asm.in_fabrication = !!args.inFabrication;
       asm.updated_at = new Date().toISOString();
       return asm;
     }
     case 'assign_quote_number': {
+      // Misma regla que Rust: validar ANTES de sacar folio, para no quemarlo.
       const asm = state.assemblies.get(String(args.id));
-      if (!asm) throw new Error('Ensamble no encontrado');
+      if (!asm) throw new Error('Cotización no encontrada.');
+      rechazarNoVendible(asm);
       asm.quote_number = siguienteFolioCotizacion();
       return asm.quote_number;
     }
-    case 'list_assemblies':
+    case 'list_assemblies': {
+      const incluir = args.includeArchived === true;
       return [...state.assemblies.values()]
+        .filter((a) => incluir || !a.archived_at)
         .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
         .map(summarize);
+    }
     case 'assembly_tick': {
       // Misma regla que Rust (AppState::tick): cotización + validación +
       // costo + lista en un solo viaje; inexistente → «Ensamble no encontrado».
@@ -1532,9 +1572,15 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
     case 'get_assembly':
       return state.assemblies.get(String(args.id)) ?? null;
     case 'rename_assembly': {
+      // Misma regla que Rust: referencia vacía solo en personalizados.
       const asm = state.assemblies.get(String(args.id));
-      if (asm) asm.name = String(args.name);
-      return asm ?? null;
+      if (!asm) throw new Error('Cotización no encontrada.');
+      const nombre = String(args.name ?? '').trim();
+      if (nombre === '' && asm.quote_type === 'preensamble') {
+        throw new Error('La plantilla necesita un nombre.');
+      }
+      asm.name = nombre;
+      return asm;
     }
     case 'set_assembly_client': {
       const asm = state.assemblies.get(String(args.id));
@@ -1544,8 +1590,42 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       asm.updated_at = new Date().toISOString();
       return asm;
     }
-    case 'delete_assembly':
-      return state.assemblies.delete(String(args.id));
+    case 'set_assembly_attended_by': {
+      const asm = state.assemblies.get(String(args.assemblyId));
+      if (!asm) throw new Error('Cotización no encontrada.');
+      const atiende = String(args.attendedBy ?? '').trim();
+      asm.attended_by = atiende || null;
+      asm.updated_at = new Date().toISOString();
+      return asm;
+    }
+    case 'archive_assembly': {
+      // Misma regla que Rust: no toca updated_at.
+      const asm = state.assemblies.get(String(args.assemblyId));
+      if (!asm) throw new Error('Cotización no encontrada.');
+      asm.archived_at = args.archived ? new Date().toISOString() : null;
+      return asm;
+    }
+    case 'archive_expired_assemblies': {
+      // Misma regla que Rust: solo personalizadas caducadas no archivadas.
+      const ahora = new Date().toISOString();
+      let n = 0;
+      for (const a of state.assemblies.values()) {
+        if (!a.archived_at && a.quote_type === 'personalizado' && statusOf(a) === 'caducada') {
+          a.archived_at = ahora;
+          n++;
+        }
+      }
+      return n;
+    }
+    case 'delete_assembly': {
+      // Misma regla que Rust: con nota emitida no se borra.
+      const id = String(args.id);
+      const conNota = state.saleNotes.some((n) => (n as Record<string, unknown>).assembly_id === id);
+      if (conNota) {
+        throw new Error('Esta cotización ya tiene nota de venta emitida y no se puede borrar.');
+      }
+      return state.assemblies.delete(id);
+    }
     case 'renew_assembly': {
       const asm = state.assemblies.get(String(args.assemblyId));
       if (!asm) throw new Error('Ensamble no encontrado');
@@ -1629,7 +1709,9 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
     }
     case 'confirm_assembly': {
       const asm = state.assemblies.get(String(args.assemblyId));
-      if (!asm) throw new Error('Ensamble no encontrado');
+      if (!asm) throw new Error('Cotización no encontrada.');
+      // Misma regla que Rust: archivada o vencida no se confirma.
+      rechazarNoVendible(asm);
       const r = validate(asm);
       if (!r.is_valid) {
         throw new Error('El ensamble está incompleto: ' +
@@ -1701,9 +1783,8 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       if (asmId) {
         const asm = state.assemblies.get(String(asmId));
         if (!asm) throw new Error('Ensamble no encontrado');
-        if (statusOf(asm) === 'caducada') {
-          throw new Error('La cotización está CADUCADA: no se puede generar una nota de venta.');
-        }
+        // Misma regla que Rust: archivada o vencida no vende.
+        rechazarNoVendible(asm);
         const r = validate(asm);
         if (!r.is_valid) {
           throw new Error('El ensamble está incompleto: ' +
@@ -1718,6 +1799,9 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       if (dqId) {
         const dq = state.directQuotes.get(String(dqId));
         if (!dq) throw new Error('Cotización individual no encontrada');
+        if (dq.archived_at) {
+          throw new Error(`La cotización ${dq.quote_number ?? 'sin folio'} está archivada: restáurala para usarla.`);
+        }
         if (!quoteNumber) quoteNumber = dq.quote_number;
       }
       const record = {
@@ -1755,10 +1839,14 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       state.directQuotes.set(dq.id, dq);
       return dq;
     }
-    case 'list_direct_quotes':
+    case 'list_direct_quotes': {
+      // Misma regla que Rust: las archivadas solo con includeArchived.
+      const incluir = args.includeArchived === true;
       return [...state.directQuotes.values()]
+        .filter((q) => incluir || !q.archived_at)
         .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
         .map(directQuoteSummary);
+    }
     case 'get_direct_quote':
       return state.directQuotes.get(String(args.id)) ?? null;
     case 'set_direct_quote_item': {
@@ -1810,10 +1898,21 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
     case 'assign_direct_quote_number': {
       const dq = state.directQuotes.get(String(args.id));
       if (!dq) throw new Error('Cotización individual no encontrada');
+      // Misma regla que Rust: validar antes de sacar folio.
+      if (dq.archived_at) {
+        throw new Error(`La cotización ${dq.quote_number ?? 'sin folio'} está archivada: restáurala para usarla.`);
+      }
       dq.quote_number = siguienteFolioCotizacion();
       dq.updated_at = new Date().toISOString();
       state.directQuotes.set(dq.id, dq);
       return dq.quote_number;
+    }
+    case 'archive_direct_quote': {
+      // Misma regla que Rust: no toca updated_at.
+      const dq = state.directQuotes.get(String(args.quoteId));
+      if (!dq) throw new Error('Cotización individual no encontrada');
+      dq.archived_at = args.archived ? new Date().toISOString() : null;
+      return dq;
     }
     case 'delete_direct_quote': {
       const dq = state.directQuotes.get(String(args.id));
