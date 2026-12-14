@@ -31,11 +31,14 @@ from collections import Counter, defaultdict
 from datetime import date
 from pathlib import Path
 
+import inventario  # el inventario vive en el mismo directorio
+
 RAIZ = Path(__file__).resolve().parents[2]
 DOCS = RAIZ / "docs" / "tecnica"
 EXPORT_JSON = DOCS / "output" / "json" / "index.json"
 ANEXOS = DOCS / "anexos"
 TRAZABILIDAD = ANEXOS / "trazabilidad.md"
+INVENTARIO = ANEXOS / "inventario.md"
 
 # Ruta desde docs/tecnica → UID. El orden es el del índice de la portada:
 # StrictDoc ordena las carpetas por nombre y, dentro de cada una, los archivos.
@@ -537,6 +540,41 @@ class Verificador:
             return
         self.checar(True, "V9")
 
+    # ── V10 ────────────────────────────────────────────────────────────────
+
+    def v10_inventario(self):
+        if not INVENTARIO.is_file():
+            self.checar(False, "V10: falta docs/tecnica/anexos/inventario.md "
+                               "(lo escribe scripts/docs/inventario.py)")
+            return
+        try:
+            datos = inventario.recolectar()
+        except inventario.InventarioError as e:
+            self.checar(False, f"V10: el fuente no casa con el inventario: {e}")
+            return
+        esperados = inventario.conteos(datos)
+        with open(INVENTARIO, encoding="utf-8") as f:
+            texto = f.read()
+        self.checar(texto.startswith("Generado por `scripts/docs/inventario.py`. No editar."),
+                    "V10: inventario.md no empieza por «Generado por scripts/docs/inventario.py. No editar.»")
+        leidos: dict[str, str] = {}
+        if "## Conteos" in texto:
+            for linea in texto.split("## Conteos", 1)[1].split("\n## ", 1)[0].splitlines():
+                m = re.match(r"\| (.+?) \| (.+?) \|$", linea)
+                if m and m.group(1) != "Qué":
+                    leidos[m.group(1)] = m.group(2)
+        for nombre, valor in esperados.items():
+            self.checar(leidos.get(nombre) == valor,
+                        f"V10: conteo de «{nombre}» en inventario.md: {leidos.get(nombre, 'falta')}; "
+                        f"el fuente da {valor} (corre npm run docs:build)")
+        # Fresco: ningún fuente más nuevo que el inventario generado.
+        fuentes = [RAIZ / a["archivo"] for a in datos["archivos"]]
+        fuentes.append(RAIZ / "src-tauri/src/lib.rs")
+        fuentes.append(Path(inventario.__file__))
+        mas_reciente = max(p.stat().st_mtime for p in fuentes if p.is_file())
+        self.checar(INVENTARIO.stat().st_mtime >= mas_reciente,
+                    "V10: anexos/inventario.md es más antiguo que el fuente (corre npm run docs:build)")
+
     # ── V14 ───────────────────────────────────────────────────────────────
 
     def v14_documentos(self):
@@ -564,6 +602,7 @@ class Verificador:
         self.v7_diagramas()
         self.v8_html()
         self.v9_matriz()
+        self.v10_inventario()
         self.v14_documentos()
         conteo = Counter(n["tipo"] for n in self.nodos)
         tipos = ["DOCUMENT", "SECTION", "TEXT", "REGLA", "REQUISITO", "RNF", "CASO_DE_USO", "ADR",

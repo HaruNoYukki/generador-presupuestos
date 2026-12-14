@@ -9,7 +9,7 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "docs:build": "strictdoc export docs/tecnica --config docs/tecnica/strictdoc_config.py --output-dir docs/tecnica/output --formats html,json && python3 scripts/docs/verificar_docs.py",
+    "docs:build": "strictdoc export docs/tecnica --config docs/tecnica/strictdoc_config.py --output-dir docs/tecnica/output --formats html,json && python3 scripts/docs/inventario.py && python3 scripts/docs/verificar_docs.py",
     "docs:serve": "strictdoc server docs/tecnica --config docs/tecnica/strictdoc_config.py"
   },
   "dependencies": {
