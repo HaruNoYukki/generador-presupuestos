@@ -77,6 +77,8 @@ export function createDirectQuoteView(deps: DirectQuoteViewDeps): HTMLElement {
       renglones: renglonesHoja,
       precio: d.precio,
       settings: d.settings,
+      // Los bloques de la descripción final ya resueltos por el backend.
+      modulos: d.modulos,
       equipoCompleto: false,
       filaWindows: false,
     });

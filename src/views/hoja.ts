@@ -5,7 +5,7 @@
 // La hoja muestra UN precio que ya trae cargada la comisión de los meses sin
 // intereses (Ajustes → Cotización) y el descuento por pago de contado.
 import { api } from '../api';
-import { PrecioLista, QuoteSettings } from '../types';
+import { BloqueHoja, PrecioLista, QuoteSettings } from '../types';
 import { el, mxn } from '../ui';
 import logoUrl from '../assets/nykniu-logo.png';
 import {
@@ -31,8 +31,10 @@ export interface OpcionesHoja {
   renglones: RenglonHoja[];
   precio: PrecioLista;
   settings: QuoteSettings;
-  /** Equipo armado: lleva «Qué incluye» y «Tiempo de entrega», y la garantía
-   *  es la del ensamble (2 años). Si no, la de los productos (365 días). */
+  /** Bloques de la descripción final ya resueltos (Ajustes → Cotización). */
+  modulos: BloqueHoja[];
+  /** Equipo armado: la garantía es la del ensamble y añade «Qué incluye» y
+   *  «Tiempo de entrega» (lo decide el alcance de los módulos). */
   equipoCompleto: boolean;
   /** Añade la fila fija «Sistema operativo · Windows 11 Pro · Incluido». */
   filaWindows: boolean;
@@ -132,10 +134,9 @@ const esCero = (monto: string) => parseFloat(monto) === 0;
 // -----------------------------------------------------------------------
 export function construirHoja(op: OpcionesHoja): HTMLElement {
   const { precio, settings } = op;
-  const tx = quoteTexts(settings.trato, op.equipoCompleto ? 'ensamble' : 'productos');
+  const tx = quoteTexts(settings.trato);
   const hoy = new Date();
   const vence = fechaVencimiento(hoy);
-  const hayUsado = op.renglones.some((r) => r.usado);
 
   // Tabla de componentes: precios ya cargados con la comisión.
   const tbody = el('tbody', {});
@@ -191,15 +192,9 @@ export function construirHoja(op: OpcionesHoja): HTMLElement {
     ),
     el('p', { class: 'q-note' }, tx.notaIva(precio.pagos.length > 0, pct(precio.comision_pct))));
 
-  const block = (title: string, ...body: (Node | string | null | undefined)[]) =>
-    el('section', { class: `q-block ${CORTE}` },
-      el('h3', { class: 'q-block-title' }, title),
-      ...body);
-  const list = (items: string[]) =>
-    el('ul', { class: 'q-list' }, ...items.map((i) => el('li', {}, i)));
-
-  // Cómo pagar: contado con su descuento y los plazos sin intereses.
-  // Sin meses activos queda una sola fila: el total de contado.
+  // Cómo pagar (la tabla que el módulo «pagar» coloca con `{tabla}`):
+  // contado con su descuento y los plazos sin intereses. Sin meses activos
+  // queda una sola fila: el total de contado.
   const conMeses = precio.pagos.length > 0;
   const payBody = el('tbody', {});
   if (conMeses) {
@@ -232,24 +227,40 @@ export function construirHoja(op: OpcionesHoja): HTMLElement {
         el('td', { class: 'q-amt q-strong' }, mxn(precio.total_contado))),
     );
   }
-  // Los ajustes de centavos van con asterisco, como en la tabla.
-  const ajustes = precio.pagos.filter((x) => x.ultimo_pago);
-  const pagar = block(ROTULOS.pagar,
-    el('p', {}, tx.pagar1),
-    el('p', {}, tx.pagar2),
-    ...(conMeses ? [el('p', {}, tx.pagar3)] : []),
-    el('table', { class: 'q-table q-pay-table' },
-      el('thead', {},
-        el('tr', {},
-          el('th', { class: 'q-opt' }, ROTULOS.opcion),
-          el('th', { class: 'q-pay' }, ROTULOS.pagosDe),
-          el('th', { class: 'q-amt' }, ROTULOS.totalAPagar))),
-      payBody),
-    ...(conMeses
-      ? [el('p', { class: 'q-pay-note' },
-          tx.sinIntereses,
-          ...ajustes.map((x) => ` * ${tx.ultimoPago(x.meses, mxn(x.ultimo_pago ?? x.pago))}`))]
-      : []));
+  const tablaPagos = el('table', { class: 'q-table q-pay-table' },
+    el('thead', {},
+      el('tr', {},
+        el('th', { class: 'q-opt' }, ROTULOS.opcion),
+        el('th', { class: 'q-pay' }, ROTULOS.pagosDe),
+        el('th', { class: 'q-amt' }, ROTULOS.totalAPagar))),
+    payBody);
+
+  // Descripción final: los bloques que resolvieron los módulos. Cada uno es
+  // hijo directo de la hoja con la marca de corte (la paginación no cambia).
+  const bloques = op.modulos.map((b) => {
+    const cuerpo: (Node | string | null | undefined)[] = [];
+    if (b.lista) {
+      cuerpo.push(el('ul', { class: 'q-list' }, ...b.introduccion.map((i) => el('li', {}, i))));
+    } else {
+      for (const linea of b.introduccion) cuerpo.push(el('p', {}, linea));
+    }
+    if (b.con_tabla) {
+      cuerpo.push(tablaPagos);
+      // En una sola nota: las líneas de cierre del módulo y los ajustes de
+      // centavos con asterisco, como en la tabla.
+      const ajustes = precio.pagos.filter((x) => x.ultimo_pago);
+      const nota: (Node | string)[] = [
+        ...b.cierre,
+        ...ajustes.map((x) => ` * ${tx.ultimoPago(x.meses, mxn(x.ultimo_pago ?? x.pago))}`),
+      ];
+      if (nota.length > 0) cuerpo.push(el('p', { class: 'q-pay-note' }, ...nota));
+    } else {
+      for (const linea of b.cierre) cuerpo.push(el('p', {}, linea));
+    }
+    return el('section', { class: `q-block ${CORTE}` },
+      el('h3', { class: 'q-block-title' }, b.titulo),
+      ...cuerpo);
+  });
 
   return el('div', { class: 'quote-sheet', id: op.id },
     el('div', { class: 'q-topline' }),
@@ -269,14 +280,7 @@ export function construirHoja(op: OpcionesHoja): HTMLElement {
       el('img', { class: 'q-logo', src: logoUrl, alt: 'NYKNIU — Just Incredible' })),
     components,
     totals,
-    // Los bloques de armado solo van en equipo completo.
-    op.equipoCompleto ? block(ROTULOS.incluye, list(tx.incluir)) : null,
-    pagar,
-    op.equipoCompleto ? block(ROTULOS.entrega, list(tx.entrega)) : null,
-    block(ROTULOS.vigencia, ...tx.vigencia.map((t) => el('p', {}, t))),
-    block(ROTULOS.garantia,
-      el('p', {}, tx.garantia),
-      hayUsado ? el('p', {}, tx.garantiaUsado) : null),
+    ...bloques,
     el('div', { class: `q-signoff ${CORTE}` },
       el('p', {}, tx.despedida),
       el('p', {}, ROTULOS.atentamente),

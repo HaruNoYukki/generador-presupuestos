@@ -543,7 +543,11 @@ function bloquesDe(
     [garantia, garantiaCorta] = ['365 días naturales', '365 días'];
   }
   const enAlcance = (alcance: AlcanceModulo) =>
-    alcance === 'ambos' || alcance === variante;
+    // Misma regla que Rust: 'ambos' cubre las dos variantes; 'equipos' es la
+    // hoja de ensamble y 'productos' la de productos sueltos.
+    alcance === 'ambos'
+    || (alcance === 'equipos' && variante === 'ensamble')
+    || (alcance === 'productos' && variante === 'productos');
   // Reglas 3, 5 y 6: recortar, descartar vacías, quitar `{solo-msi}` sin
   // meses y sustituir las marcas de garantía.
   const sustituir = (l: string) =>

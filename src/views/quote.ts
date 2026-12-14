@@ -152,6 +152,8 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
       renglones: renglonesHoja,
       precio,
       settings,
+      // Los bloques de la descripción final ya resueltos por el backend.
+      modulos: d.modulos,
       equipoCompleto,
       filaWindows: equipoCompleto && !windowsEnSoftware,
     });
