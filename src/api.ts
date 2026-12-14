@@ -4,6 +4,7 @@ import { invoke } from '@tauri-apps/api/core';
 import type {
   Assembly,
   AssemblyRefreshReport,
+  AssemblyTick,
   CartItem,
   AssemblySummary,
   CatalogOverview,
@@ -193,6 +194,9 @@ export const api = {
   listAssemblies: () => call<AssemblySummary[]>('list_assemblies'),
 
   getAssembly: (id: string) => call<Assembly>('get_assembly', { id }),
+
+  /** Un clic, dos viajes: cotización + validación + costo + lista. */
+  assemblyTick: (assemblyId: string) => call<AssemblyTick>('assembly_tick', { assemblyId }),
 
   renameAssembly: (id: string, name: string) =>
     call<Assembly>('rename_assembly', { id, name }),

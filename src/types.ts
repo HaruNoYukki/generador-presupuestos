@@ -197,6 +197,15 @@ export interface AffectedAssembly {
   quantity: number;
 }
 
+/** Un clic, dos viajes: lo que devuelve `assembly_tick` (la cotización,
+ *  su validación, su costo y la lista de resúmenes). */
+export interface AssemblyTick {
+  assembly: Assembly;
+  report: ValidationReport;
+  cost: CostBreakdown;
+  summaries: AssemblySummary[];
+}
+
 export interface OutOfStockHit {
   component_id: string;
   sku: string;

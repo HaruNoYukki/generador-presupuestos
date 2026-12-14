@@ -147,6 +147,58 @@ pub struct CvaRef {
         pub not_found: usize,
     }
 
+    /// Resumen de lista de una cotización (lo que ven los selectores).
+    #[derive(Debug, Clone, Serialize)]
+    pub struct AssemblySummary {
+        pub id: Uuid,
+        pub name: String,
+        pub updated_at: chrono::DateTime<chrono::Utc>,
+        pub is_valid: bool,
+        pub confirmed: bool,
+        pub missing_count: usize,
+        pub item_count: usize,
+        pub quote_type: crate::domain::assembly::QuoteType,
+        pub status: crate::domain::assembly::QuoteStatus,
+        pub expiry_date: chrono::NaiveDate,
+        pub quote_number: Option<String>,
+        pub based_on: Option<String>,
+    }
+
+    /// Resumen de una cotización para la lista compartida: el único punto
+    /// que lo arma; `list_assemblies` y `assembly_tick` lo reutilizan.
+    pub fn summarize(asm: &Assembly, state: &AppState) -> AssemblySummary {
+        let report = crate::domain::assembly::validate(asm, state.catalog());
+        let today = chrono::Local::now().date_naive();
+        AssemblySummary {
+            id: asm.id,
+            name: asm.name.clone(),
+            updated_at: asm.updated_at,
+            is_valid: report.is_valid,
+            confirmed: asm.confirmed_at.is_some(),
+            missing_count: report
+                .issues
+                .iter()
+                .filter(|i| i.severity == crate::domain::assembly::Severity::Error)
+                .count(),
+            item_count: asm.slots.values().map(|v| v.len()).sum(),
+            quote_type: asm.quote_type,
+            status: asm.status(today),
+            expiry_date: asm.expiry(),
+            quote_number: asm.quote_number.clone(),
+            based_on: asm.based_on.clone(),
+        }
+    }
+
+    /// Todo lo que un clic en una cantidad necesita, en un solo viaje: la
+    /// cotización, su validación, su costo y la lista de resúmenes.
+    #[derive(Debug, Clone, Serialize)]
+    pub struct AssemblyTick {
+        pub assembly: Assembly,
+        pub report: assembly::ValidationReport,
+        pub cost: crate::domain::cost::CostBreakdown,
+        pub summaries: Vec<AssemblySummary>,
+    }
+
 /// Renglón de un ensamble vigente con su disponibilidad ANTES de importar.
 struct LiveItem {
     component_id: Uuid,
@@ -1445,6 +1497,25 @@ impl AppState {
         self.assemblies
             .get(&assembly_id)
             .map(|asm| assembly::validate(asm, &self.catalog))
+    }
+
+    /// Un clic, un viaje: cotización + validación + costo + lista. Es lo
+    /// que el frontend leía con cuatro comandos (get/validate/cost/list).
+    /// No existe → "Ensamble no encontrado".
+    pub fn tick(&self, id: Uuid) -> Result<AssemblyTick, String> {
+        let asm = self
+            .assemblies
+            .get(&id)
+            .ok_or_else(|| "Ensamble no encontrado".to_string())?;
+        let report = assembly::validate(asm, &self.catalog);
+        let cost = crate::domain::cost::compute_cost(asm, &self.catalog, &self.rate());
+        let summaries = self.assemblies().iter().map(|a| summarize(a, self)).collect();
+        Ok(AssemblyTick {
+            assembly: asm.clone(),
+            report,
+            cost,
+            summaries,
+        })
     }
 
     pub fn add_manual_component(&mut self, input: NewComponentInput) -> Result<Component, String> {
@@ -3635,6 +3706,34 @@ mod tests {
         let pers = state.create_assembly("Sin CVA".into(), QuoteType::Personalizado);
         let err = state.refresh_plan(pers.id, None).unwrap_err();
         assert!(err.contains("no tiene componentes de CVA"), "{err}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// El tick reúne en un viaje lo que el ensamble lee tras cada mutación:
+    /// la cotización, su validación, su costo y la lista de resúmenes.
+    #[test]
+    fn assembly_tick_reune_la_cotizacion_su_validacion_su_costo_y_la_lista() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let psu = state.find_by_sku("PSU-650-TEST").unwrap();
+        let asm = state.create_assembly("Tick".into(), QuoteType::Personalizado);
+        state.set_assembly_item(asm.id, Slot::Psu, psu.id, 2, None).unwrap();
+
+        let tick = state.tick(asm.id).unwrap();
+        assert_eq!(tick.assembly.id, asm.id);
+        let report = state.validate(asm.id).unwrap();
+        assert_eq!(tick.report.is_valid, report.is_valid);
+        let esperado = crate::domain::cost::compute_cost(
+            state.assembly(asm.id).unwrap(),
+            state.catalog(),
+            &state.rate(),
+        );
+        assert_eq!(tick.cost.total, esperado.total);
+        assert!(tick.summaries.iter().any(|s| s.id == asm.id), "la lista la contiene");
+        assert_eq!(tick.assembly.slots.get(&Slot::Psu).map(|v| v.len()), Some(1));
+
+        let err = state.tick(Uuid::new_v4()).unwrap_err();
+        assert_eq!(err, "Ensamble no encontrado");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -47,8 +47,15 @@ export function createDirectCartView(deps: DirectCartDeps): HTMLElement {
     }
   }
 
+  // Número de secuencia (decisión H): si dos lecturas se pisan, gana la
+  // última que se PIDIÓ, no la última que llegó.
+  let secuencia = 0;
+
   async function select(id: string) {
-    current = await api.getDirectQuote(id);
+    const n = ++secuencia;
+    const fresh = await api.getDirectQuote(id);
+    if (n !== secuencia) return;
+    current = fresh;
     await recalcular();
     deps.onSelected?.(current);
     render();
@@ -93,10 +100,12 @@ export function createDirectCartView(deps: DirectCartDeps): HTMLElement {
       await loadQuotes();
       return;
     }
+    const n = ++secuencia;
     const [list, fresh] = await Promise.all([
       api.listDirectQuotes(),
       api.getDirectQuote(id).catch(() => null),
     ]);
+    if (n !== secuencia) return;
     quotes = list;
     if (!fresh) {
       await loadQuotes();
@@ -110,6 +119,21 @@ export function createDirectCartView(deps: DirectCartDeps): HTMLElement {
       const banner = el('p', { class: 'form-error confirm-msg' }, aviso);
       view.prepend(banner);
       window.setTimeout(() => banner.remove(), 6000);
+    }
+  }
+
+  /** Aplica la cantidad EN LOCAL antes de que responda el servidor: con
+   *  dos clics rápidos el segundo ve la cantidad del primero y un + seguido
+   *  de − no borra la partida. La recarga que llega corrige. */
+  function aplicarCantidadLocal(componentId: string, qty: number) {
+    if (!current) return;
+    const it = current.items.find((i) => i.component_id === componentId);
+    if (!it) return;
+    if (qty <= 0) {
+      const idx = current.items.indexOf(it);
+      current.items.splice(idx, 1);
+    } else {
+      it.quantity = qty;
     }
   }
 
@@ -367,10 +391,23 @@ export function createDirectCartView(deps: DirectCartDeps): HTMLElement {
     const buttons = table.querySelectorAll('button');
     let bi = 0;
     for (const item of cart) {
-      buttons[bi++]?.addEventListener('click', () =>
-        current && mutate(api.setDirectQuoteItem(current.id, item.component_id, item.quantity - 1)));
-      buttons[bi++]?.addEventListener('click', () =>
-        current && mutate(api.setDirectQuoteItem(current.id, item.component_id, item.quantity + 1)));
+      // La siguiente cantidad se lee de `current` AL HACER CLIC (con la
+      // parte optimista ya aplicada), no de la copia capturada al pintar.
+      const qtyAhora = () =>
+        current?.items.find((i) => i.component_id === item.component_id)?.quantity
+          ?? item.quantity;
+      buttons[bi++]?.addEventListener('click', () => {
+        if (!current) return;
+        const next = qtyAhora() - 1;
+        aplicarCantidadLocal(item.component_id, next);
+        mutate(api.setDirectQuoteItem(current.id, item.component_id, next));
+      });
+      buttons[bi++]?.addEventListener('click', () => {
+        if (!current) return;
+        const next = qtyAhora() + 1;
+        aplicarCantidadLocal(item.component_id, next);
+        mutate(api.setDirectQuoteItem(current.id, item.component_id, next));
+      });
       buttons[bi++]?.addEventListener('click', () =>
         current && mutate(api.setDirectQuoteItem(current.id, item.component_id, 0)));
     }

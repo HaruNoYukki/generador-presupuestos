@@ -79,6 +79,7 @@ pub fn run() {
             commands::assign_quote_number,
             commands::list_assemblies,
             commands::get_assembly,
+            commands::assembly_tick,
             commands::rename_assembly,
             commands::set_assembly_client,
             commands::delete_assembly,

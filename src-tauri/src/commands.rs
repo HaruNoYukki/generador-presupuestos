@@ -349,50 +349,22 @@ pub fn set_rate(state: State<'_, SharedState>, rate: String) -> CmdResult<RateIn
     Ok(build_rate_info(&s, true))
 }
 
-#[derive(Serialize)]
-pub struct AssemblySummary {
-    pub id: Uuid,
-    pub name: String,
-    pub updated_at: chrono::DateTime<chrono::Utc>,
-    pub is_valid: bool,
-    pub confirmed: bool,
-    pub missing_count: usize,
-    pub item_count: usize,
-    pub quote_type: crate::domain::assembly::QuoteType,
-    pub status: crate::domain::assembly::QuoteStatus,
-    pub expiry_date: chrono::NaiveDate,
-    pub quote_number: Option<String>,
-    pub based_on: Option<String>,
-}
-
-fn summarize(asm: &Assembly, state: &AppState) -> AssemblySummary {
-    
-    let report = crate::domain::assembly::validate(asm, state.catalog());
-    let today = chrono::Local::now().date_naive();
-    AssemblySummary {
-        id: asm.id,
-        name: asm.name.clone(),
-        updated_at: asm.updated_at,
-        is_valid: report.is_valid,
-        confirmed: asm.confirmed_at.is_some(),
-        missing_count: report
-            .issues
-            .iter()
-            .filter(|i| i.severity == crate::domain::assembly::Severity::Error)
-            .count(),
-        item_count: asm.slots.values().map(|v| v.len()).sum(),
-        quote_type: asm.quote_type,
-        status: asm.status(today),
-        expiry_date: asm.expiry(),
-        quote_number: asm.quote_number.clone(),
-        based_on: asm.based_on.clone(),
-    }
-}
-
 #[tauri::command(async)]
-pub fn list_assemblies(state: State<'_, SharedState>) -> CmdResult<Vec<AssemblySummary>> {
+pub fn list_assemblies(state: State<'_, SharedState>) -> CmdResult<Vec<crate::store::AssemblySummary>> {
     let s = state.0.lock().unwrap();
-    Ok(s.assemblies().iter().map(|a| summarize(a, &s)).collect())
+    Ok(s.assemblies().iter().map(|a| crate::store::summarize(a, &s)).collect())
+}
+
+/// Un clic, dos viajes: cotización + validación + costo + lista en una
+/// sola respuesta (lo que el ensamble lee tras cada mutación).
+#[tauri::command(async)]
+pub fn assembly_tick(
+    state: State<'_, SharedState>,
+    assembly_id: String,
+) -> CmdResult<crate::store::AssemblyTick> {
+    let s = state.0.lock().unwrap();
+    let assembly_id = parse_uuid(&assembly_id)?;
+    s.tick(assembly_id)
 }
 
 /// Alta de una cotización. `client_name` es el cliente al que va dirigida

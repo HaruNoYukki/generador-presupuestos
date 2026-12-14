@@ -1175,6 +1175,20 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       return [...state.assemblies.values()]
         .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
         .map(summarize);
+    case 'assembly_tick': {
+      // Misma regla que Rust (AppState::tick): cotización + validación +
+      // costo + lista en un solo viaje; inexistente → «Ensamble no encontrado».
+      const asm = state.assemblies.get(String(args.assemblyId));
+      if (!asm) throw new Error('Ensamble no encontrado');
+      return {
+        assembly: asm,
+        report: validate(asm),
+        cost: computeCost(asm),
+        summaries: [...state.assemblies.values()]
+          .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+          .map(summarize),
+      };
+    }
     case 'get_assembly':
       return state.assemblies.get(String(args.id)) ?? null;
     case 'rename_assembly': {

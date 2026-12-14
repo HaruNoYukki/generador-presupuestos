@@ -1,8 +1,9 @@
 // Vista de ensamble: constructor de equipos con validación en vivo.
 import { api } from '../api';
 import { SLOTS, SlotMeta, kindLabel } from '../meta';
+import type { SlotId } from '../types';
 import { categoryOf, subcategorySelect, taxonomyFilters } from '../taxonomy';
-import { Assembly, AssemblyRefreshReport, AssemblySummary, ComponentDto, CostBreakdown, TaxonomyEntry, ValidationReport } from '../types';
+import { Assembly, AssemblyRefreshReport, AssemblySummary, AssemblyTick, ComponentDto, CostBreakdown, TaxonomyEntry, ValidationReport } from '../types';
 import { closeModal, el, modal, mxn, runBusy } from '../ui';
 import {
   ArrowUpRight, ChartColumn, Check, ChevronLeft, ChevronRight, Cog, Copy, Globe,
@@ -48,8 +49,16 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
     return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
   };
 
+  // Número de secuencia (decisión H): si dos lecturas se pisan (p. ej. el
+  // usuario cambia de cotización mientras llega una respuesta), gana la
+  // última que se PIDIÓ, no la última que llegó.
+  let secuencia = 0;
+
   async function loadAssemblies(selectId?: string) {
-    assemblies = await api.listAssemblies();
+    const n = ++secuencia;
+    const list = await api.listAssemblies();
+    if (n !== secuencia) return;
+    assemblies = list;
     const target =
       (selectId && assemblies.find((a) => a.id === selectId)) || assemblies[0];
     if (target) {
@@ -66,11 +75,14 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
   }
 
   async function select(id: string) {
-    current = await api.getAssembly(id);
-    [report, cost] = await Promise.all([
-      api.validateAssembly(id),
-      api.assemblyCost(id),
-    ]);
+    const n = ++secuencia;
+    // Un solo viaje: cotización + validación + costo + lista.
+    const tick = await api.assemblyTick(id);
+    if (n !== secuencia) return;
+    assemblies = tick.summaries;
+    current = tick.assembly;
+    report = tick.report;
+    cost = tick.cost;
     deps.onSelected?.(current);
     render();
   }
@@ -90,26 +102,42 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
       await loadAssemblies();
       return;
     }
-    // Una sola tanda en paralelo en lugar de list → get → validate → cost
-    // serializados: cada clic repinta tras ~1 ida y vuelta, no tras 4.
-    const [list, fresh, rep, cst] = await Promise.all([
-      api.listAssemblies(),
-      api.getAssembly(id).catch(() => null),
-      api.validateAssembly(id).catch(() => null),
-      api.assemblyCost(id).catch(() => null),
-    ]);
-    assemblies = list;
-    if (!fresh) {
+    // Un solo viaje en lugar de list → get → validate → cost: cada clic
+    // repinta tras una ida y vuelta.
+    const n = ++secuencia;
+    let tick: AssemblyTick;
+    try {
+      tick = await api.assemblyTick(id);
+    } catch {
       // Raro (solo esta vista borra ensambles y no vía mutate): mismo
       // manejo que loadAssemblies — busca el objetivo o toma el primero.
       await loadAssemblies(id);
       return;
     }
-    current = fresh;
-    report = rep ?? null;
-    cost = cst ?? null;
+    if (n !== secuencia) return;
+    assemblies = tick.summaries;
+    current = tick.assembly;
+    report = tick.report;
+    cost = tick.cost;
     deps.onSelected?.(current);
     render();
+  }
+
+  /** Aplica la cantidad EN LOCAL antes de que responda el servidor: con
+   *  dos clics rápidos el segundo ve la cantidad del primero (suman dos) y
+   *  un + seguido de − no borra la partida. El tick que llega corrige. */
+  function aplicarCantidadLocal(slotId: SlotId, componentId: string, qty: number) {
+    if (!current) return;
+    const list = current.slots[slotId];
+    const it = list?.find((i) => i.component_id === componentId);
+    if (!it) return;
+    if (qty <= 0) {
+      const idx = list!.indexOf(it);
+      list!.splice(idx, 1);
+      if (list!.length === 0) delete current.slots[slotId];
+    } else {
+      it.quantity = qty;
+    }
   }
 
   /** Existencia que rige el renglón según el slot: 'ensamble' = oferta
@@ -515,12 +543,23 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
           ]
         : [];
       if (slot.multiple) {
-        qtyControls[0].addEventListener('click', () =>
-          current && mutate(api.setAssemblyItem(current.id, slot.id, item.component_id, item.quantity - 1, item.supplier)),
-        );
-        qtyControls[1].addEventListener('click', () =>
-          current && mutate(api.setAssemblyItem(current.id, slot.id, item.component_id, item.quantity + 1, item.supplier)),
-        );
+        // La siguiente cantidad se lee de `current` AL HACER CLIC (con la
+        // parte optimista ya aplicada), no de la copia capturada al pintar.
+        const qtyAhora = () =>
+          current?.slots[slot.id]?.find((i) => i.component_id === item.component_id)?.quantity
+            ?? item.quantity;
+        qtyControls[0].addEventListener('click', () => {
+          if (!current) return;
+          const next = qtyAhora() - 1;
+          aplicarCantidadLocal(slot.id, item.component_id, next);
+          mutate(api.setAssemblyItem(current.id, slot.id, item.component_id, next, item.supplier));
+        });
+        qtyControls[1].addEventListener('click', () => {
+          if (!current) return;
+          const next = qtyAhora() + 1;
+          aplicarCantidadLocal(slot.id, item.component_id, next);
+          mutate(api.setAssemblyItem(current.id, slot.id, item.component_id, next, item.supplier));
+        });
       }
       const removeBtn = el('button', { class: 'icon-btn', title: 'Quitar' }, icon(X));
       removeBtn.addEventListener('click', () =>
