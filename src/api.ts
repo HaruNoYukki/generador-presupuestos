@@ -6,6 +6,7 @@ import type {
   Assembly,
   AssemblyRefreshReport,
   AssemblyTick,
+  BloqueHoja,
   CartItem,
   AssemblySummary,
   CatalogOverview,
@@ -20,6 +21,8 @@ import type {
   DirectQuote,
   DirectQuoteSummary,
   MergeReport,
+  ModulosHoja,
+  ModulosHojaDto,
   PerfEntry,
   PrecioLista,
   ReclassifyReport,
@@ -29,6 +32,7 @@ import type {
   QuoteSettingsDto,
   RateInfo,
   TaxonomyEntry,
+  Trato,
   ValidationReport,
   XlsxImportSummary,
 } from './types';
@@ -288,6 +292,27 @@ export const api = {
    *  sola ida y vuelta. */
   quoteData: (assemblyId: string, percent: string, target?: string | null) =>
     call<QuoteData>('quote_data', { assemblyId, percent, target: target ?? null }),
+
+  /** Módulos de la descripción de la hoja, con los textos de fábrica. */
+  getQuoteModulos: () => call<ModulosHojaDto>('get_quote_modulos'),
+
+  /** Guarda los módulos tras validarlos; devuelve lo guardado. */
+  setQuoteModulos: (modulos: ModulosHoja) =>
+    call<ModulosHojaDto>('set_quote_modulos', { modulos }),
+
+  /** Vista previa de los bloques que imprimirían los módulos, sin guardar. */
+  quoteModulosVista: (
+    modulos: ModulosHoja,
+    variante?: 'ensamble' | 'productos',
+    trato?: Trato,
+    conMsi?: boolean,
+  ) =>
+    call<BloqueHoja[]>('quote_modules_vista', {
+      modulos,
+      variante: variante ?? null,
+      trato: trato ?? null,
+      conMsi: conMsi ?? true,
+    }),
 
   /** Desglose exacto de un total CON IVA (subtotal + IVA = total), calculado
    *  en el dominio: el navegador nunca divide entre 1.16. */

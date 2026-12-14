@@ -494,6 +494,29 @@ impl AppState {
         Ok(settings)
     }
 
+    /// Módulos de la descripción de la hoja guardados en `settings`
+    /// (de fábrica si nunca se han guardado).
+    pub fn quote_modules(&self) -> crate::domain::quote_modules::ModulosHoja {
+        crate::domain::quote_modules::ModulosHoja::load(|key| db::get_setting(&self.db, key))
+    }
+
+    /// Guarda los módulos tras normalizarlos y validarlos. Devuelve lo
+    /// guardado (fijos primero y completos, propios al final).
+    pub fn set_quote_modules(
+        &mut self,
+        m: crate::domain::quote_modules::ModulosHoja,
+    ) -> Result<crate::domain::quote_modules::ModulosHoja, String> {
+        let m = m.normalizada();
+        m.validar()?;
+        db::set_setting(
+            &self.db,
+            crate::domain::quote_modules::KEY_MODULOS,
+            &m.to_json(),
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(m)
+    }
+
     pub fn find_by_sku(&self, sku: &str) -> Option<Component> {
         db::find_by_sku(&self.db, sku, &self.catalog.exchange_rate).ok().flatten()
     }
@@ -3798,6 +3821,119 @@ mod tests {
 
         let err = state.tick(Uuid::new_v4()).unwrap_err();
         assert_eq!(err, "Ensamble no encontrado");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Los módulos se guardan en `settings` y sobreviven un reinicio: un
+    /// `AppState` nuevo sobre la misma base los lee iguales.
+    #[test]
+    fn modulos_se_guardan_y_se_releen_completos() {
+        use crate::domain::quote_modules::{AlcanceModulo, ModuloHoja};
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+
+        let mut m = state.quote_modules();
+        // Un fijo apagado y un módulo propio con texto.
+        m.modulos.iter_mut().find(|x| x.id == "entrega").unwrap().activo = false;
+        m.modulos.push(ModuloHoja {
+            id: "propio-test".into(),
+            titulo: "Módulo propio".into(),
+            activo: true,
+            alcance: AlcanceModulo::Ambos,
+            lista: false,
+            textos: BTreeMap::from([("tu".into(), "Texto del módulo propio.".into())]),
+        });
+        let guardados = state.set_quote_modules(m).unwrap();
+        assert!(!guardados.modulos.iter().find(|x| x.id == "entrega").unwrap().activo);
+        assert_eq!(guardados.modulos.len(), 6);
+
+        let relectura = state.quote_modules();
+        assert_eq!(relectura, guardados);
+
+        let nuevo = AppState::load(Some(SEED), dir.clone());
+        assert_eq!(nuevo.quote_modules(), guardados, "sobrevive el reinicio");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Un módulo inválido se rechaza y lo guardado no cambia.
+    #[test]
+    fn set_quote_modules_rechaza_invalidos_y_no_guarda() {
+        use crate::domain::quote_modules::{AlcanceModulo, ModuloHoja};
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let antes = state.quote_modules();
+
+        let mut malo = state.quote_modules();
+        malo.modulos.push(ModuloHoja {
+            id: "sin-texto".into(),
+            titulo: "Sin texto".into(),
+            activo: true,
+            alcance: AlcanceModulo::Ambos,
+            lista: false,
+            textos: BTreeMap::new(),
+        });
+        let err = state.set_quote_modules(malo).unwrap_err();
+        assert!(err.contains("no tiene texto"), "{err}");
+        assert_eq!(state.quote_modules(), antes, "lo guardado no cambia");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Cada cotización recibe los bloques ya resueltos para su variante,
+    /// trato, meses activos y piezas usadas.
+    #[test]
+    fn quote_data_trae_los_bloques_resueltos() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let cpu = state.find_by_sku("100-100001582WOF").unwrap();
+        let mb = state.find_by_sku("MB-AM4-TEST").unwrap();
+        let psu = state.find_by_sku("PSU-650-TEST").unwrap();
+        let case = state.find_by_sku("EV-1015").unwrap();
+
+        // (a) ensamble con procesador: cinco bloques, garantía de fábrica.
+        let asm = state.create_assembly("Con CPU".into(), QuoteType::Personalizado);
+        state.set_assembly_item(asm.id, Slot::Cpu, cpu.id, 1, None).unwrap();
+        state.set_assembly_item(asm.id, Slot::Motherboard, mb.id, 1, None).unwrap();
+        state.set_assembly_item(asm.id, Slot::Psu, psu.id, 1, None).unwrap();
+        state.set_assembly_item(asm.id, Slot::Case, case.id, 1, None).unwrap();
+        let d = crate::commands::quote_data_de(&state, asm.id, "20", None).unwrap();
+        assert_eq!(d.modulos.len(), 5, "{:?}", d.modulos.iter().map(|b| b.id.clone()).collect::<Vec<_>>());
+        assert_eq!(d.modulos[0].id, "incluye");
+        let garantia = d.modulos.iter().find(|b| b.id == "garantia").unwrap();
+        assert!(garantia.introduccion[0].contains("2 años (730 días naturales)"), "{:?}", garantia.introduccion);
+
+        // (b) sin meses: «Cómo pagar» pierde las líneas de meses.
+        state.set_quote_settings(QuoteSettings {
+            meses: vec![],
+            ..state.quote_settings()
+        }).unwrap();
+        let d = crate::commands::quote_data_de(&state, asm.id, "20", None).unwrap();
+        let pagar = d.modulos.iter().find(|b| b.id == "pagar").unwrap();
+        assert!(!pagar.introduccion.iter().any(|l| l.contains("a meses")), "{:?}", pagar.introduccion);
+        assert!(pagar.cierre.is_empty());
+        assert!(pagar.con_tabla);
+
+        // (c) con una partida usada: el aviso llega en cierre.
+        state.set_assembly_item_used(asm.id, Slot::Cpu, cpu.id, true).unwrap();
+        let d = crate::commands::quote_data_de(&state, asm.id, "20", None).unwrap();
+        let garantia = d.modulos.iter().find(|b| b.id == "garantia").unwrap();
+        assert_eq!(garantia.cierre.len(), 1);
+        assert!(garantia.cierre[0].starts_with("Las piezas marcadas como usadas"));
+
+        // (d) ensamble sin procesador: variante productos, sin «Qué incluye».
+        // Quitar la partida elimina también su marca de usado.
+        state.set_assembly_item(asm.id, Slot::Cpu, cpu.id, 0, None).unwrap();
+        let d = crate::commands::quote_data_de(&state, asm.id, "20", None).unwrap();
+        assert!(d.modulos.iter().all(|b| b.id != "incluye" && b.id != "entrega"));
+        let garantia = d.modulos.iter().find(|b| b.id == "garantia").unwrap();
+        assert!(garantia.introduccion[0].contains("365 días naturales"), "{:?}", garantia.introduccion[0]);
+
+        // (e) `direct_quote_data`: variante productos.
+        let dq = state.create_direct_quote(Some("Cliente Bloques".into()), None);
+        state.set_direct_quote_item(dq.id, psu.id, 1).unwrap();
+        let d = crate::commands::direct_quote_data_de(&state, dq.id, "20", None).unwrap();
+        assert!(d.modulos.iter().all(|b| b.id != "incluye" && b.id != "entrega"));
+        let garantia = d.modulos.iter().find(|b| b.id == "garantia").unwrap();
+        assert!(garantia.introduccion[0].starts_with("Tus productos están cubiertos"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

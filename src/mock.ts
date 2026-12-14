@@ -6,8 +6,10 @@ import { SLOTS } from './meta';
 import { TAXONOMY } from './mockTaxonomy';
 import { OWN_SUBCATEGORY, findSubcategory } from './taxonomy';
 import type {
+  AlcanceModulo,
   AlcanceRedondeo,
   Assembly,
+  BloqueHoja,
   CartItem,
   AssemblySummary,
   CatalogOverview,
@@ -20,6 +22,9 @@ import type {
   DirectQuote,
   ListLoadStatus,
   MergeReport,
+  ModuloHoja,
+  ModulosHoja,
+  ModulosHojaDto,
   PrecioLista,
   ProfitLine,
   ProfitReport,
@@ -343,6 +348,259 @@ function quoteSettingsDto(s: QuoteSettings): QuoteSettingsDto {
     meses_disponibles: MESES_DISPONIBLES,
     vista_previa: precioLista([VISTA_PREVIA_BASE], s),
   };
+}
+
+// ---------------------------------------------------------------------
+// Módulos de la descripción final (misma regla que domain/quote_modules.rs)
+// ---------------------------------------------------------------------
+
+const IDS_FIJOS = ['incluye', 'pagar', 'entrega', 'vigencia', 'garantia'] as const;
+const MAX_MODULOS_NUEVOS = 10;
+
+/** Los cinco módulos de fábrica con los textos de la hoja fija (los mismos
+ *  que domain/quote_modules.rs). */
+const MODULOS_DE_FABRICA: ModulosHoja = {
+  garantia_dos_anos: true,
+  modulos: [
+    {
+      id: 'incluye',
+      titulo: 'Qué incluye',
+      activo: true,
+      alcance: 'equipos',
+      lista: true,
+      textos: {
+        'ensamble.tu': [
+          'Ensamble y acomodo de cables',
+          'Instalación y actualización de Windows 11 Pro',
+          'Pruebas de estrés y temperatura antes de enviar',
+          'Empaque con protección para envío',
+          'Envío gratis a todo México con número de guía para rastrearlo',
+          'Factura a tu nombre',
+          '{garantia_corta} de garantía por escrito',
+        ].join('\n'),
+        'ensamble.usted': [
+          'Ensamble y acomodo de cables',
+          'Instalación y actualización de Windows 11 Pro',
+          'Pruebas de estrés y temperatura antes de enviar',
+          'Empaque con protección para envío',
+          'Envío gratis a todo México con número de guía para rastrearlo',
+          'Factura a su nombre',
+          '{garantia_corta} de garantía por escrito',
+        ].join('\n'),
+      },
+    },
+    {
+      id: 'pagar',
+      titulo: 'Cómo pagar',
+      activo: true,
+      alcance: 'ambos',
+      lista: false,
+      textos: {
+        tu: [
+          'El pago es completo al ordenar: con él compramos tus piezas y reservamos el precio.',
+          'Transferencia, efectivo en OXXO o tarjeta por enlace de pago.',
+          '{solo-msi}Con tarjeta también puedes pagar a meses:',
+          '{tabla}',
+          '{solo-msi}A meses el total es el mismo: no pagas intereses.',
+        ].join('\n'),
+        usted: [
+          'El pago es completo al ordenar: con él compramos sus piezas y reservamos el precio.',
+          'Transferencia, efectivo en OXXO o tarjeta por enlace de pago.',
+          '{solo-msi}Con tarjeta también puede pagar a meses:',
+          '{tabla}',
+          '{solo-msi}A meses el total es el mismo: no paga intereses.',
+        ].join('\n'),
+      },
+    },
+    {
+      id: 'entrega',
+      titulo: 'Tiempo de entrega',
+      activo: true,
+      alcance: 'equipos',
+      lista: true,
+      textos: {
+        'ensamble.tu': [
+          'Armado: 2 días hábiles a partir de tu pago.',
+          'Envío: 5 días hábiles más, con número de guía para rastrearlo.',
+          'Te enviamos fotos de la compra de tus piezas y del armado.',
+        ].join('\n'),
+        'ensamble.usted': [
+          'Armado: 2 días hábiles a partir de su pago.',
+          'Envío: 5 días hábiles más, con número de guía para rastrearlo.',
+          'Le enviamos fotos de la compra de sus piezas y del armado.',
+        ].join('\n'),
+      },
+    },
+    {
+      id: 'vigencia',
+      titulo: 'Vigencia',
+      activo: true,
+      alcance: 'ambos',
+      lista: false,
+      textos: {
+        tu: 'Los precios se mantienen fijos durante los 15 días naturales de vigencia.\nLas piezas están sujetas a la existencia de nuestros proveedores.',
+        usted: 'Los precios se mantienen fijos durante los 15 días naturales de vigencia.\nLas piezas están sujetas a la existencia de nuestros proveedores.',
+      },
+    },
+    {
+      id: 'garantia',
+      titulo: 'Garantía',
+      activo: true,
+      alcance: 'ambos',
+      lista: false,
+      textos: {
+        'ensamble.tu': 'Tu equipo está cubierto por {garantia} de garantía por Nykniu sobre el ensamble, además de la garantía del fabricante de cada componente. No cubre daños físicos, software no original, malware ni ransomware. Para un reclamo se necesita la nota o factura y se hace una revisión previa.',
+        'ensamble.usted': 'Su equipo está cubierto por {garantia} de garantía por Nykniu sobre el ensamble, además de la garantía del fabricante de cada componente. No cubre daños físicos, software no original, malware ni ransomware. Para un reclamo se necesita la nota o factura y se hace una revisión previa.',
+        'ensamble.usado': 'Las piezas marcadas como usadas o reacondicionadas tienen 6 meses de garantía sobre esa pieza; el resto del equipo conserva sus {garantia_corta}.',
+        'productos.tu': 'Tus productos están cubiertos por 365 días naturales de garantía por Nykniu, además de la garantía del fabricante de cada uno. No cubre daños físicos, software no original, malware ni ransomware. Para un reclamo se necesita la nota o factura y se hace una revisión previa.',
+        'productos.usted': 'Sus productos están cubiertos por 365 días naturales de garantía por Nykniu, además de la garantía del fabricante de cada uno. No cubre daños físicos, software no original, malware ni ransomware. Para un reclamo se necesita la nota o factura y se hace una revisión previa.',
+        'productos.usado': 'Las piezas marcadas como usadas o reacondicionadas tienen 6 meses de garantía sobre esa pieza; el resto conserva sus 365 días.',
+      },
+    },
+  ],
+};
+
+// Los módulos guardados en memoria (el mock no tiene base persistente).
+let mockModulos: ModulosHoja | null = null;
+
+function moduloFabrica(id: string): ModuloHoja {
+  const m = MODULOS_DE_FABRICA.modulos.find((x) => x.id === id);
+  if (!m) throw new Error('id fijo desconocido: ' + id);
+  return JSON.parse(JSON.stringify(m)) as ModuloHoja;
+}
+
+/** Misma regla que `ModulosHoja::normalizada` en Rust. */
+function modulosNormalizados(m: ModulosHoja): ModulosHoja {
+  const fijos = IDS_FIJOS.map((id) => {
+    const fabrica = moduloFabrica(id);
+    const existente = m.modulos.find((x) => x.id === id);
+    if (!existente) return fabrica;
+    return {
+      ...existente,
+      titulo: existente.titulo.trim(),
+      // Alcance y formato de los fijos: atados a la hoja.
+      alcance: fabrica.alcance,
+      lista: fabrica.lista,
+    };
+  });
+  const propios = m.modulos
+    .filter((x) => !(IDS_FIJOS as readonly string[]).includes(x.id))
+    .map((x) => ({ ...x, titulo: x.titulo.trim() }));
+  return { garantia_dos_anos: m.garantia_dos_anos, modulos: [...fijos, ...propios] };
+}
+
+/** Misma regla que `ModulosHoja::validar` en Rust. */
+function validarModulos(m: ModulosHoja): void {
+  let propios = 0;
+  const vistos = new Set<string>();
+  for (const mod of m.modulos) {
+    if (mod.titulo.trim() === '') throw new Error('Escribe el título del módulo.');
+    if ([...mod.titulo].length > 60) throw new Error('El título del módulo admite hasta 60 caracteres.');
+    const esFijo = (IDS_FIJOS as readonly string[]).includes(mod.id);
+    let hayTexto = false;
+    for (const texto of Object.values(mod.textos)) {
+      const lineas = texto.split('\n').map((l) => l.trim()).filter((l) => l !== '');
+      if ([...texto].length > 2000 || lineas.length > 30 || lineas.some((l) => [...l].length > 400)) {
+        throw new Error('Un módulo admite hasta 30 líneas de 400 caracteres.');
+      }
+      if (!esFijo && lineas.some((l) => l.includes('{tabla}'))) {
+        throw new Error('La tabla de pagos ({tabla}) solo puede ir en «Cómo pagar».');
+      }
+      if (lineas.length > 0) hayTexto = true;
+    }
+    if (!esFijo) {
+      propios++;
+      if (!hayTexto) {
+        throw new Error(`El módulo «${mod.titulo}» no tiene texto: escribe al menos uno o quítalo.`);
+      }
+    }
+  }
+  if (propios > MAX_MODULOS_NUEVOS) throw new Error('No se pueden agregar más de 10 módulos.');
+  for (const mod of m.modulos) {
+    if (!/^[a-z0-9-]{1,40}$/.test(mod.id)) {
+      throw new Error('El identificador del módulo debe tener entre 1 y 40 letras minúsculas, números o guiones.');
+    }
+    if (vistos.has(mod.id)) throw new Error('Hay dos módulos con el mismo identificador.');
+    vistos.add(mod.id);
+  }
+}
+
+/** Misma regla que `ModulosHoja::bloques` en Rust. */
+function bloquesDe(
+  m: ModulosHoja,
+  variante: 'ensamble' | 'productos',
+  trato: 'tu' | 'usted',
+  conMsi: boolean,
+  hayUsado: boolean,
+): BloqueHoja[] {
+  let garantia: string;
+  let garantiaCorta: string;
+  if (variante === 'ensamble') {
+    [garantia, garantiaCorta] = m.garantia_dos_anos
+      ? ['2 años (730 días naturales)', '2 años']
+      : ['1 año (365 días naturales)', '1 año'];
+  } else {
+    [garantia, garantiaCorta] = ['365 días naturales', '365 días'];
+  }
+  const enAlcance = (alcance: AlcanceModulo) =>
+    alcance === 'ambos' || alcance === variante;
+  // Reglas 3, 5 y 6: recortar, descartar vacías, quitar `{solo-msi}` sin
+  // meses y sustituir las marcas de garantía.
+  const sustituir = (l: string) =>
+    l.split('{garantia_corta}').join(garantiaCorta).split('{garantia}').join(garantia);
+  const lineasLimpias = (texto: string): (string | null)[] =>
+    texto.split('\n').map((linea) => {
+      const l = linea.trim();
+      if (l === '') return null;
+      if (l.startsWith('{solo-msi}')) {
+        if (!conMsi) return null;
+        return sustituir(l.slice('{solo-msi}'.length));
+      }
+      return sustituir(l);
+    });
+
+  const out: BloqueHoja[] = [];
+  for (const mod of m.modulos) {
+    if (!mod.activo || !enAlcance(mod.alcance)) continue;
+    // Regla 2: `"{variante}.{trato}"` y luego `"{trato}"`.
+    const texto = mod.textos[`${variante}.${trato}`] ?? mod.textos[trato];
+    if (texto === undefined) continue;
+    const introduccion: string[] = [];
+    const cierre: string[] = [];
+    let conTabla = false;
+    for (const linea of lineasLimpias(texto)) {
+      if (linea === null) continue;
+      // Regla 4: la primera `{tabla}` parte el texto; las demás se descartan.
+      if (linea === '{tabla}') {
+        conTabla = true;
+        continue;
+      }
+      (conTabla ? cierre : introduccion).push(linea);
+    }
+    // Regla 7: el aviso de piezas usadas, al final del cierre.
+    if (hayUsado) {
+      const usado = mod.textos[`${variante}.usado`];
+      if (usado !== undefined) {
+        for (const linea of lineasLimpias(usado)) {
+          if (linea !== null) cierre.push(linea);
+        }
+      }
+    }
+    out.push({
+      id: mod.id,
+      titulo: mod.titulo,
+      lista: mod.lista,
+      con_tabla: conTabla,
+      introduccion,
+      cierre,
+    });
+  }
+  return out;
+}
+
+function modulosDto(): ModulosHojaDto {
+  const guardados = modulosNormalizados(mockModulos ?? MODULOS_DE_FABRICA);
+  return { ...guardados, originales: MODULOS_DE_FABRICA };
 }
 
 const state: MockState = {
@@ -1571,7 +1829,16 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       const ajustes = mockQuoteSettings ?? AJUSTES_DE_FABRICA;
       const base = report.lines.map((l) => Math.round(parseFloat(l.price) * 100));
       // Las ventas individuales NO se redondean a la centena.
-      return { report, settings: ajustes, precio: precioLista(base, ajustes, false) };
+      const precio = precioLista(base, ajustes, false);
+      // Misma regla que Rust: las individuales son SIEMPRE productos sueltos.
+      const modulos = bloquesDe(
+        modulosNormalizados(mockModulos ?? MODULOS_DE_FABRICA),
+        'productos',
+        ajustes.trato,
+        precio.pagos.length > 0,
+        dq.items.some((i) => i.used),
+      );
+      return { report, settings: ajustes, precio, modulos };
     }
     case 'save_export':
       // En navegador la descarga la maneja el <a download>; no hay disco.
@@ -1584,7 +1851,7 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       return computeProfit(asm, percent, args.target as string | null);
     }
     // La hoja en una sola llamada: ganancias (precio base) + ajustes + el
-    // precio cargado con su plan de pagos.
+    // precio cargado con su plan de pagos + los bloques resueltos.
     case 'quote_data': {
       const asm = state.assemblies.get(String(args.assemblyId));
       if (!asm) throw new Error('Ensamble no encontrado');
@@ -1593,7 +1860,34 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       const report = computeProfit(asm, percent, args.target as string | null);
       const ajustes = mockQuoteSettings ?? AJUSTES_DE_FABRICA;
       const base = report.lines.map((l) => Math.round(parseFloat(l.price) * 100));
-      return { report, settings: ajustes, precio: precioLista(base, ajustes, aplicaRedondeo(ajustes, asm.quote_type)) };
+      const precio = precioLista(base, ajustes, aplicaRedondeo(ajustes, asm.quote_type));
+      // Misma regla que Rust: con procesador es equipo armado; el trato y
+      // los módulos se leen con el precio.
+      const variante = (asm.slots.cpu?.length ?? 0) > 0 ? 'ensamble' : 'productos';
+      const hayUsado = Object.values(asm.slots).some((items) => items.some((i) => i.used));
+      const modulos = bloquesDe(
+        modulosNormalizados(mockModulos ?? MODULOS_DE_FABRICA),
+        variante,
+        ajustes.trato,
+        precio.pagos.length > 0,
+        hayUsado,
+      );
+      return { report, settings: ajustes, precio, modulos };
+    }
+    case 'get_quote_modulos':
+      return modulosDto();
+    case 'set_quote_modulos': {
+      // Misma regla que Rust: normalizar, validar y guardar.
+      const m = modulosNormalizados(args.modulos as ModulosHoja);
+      validarModulos(m);
+      mockModulos = m;
+      return modulosDto();
+    }
+    case 'quote_modules_vista': {
+      const m = args.modulos as ModulosHoja;
+      const variante = args.variante === 'productos' ? 'productos' : 'ensamble';
+      const trato = args.trato === 'usted' ? 'usted' : 'tu';
+      return bloquesDe(m, variante, trato, Boolean(args.conMsi), false);
     }
     case 'convert_money': {
       const eff = ceilRate(state.rate);

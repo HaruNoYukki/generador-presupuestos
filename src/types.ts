@@ -253,6 +253,55 @@ export interface PerfEntry {
   bytes?: number | null;
 }
 
+// ---------------------------------------------------------------------
+// Módulos de la descripción final de la hoja (Ajustes → Cotización)
+// ---------------------------------------------------------------------
+
+/** Variante de la hoja: equipo armado o productos sueltos. */
+export type VarianteModulos = 'ensamble' | 'productos';
+
+/** Alcance de un módulo (identificadores snake_case que manda Rust). */
+export type AlcanceModulo = 'ambos' | 'equipos' | 'productos';
+
+/** Un módulo de la descripción final (fijo o propio). */
+export interface ModuloHoja {
+  id: string;
+  titulo: string;
+  activo: boolean;
+  alcance: AlcanceModulo;
+  /** `true`: cada línea se imprime como viñeta. */
+  lista: boolean;
+  /** Textos por variante y trato; un párrafo por línea. Claves:
+   *  `ensamble.tu`, `ensamble.usted`, `ensamble.usado`, `productos.tu`,
+   *  `productos.usted`, `productos.usado`, `tu`, `usted`. */
+  textos: Record<string, string>;
+}
+
+/** Los módulos guardados más la promoción de garantía de 2 años. */
+export interface ModulosHoja {
+  garantia_dos_anos: boolean;
+  modulos: ModuloHoja[];
+}
+
+/** Lo que devuelve `get_quote_modulos`: guardados más textos de fábrica. */
+export interface ModulosHojaDto extends ModulosHoja {
+  /** Para el botón «Restaurar texto original». */
+  originales: ModulosHoja;
+}
+
+/** Un bloque ya resuelto, listo para imprimir (sin marcas). */
+export interface BloqueHoja {
+  id: string;
+  titulo: string;
+  lista: boolean;
+  /** El bloque lleva la tabla de pagos (solo «Cómo pagar»). */
+  con_tabla: boolean;
+  /** Líneas antes de la tabla (todas, si no lleva). */
+  introduccion: string[];
+  /** Líneas después de la tabla. */
+  cierre: string[];
+}
+
 export interface OutOfStockHit {
   component_id: string;
   sku: string;
@@ -586,6 +635,8 @@ export interface QuoteData {
   report: ProfitReport;
   settings: QuoteSettings;
   precio: PrecioLista;
+  /** Bloques de la descripción final ya resueltos, listos para imprimir. */
+  modulos: BloqueHoja[];
 }
 
 export interface SaleNoteLine {

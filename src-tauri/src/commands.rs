@@ -20,7 +20,7 @@ use crate::domain::component::{Component, ComponentKind, Specs};
 use crate::domain::direct_quote::DirectQuote;
 use crate::domain::money::{Currency, ExchangeRate, Money};
 use crate::domain::quote::{
-    MESES_DISPONIBLES, PrecioLista, QuoteSettings, precio_lista, precio_lista_con_redondeo,
+    MESES_DISPONIBLES, PrecioLista, QuoteSettings, Trato, precio_lista, precio_lista_con_redondeo,
 };
 use crate::domain::taxonomy::{Category, Subcategory};
 use crate::store::{parse_uuid, AppState, CmdResult, DirectQuoteSummary, ListLoadStatus, OutOfStockHit, SharedState};
@@ -1024,17 +1024,17 @@ pub fn delete_direct_quote(state: State<'_, SharedState>, id: String) -> CmdResu
 /// Todo lo que necesita la hoja de una cotización individual, en una sola
 /// ida y vuelta: ganancias (precio base) + ajustes + precio cargado con su
 /// plan de pagos.
-#[tauri::command(async)]
-pub fn direct_quote_data(
-    state: State<'_, SharedState>,
-    direct_quote_id: String,
-    percent: String,
-    target: Option<String>,
+/// Todo lo que necesita la hoja de una cotización individual, en una sola
+/// ida y vuelta: ganancias (precio base) + ajustes + precio cargado con su
+/// plan de pagos. La ruta del comando, compartida con las pruebas.
+pub(crate) fn direct_quote_data_de(
+    s: &AppState,
+    direct_quote_id: Uuid,
+    percent: &str,
+    target: Option<&str>,
 ) -> CmdResult<QuoteData> {
-    let s = state.0.lock().unwrap();
-    let id = parse_uuid(&direct_quote_id)?;
     let quote = s
-        .direct_quote(id)
+        .direct_quote(direct_quote_id)
         .ok_or_else(|| "Cotización individual no encontrada".to_string())?;
     let items: Vec<crate::domain::cart::CartItem> = quote
         .items
@@ -1044,17 +1044,91 @@ pub fn direct_quote_data(
             quantity: i.quantity,
         })
         .collect();
-    let report = cart_report(&s, &items, &percent, target.as_deref())?;
+    let report = cart_report(s, &items, percent, target)?;
     let settings = s.quote_settings();
     let base: Vec<Decimal> = report.lines.iter().map(|l| l.price).collect();
     // Las ventas individuales NO se redondean a la centena: productos sueltos
     // (un mouse, un cable) no deben saltar hasta +$99.
     let precio = precio_lista_con_redondeo(&base, &settings, false)?;
+    // Las cotizaciones individuales son SIEMPRE productos sueltos.
+    let hay_usado = quote.items.iter().any(|i| i.used);
+    let modulos = bloques_de(
+        &s.quote_modules(),
+        crate::domain::quote_modules::VarianteHoja::Productos,
+        &settings,
+        !precio.pagos.is_empty(),
+        hay_usado,
+    );
     Ok(QuoteData {
         report,
         settings,
         precio,
+        modulos,
     })
+}
+
+#[tauri::command(async)]
+pub fn direct_quote_data(
+    state: State<'_, SharedState>,
+    direct_quote_id: String,
+    percent: String,
+    target: Option<String>,
+) -> CmdResult<QuoteData> {
+    let s = state.0.lock().unwrap();
+    let id = parse_uuid(&direct_quote_id)?;
+    direct_quote_data_de(&s, id, &percent, target.as_deref())
+}
+
+/// Módulos de la descripción de la hoja, tal como están guardados, con los
+/// textos de fábrica a la mano (para «Restaurar texto original»).
+#[derive(Serialize)]
+pub struct ModulosHojaDto {
+    pub garantia_dos_anos: bool,
+    pub modulos: Vec<crate::domain::quote_modules::ModuloHoja>,
+    /// Los textos de fábrica: para el botón «Restaurar texto original».
+    pub originales: crate::domain::quote_modules::ModulosHoja,
+}
+
+fn modulos_dto(m: crate::domain::quote_modules::ModulosHoja) -> ModulosHojaDto {
+    ModulosHojaDto {
+        garantia_dos_anos: m.garantia_dos_anos,
+        modulos: m.modulos,
+        originales: crate::domain::quote_modules::ModulosHoja::por_defecto(),
+    }
+}
+
+#[tauri::command(async)]
+pub fn get_quote_modulos(state: State<'_, SharedState>) -> CmdResult<ModulosHojaDto> {
+    let s = state.0.lock().unwrap();
+    Ok(modulos_dto(s.quote_modules()))
+}
+
+#[tauri::command(async)]
+pub fn set_quote_modulos(
+    state: State<'_, SharedState>,
+    modulos: crate::domain::quote_modules::ModulosHoja,
+) -> CmdResult<ModulosHojaDto> {
+    let mut s = state.0.lock().unwrap();
+    Ok(modulos_dto(s.set_quote_modules(modulos)?))
+}
+
+/// Resuelve qué se imprimiría, sin guardar nada. Puro: no toma el estado.
+#[tauri::command(async)]
+pub fn quote_modules_vista(
+    modulos: crate::domain::quote_modules::ModulosHoja,
+    variante: Option<String>,
+    trato: Option<String>,
+    con_msi: bool,
+) -> CmdResult<Vec<crate::domain::quote_modules::BloqueHoja>> {
+    let variante = match variante.as_deref() {
+        Some("productos") => crate::domain::quote_modules::VarianteHoja::Productos,
+        _ => crate::domain::quote_modules::VarianteHoja::Ensamble,
+    };
+    let trato = match trato.as_deref() {
+        Some("usted") => Trato::Usted,
+        _ => Trato::Tu,
+    };
+    Ok(modulos.bloques(variante, trato, con_msi, false))
 }
 
 /// Lista las notas de venta emitidas.
@@ -1210,6 +1284,67 @@ pub struct QuoteData {
     pub settings: QuoteSettings,
     /// Precio de la hoja con la comisión cargada y su plan de pagos.
     pub precio: PrecioLista,
+    /// Bloques de la descripción final ya resueltos, listos para imprimir.
+    pub modulos: Vec<crate::domain::quote_modules::BloqueHoja>,
+}
+
+/// Resuelve los bloques que una cotización imprimiría con los módulos y la
+/// promoción dados. `hay_usado` y la variante los decide el llamador según
+/// la cotización real; esta función es pura.
+fn bloques_de(
+    modulos: &crate::domain::quote_modules::ModulosHoja,
+    variante: crate::domain::quote_modules::VarianteHoja,
+    settings: &QuoteSettings,
+    con_msi: bool,
+    hay_usado: bool,
+) -> Vec<crate::domain::quote_modules::BloqueHoja> {
+    modulos.bloques(variante, settings.trato, con_msi, hay_usado)
+}
+
+/// Arma el `QuoteData` de un ensamble: la ruta del comando `quote_data`,
+/// compartida con las pruebas del store.
+pub(crate) fn quote_data_de(
+    s: &AppState,
+    assembly_id: Uuid,
+    percent: &str,
+    target: Option<&str>,
+) -> CmdResult<QuoteData> {
+    let asm = s
+        .assembly(assembly_id)
+        .ok_or_else(|| "Ensamble no encontrado".to_string())?
+        .clone();
+    // El alcance del redondeo depende del TIPO de cotización de ensamble.
+    let quote_type = asm.quote_type;
+    let report = profit_report(s, assembly_id, percent, target)?;
+    let settings = s.quote_settings();
+    let base: Vec<Decimal> = report.lines.iter().map(|l| l.price).collect();
+    let precio = precio_lista_con_redondeo(&base, &settings, settings.aplica_redondeo(quote_type))?;
+    // La variante, el trato y los módulos se leen en el mismo instante que
+    // el precio. La variante usa la misma regla que la hoja: hay AL MENOS
+    // una partida de procesador = equipo armado.
+    let variante = if asm
+        .slots
+        .get(&Slot::Cpu)
+        .map_or(false, |v| !v.is_empty())
+    {
+        crate::domain::quote_modules::VarianteHoja::Ensamble
+    } else {
+        crate::domain::quote_modules::VarianteHoja::Productos
+    };
+    let hay_usado = asm.slots.values().flatten().any(|i| i.used);
+    let modulos = bloques_de(
+        &s.quote_modules(),
+        variante,
+        &settings,
+        !precio.pagos.is_empty(),
+        hay_usado,
+    );
+    Ok(QuoteData {
+        report,
+        settings,
+        precio,
+        modulos,
+    })
 }
 
 #[tauri::command(async)]
@@ -1221,20 +1356,7 @@ pub fn quote_data(
 ) -> CmdResult<QuoteData> {
     let s = state.0.lock().unwrap();
     let assembly_id = parse_uuid(&assembly_id)?;
-    // El alcance del redondeo depende del TIPO de cotización de ensamble.
-    let quote_type = s
-        .assembly(assembly_id)
-        .ok_or_else(|| "Ensamble no encontrado".to_string())?
-        .quote_type;
-    let report = profit_report(&s, assembly_id, &percent, target.as_deref())?;
-    let settings = s.quote_settings();
-    let base: Vec<Decimal> = report.lines.iter().map(|l| l.price).collect();
-    let precio = precio_lista_con_redondeo(&base, &settings, settings.aplica_redondeo(quote_type))?;
-    Ok(QuoteData {
-        report,
-        settings,
-        precio,
-    })
+    quote_data_de(&s, assembly_id, &percent, target.as_deref())
 }
 
 /// Convierte un monto con la regla de la casa (T.C redondeado hacia arriba).
