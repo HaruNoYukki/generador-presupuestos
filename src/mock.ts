@@ -12,6 +12,7 @@ import type {
   AssemblySummary,
   CatalogOverview,
   ClassificationSuggestion,
+  ComponentDetail,
   ComponentDto,
   Kind,
   CostBreakdown,
@@ -540,7 +541,7 @@ function reclassifyMock(aplicado: boolean): ReclassifyReport {
   };
 }
 
-function asDto(c: SeedComponent): ComponentDto {
+function asDetail(c: SeedComponent): ComponentDetail {
   const stock = {
     a_cen: c.stock?.a_cen ?? 0,
     ave_2: c.stock?.ave_2 ?? 0,
@@ -585,7 +586,48 @@ function asDto(c: SeedComponent): ComponentDto {
     list_kind: c.kind,
     list_specs: c.specs ?? {},
     price_mxp: { amount: toMxp(price, ceilRate(state.rate)), currency: 'MXP' },
-  } as ComponentDto;
+  } as ComponentDetail;
+}
+
+/** Misma regla que Rust (commands::row): renglón ligero para la lista
+ *  compartida — sin nulos en specs, sin barcode/department/offer_stocks/
+ *  list_kind/list_specs, y sin offers cuando hay una sola oferta. */
+function asRow(c: SeedComponent): ComponentDto {
+  const detail = asDetail(c);
+  const specs: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(detail.specs ?? {})) {
+    if (v !== null && v !== undefined) specs[k] = v;
+  }
+  const row: ComponentDto = {
+    id: detail.id,
+    kind: detail.kind,
+    subcategory: detail.subcategory,
+    sku: detail.sku,
+    description: detail.description,
+    brand: detail.brand,
+    condition: detail.condition,
+    source: detail.source,
+    supplier: detail.supplier,
+    price: detail.price,
+    on_promotion: detail.on_promotion,
+    stock_ensamble_total: detail.stock_ensamble_total,
+    stock_individual_total: detail.stock_individual_total,
+    cd_only_best: detail.cd_only_best,
+    specs,
+    overrides: detail.overrides,
+    price_mxp: detail.price_mxp,
+  };
+  if (detail.offers.length > 1) {
+    row.offers = detail.offers.map((o) => ({
+      supplier: o.supplier,
+      price: o.price,
+      stock_ensamble: o.stock_ensamble,
+      stock_individual: o.stock_individual,
+      cd_only: o.cd_only,
+      stock_label: o.stock_label || null,
+    }));
+  }
+  return row;
 }
 
 const localDate = (d: Date) =>
@@ -987,11 +1029,19 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       // de ensambles y el catálogo filtran por kinds del lado del cliente.
       // El mock lee las mismas claves camelCase que Tauri.
       if (!args.includeOther) {
-        return state.components.filter((c) => c.kind !== 'other').map(asDto);
+        return state.components.filter((c) => c.kind !== 'other').map(asRow);
       }
-      return state.components.map(asDto);
-    case 'get_component':
-      return asDto(state.components.find((c) => c.id === args.id) ?? state.components[0]);
+      return state.components.map(asRow);
+    case 'get_component': {
+      const found = state.components.find((c) => c.id === args.id);
+      if (!found) throw new Error('Componente no encontrado');
+      return asDetail(found);
+    }
+    case 'get_component_row': {
+      const found = state.components.find((c) => c.id === args.id);
+      if (!found) throw new Error('Componente no encontrado');
+      return asRow(found);
+    }
     case 'add_manual_component': {
       const input = args.input as Record<string, unknown>;
       const esPch = input.supplier === 'pch';
@@ -1020,7 +1070,7 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
         specs: (input.specs ?? {}) as Record<string, unknown>,
       };
       state.components.push(c);
-      return asDto(c);
+      return asDetail(c);
     }
     case 'update_component': {
       const c = state.components.find((x) => x.id === args.id);
@@ -1072,14 +1122,14 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
           }
         }
       }
-      return asDto(c);
+      return asDetail(c);
     }
     case 'clear_offer_override': {
       const c = state.components.find((x) => x.id === args.id);
       if (!c) throw new Error('Componente no encontrado en el catálogo');
       c.price_override = null;
       c.stock_override = null;
-      return asDto(c);
+      return asDetail(c);
     }
     case 'get_cva_feed_config':
       return mockFeedConfig;
@@ -1334,7 +1384,7 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       return null;
     case 'get_component_by_sku': {
       const found = state.components.find((c) => c.sku === String(args.sku));
-      return found ? asDto(found) : null;
+      return found ? asDetail(found) : null;
     }
     case 'next_quote_number': {
       const now = new Date();

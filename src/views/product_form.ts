@@ -15,7 +15,7 @@
 // guardar. Una subcategoría con tipo de ensamble fija ese tipo.
 import { api, NewManualComponent, UpdateComponentInput } from '../api';
 import { OWN_SUBCATEGORY, findSubcategory, subcategorySelect } from '../taxonomy';
-import { ClassificationSuggestion, ComponentDto, Kind, Offer, Specs, TaxonomyEntry } from '../types';
+import { ClassificationSuggestion, ComponentDetail, Kind, Offer, Specs, TaxonomyEntry } from '../types';
 import { closeModal, el, modal, money, runBusy } from '../ui';
 import { Lock, RotateCcw, icon } from '../icons';
 
@@ -28,9 +28,10 @@ export interface ProductFormOptions {
   defaultSupplier?: string;
   /** Título del modal. */
   title?: string;
-  /** Si viene, el formulario edita este componente en vez de dar de alta. */
-  initial?: ComponentDto;
-  onSaved: (dto: ComponentDto) => void;
+  /** Si viene, el formulario edita este componente en vez de dar de alta.
+   *  Es el DETALLE completo (getComponent), no el renglón de la lista. */
+  initial?: ComponentDetail;
+  onSaved: (dto: ComponentDetail) => void;
 }
 
 const KIND_LABELS: Record<string, string> = {
@@ -54,7 +55,7 @@ const KIND_LABELS: Record<string, string> = {
 
 const EDITABLE_SUPPLIERS = ['manual', 'pch'];
 
-function hasListOffer(c: ComponentDto): boolean {
+function hasListOffer(c: ComponentDetail): boolean {
   return c.offers.some((o) => !EDITABLE_SUPPLIERS.includes(o.supplier));
 }
 
@@ -492,7 +493,7 @@ export async function openProductForm(opts: ProductFormOptions): Promise<void> {
       return;
     }
     try {
-      let dto: ComponentDto;
+      let dto: ComponentDetail;
       if (editing) {
         const input: UpdateComponentInput = {
           description: desc.value.trim(),

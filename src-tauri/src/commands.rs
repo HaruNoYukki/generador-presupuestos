@@ -41,6 +41,99 @@ fn dto(c: &Component, rate: &ExchangeRate) -> ComponentDto {
     }
 }
 
+/// Una oferta del renglón ligero: lo que las listas leen de ella. Los
+/// campos de corrección (`price_overridden`, `list_price`, …) van solo en
+/// el detalle completo (`get_component`).
+#[derive(Debug, Clone, Serialize)]
+pub struct OfferRow {
+    pub supplier: String,
+    pub price: Money,
+    pub stock_ensamble: u32,
+    pub stock_individual: u32,
+    pub cd_only: bool,
+    pub stock_label: Option<String>,
+}
+
+/// Un renglón de la lista compartida: lo que leen las listas, nada más.
+/// Con la base del usuario pesa una fracción del DTO completo (que viaja
+/// con llaves, nulos y datos repetidos que ninguna lista lee).
+#[derive(Debug, Clone, Serialize)]
+pub struct ComponentRow {
+    pub id: Uuid,
+    pub kind: ComponentKind,
+    pub subcategory: Subcategory,
+    pub sku: String,
+    pub description: String,
+    pub brand: String,
+    pub condition: crate::domain::component::Condition,
+    pub source: crate::domain::component::ComponentSource,
+    pub supplier: String,
+    pub price: Money,
+    pub on_promotion: bool,
+    pub stock_ensamble_total: u32,
+    pub stock_individual_total: u32,
+    pub cd_only_best: bool,
+    /// Solo los valores presentes (sin nulos).
+    pub specs: std::collections::BTreeMap<String, serde_json::Value>,
+    pub overrides: crate::domain::component::Overrides,
+    /// Solo cuando hay más de una oferta; con una, la vista la deduce de
+    /// los totales.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub offers: Vec<OfferRow>,
+    pub price_mxp: Money,
+}
+
+/// Arma el renglón ligero de un componente. Las especificaciones se
+/// serializan y se les quitan las entradas nulas; NO se toca `Specs`
+/// (cambiar su serialización afectaría al catálogo JSON).
+pub fn row(c: &Component, rate: &ExchangeRate) -> ComponentRow {
+    let specs_json = serde_json::to_value(&c.specs).unwrap_or(serde_json::Value::Null);
+    let specs: std::collections::BTreeMap<String, serde_json::Value> = match specs_json {
+        serde_json::Value::Object(map) => map
+            .into_iter()
+            .filter(|(_, v)| !v.is_null())
+            .collect(),
+        _ => Default::default(),
+    };
+    let mut offers: Vec<OfferRow> = c
+        .offers
+        .iter()
+        .map(|o| OfferRow {
+            supplier: o.supplier.clone(),
+            price: o.price.clone(),
+            stock_ensamble: o.stock_ensamble,
+            stock_individual: o.stock_individual,
+            cd_only: o.cd_only,
+            stock_label: (!o.stock_label.is_empty()).then_some(o.stock_label.clone()),
+        })
+        .collect();
+    if offers.len() <= 1 {
+        // Con cero o una oferta no viaja el desglose: la vista lo deduce de
+        // los totales y del proveedor ganador.
+        offers.clear();
+    }
+    ComponentRow {
+        id: c.id,
+        kind: c.kind,
+        subcategory: c.subcategory,
+        sku: c.sku.clone(),
+        description: c.description.clone(),
+        brand: c.brand.clone(),
+        condition: c.condition,
+        source: c.source,
+        supplier: c.supplier.clone(),
+        price: c.price.clone(),
+        on_promotion: c.on_promotion,
+        stock_ensamble_total: c.stock_ensamble_total,
+        stock_individual_total: c.stock_individual_total,
+        cd_only_best: c.cd_only_best,
+        specs,
+        overrides: c.overrides.clone(),
+        offers,
+        price_mxp: c.price_mxp(rate),
+    }
+}
+
 /// Una categoría del catálogo con sus subcategorías.
 #[derive(Serialize)]
 pub struct CategoryDto {
@@ -135,14 +228,15 @@ pub fn catalog_overview(state: State<'_, SharedState>) -> CmdResult<CatalogOverv
 }
 
 /// `include_other`: incluye los productos tipo «otro» (no ensambles) —
-/// la venta individual vende cualquier cosa con existencias.
+/// la venta individual vende cualquier cosa con existencias. Devuelve
+/// renglones ligeros (`ComponentRow`), no el DTO completo.
 #[tauri::command(async)]
 pub fn list_components(
     state: State<'_, SharedState>,
     kind: Option<String>,
     search: Option<String>,
     include_other: Option<bool>,
-) -> CmdResult<Vec<ComponentDto>> {
+) -> CmdResult<Vec<ComponentRow>> {
     let s = state.0.lock().unwrap();
     let kind = kind
         .as_deref()
@@ -153,7 +247,7 @@ pub fn list_components(
     Ok(s.catalog()
         .search(kind, &query, include_other)
         .iter()
-        .map(|c| dto(c, &rate))
+        .map(|c| row(c, &rate))
         .collect())
 }
 
@@ -166,6 +260,19 @@ pub fn get_component(state: State<'_, SharedState>, id: String) -> CmdResult<Com
         .get_component(&id)
         .ok_or_else(|| "Componente no encontrado".to_string())?;
     Ok(dto(c, &s.rate()))
+}
+
+/// El renglón ligero de UN producto: la recarga puntual (decisión K) pide
+/// solo el que cambió en lugar de la lista entera.
+#[tauri::command(async)]
+pub fn get_component_row(state: State<'_, SharedState>, id: String) -> CmdResult<ComponentRow> {
+    let s = state.0.lock().unwrap();
+    let id = parse_uuid(&id)?;
+    let c = s
+        .catalog()
+        .get_component(&id)
+        .ok_or_else(|| "Componente no encontrado".to_string())?;
+    Ok(row(c, &s.rate()))
 }
 
 #[tauri::command(async)]
@@ -1239,5 +1346,150 @@ mod tests {
         assert_eq!(vacio.subcategory, Subcategory::Unclassified);
         assert_eq!(vacio.kind, ComponentKind::Other);
         assert_eq!(vacio.specs, Specs::default());
+    }
+
+    /// Un componente sintético para las pruebas de renglones.
+    fn componente_prueba() -> Component {
+        let mut c = Component {
+            id: Uuid::new_v4(),
+            sku: "TEST-ROW-1".into(),
+            barcode: Some("7501234567890".into()),
+            description: "PRODUCTO DE PRUEBA 8GB".into(),
+            brand: "TESTBRAND".into(),
+            department: "PRUEBAS".into(),
+            kind: ComponentKind::Ram,
+            subcategory: Subcategory::Ram,
+            condition: crate::domain::component::Condition::Nuevo,
+            price: Money::mxp(rust_decimal::Decimal::from(1500)),
+            on_promotion: false,
+            offer_stocks: Default::default(),
+            source: crate::domain::component::ComponentSource::Lista,
+            specs: Specs::default(),
+            supplier: "arroba".into(),
+            stock_ensamble_total: 5,
+            stock_individual_total: 5,
+            cd_only_best: false,
+            offers: Vec::new(),
+            overrides: Default::default(),
+            list_kind: ComponentKind::Ram,
+            list_specs: Specs::default(),
+        };
+        c.specs.ddr = Some("DDR4".into());
+        c.specs.capacity_gb = Some(8);
+        c.specs.ram_form = Some("DIMM".into());
+        c.specs.socket = None;
+        c
+    }
+
+    /// El renglón ligero deja fuera lo que ninguna lista lee: barcode,
+    /// department, offer_stocks, list_specs, list_kind, las ofertas con una
+    /// sola, y por oferta los campos de corrección. Solo viajan las
+    /// especificaciones con valor.
+    #[test]
+    fn component_row_drops_what_no_list_reads() {
+        let mut c = componente_prueba();
+        c.specs.socket = None; // nula: no viaja
+        c.specs.wattage = None;
+        let rate = ExchangeRate::new(rust_decimal::Decimal::from(19));
+        let renglon = row(&c, &rate);
+        let json = serde_json::to_string(&renglon).unwrap();
+
+        for campo in ["barcode", "department", "offer_stocks", "list_specs", "list_kind", "offers"] {
+            assert!(!json.contains(format!("\"{campo}\"").as_str()), "el campo {campo} no debe viajar: {json}");
+        }
+        assert!(json.contains("\"stock_ensamble_total\":5"), "{json}");
+        assert!(json.contains("\"stock_individual_total\":5"), "{json}");
+        // Especificaciones: solo las que tienen valor (ddr, capacity_gb,
+        // ram_form); socket y wattage son nulas y no viajan.
+        assert!(json.contains("\"ddr\":\"DDR4\""), "{json}");
+        assert!(json.contains("\"capacity_gb\":8"), "{json}");
+        assert!(!json.contains("\"socket\""), "socket es nula y no viaja: {json}");
+        assert!(!json.contains("\"wattage\""), "wattage es nula y no viaja: {json}");
+
+        // Con DOS ofertas el desglose sí viaja (sin campos de corrección).
+        c.offers.push(crate::domain::component::Offer {
+            supplier: "arroba".into(),
+            price: Money::mxp(rust_decimal::Decimal::from(1500)),
+            on_promotion: false,
+            stocks: Default::default(),
+            stock_label: "CEN 5".into(),
+            stock_ensamble: 5,
+            stock_individual: 5,
+            cd_only: false,
+            price_overridden: true,
+            stock_overridden: false,
+            list_price: Some(Money::mxp(rust_decimal::Decimal::from(1200))),
+            list_stock: None,
+            supplier_key: Some("CL-1".into()),
+        });
+        c.offers.push(crate::domain::component::Offer {
+            supplier: "cva".into(),
+            price: Money::mxp(rust_decimal::Decimal::from(1600)),
+            on_promotion: false,
+            stocks: Default::default(),
+            stock_label: "Disp 2".into(),
+            stock_ensamble: 2,
+            stock_individual: 2,
+            cd_only: false,
+            price_overridden: false,
+            stock_overridden: false,
+            list_price: None,
+            list_stock: None,
+            supplier_key: None,
+        });
+        let json2 = serde_json::to_string(&row(&c, &rate)).unwrap();
+        assert!(json2.contains("\"offers\":[{"), "con dos ofertas viaja el desglose: {json2}");
+        for campo in ["price_overridden", "stock_overridden", "list_price", "list_stock", "supplier_key"] {
+            assert!(
+                !json2.contains(format!("\"{campo}\"").as_str()),
+                "el campo de corrección {campo} no viaja en el renglón: {json2}"
+            );
+        }
+    }
+
+    /// Mil productos sintéticos de tamaño realista: el JSON de la lista de
+    /// renglones mide 650 bytes por producto o menos (la lista completa con
+    /// el DTO pesaba ≈16.4 MB con la base del usuario).
+    #[test]
+    fn list_components_payload_stays_small() {
+        let rate = ExchangeRate::new(rust_decimal::Decimal::from(19));
+        let mut productos = Vec::with_capacity(1000);
+        for i in 0..1000 {
+            let mut c = componente_prueba();
+            c.id = Uuid::new_v4();
+            // SKU de 12 caracteres, marca de 8, descripción de 80, una oferta, tres specs.
+            c.sku = format!("SKU-{i:08}");
+            assert_eq!(c.sku.len(), 12);
+            c.brand = "MARCA8CH".into();
+            assert_eq!(c.brand.len(), 8);
+            c.description = format!(
+                "MEMORIA RAM DDR4 DE PRUEBA 8GB 3200MHZ CL16 PERFIL BAJO MODELO SINTETICO {i:07}"
+            );
+            assert_eq!(c.description.len(), 80);
+            c.offers.push(crate::domain::component::Offer {
+                supplier: "arroba".into(),
+                price: Money::mxp(rust_decimal::Decimal::from(1500)),
+                on_promotion: false,
+                stocks: Default::default(),
+                stock_label: "CEN 5".into(),
+                stock_ensamble: 5,
+                stock_individual: 5,
+                cd_only: false,
+                price_overridden: false,
+                stock_overridden: false,
+                list_price: None,
+                list_stock: None,
+                supplier_key: None,
+            });
+            productos.push(c);
+        }
+        let rows: Vec<ComponentRow> = productos.iter().map(|c| row(c, &rate)).collect();
+        let bytes = serde_json::to_string(&rows).unwrap().len();
+        let por_producto = bytes / 1000;
+        assert!(
+            por_producto <= 650,
+            "el renglón mide {por_producto} bytes por producto (tope 650); \
+             hay que aflojar el límite a mano tras revisarlo, no en silencio"
+        );
     }
 }

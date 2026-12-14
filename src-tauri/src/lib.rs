@@ -63,6 +63,7 @@ pub fn run() {
             commands::suggest_classification,
             commands::list_components,
             commands::get_component,
+            commands::get_component_row,
             commands::add_manual_component,
             commands::remove_manual_component,
             commands::update_component,

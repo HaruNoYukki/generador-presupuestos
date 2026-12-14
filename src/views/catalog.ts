@@ -5,8 +5,8 @@ import { api } from '../api';
 import { categoryOf, subcategoryLabel, taxonomyFilters } from '../taxonomy';
 import { openProductForm } from './product_form';
 import { kindLabel, PICKABLE_KINDS } from '../meta';
-import { ComponentDto, TaxonomyEntry } from '../types';
-import { el, money, mxn } from '../ui';
+import { ComponentDetail, ComponentDto, TaxonomyEntry } from '../types';
+import { el, money, mxn, runBusy } from '../ui';
 import { ChevronLeft, ChevronRight, Lock, Pencil, Plus, X, icon } from '../icons';
 
 /** Renglones por página del catálogo (decisión I). */
@@ -24,8 +24,9 @@ interface CatalogState {
 
 export function createCatalogView(
   components: ComponentDto[],
-  /** Recarga la lista compartida IN-PLACE (misma referencia). */
-  refresh: () => Promise<ComponentDto[]>,
+  /** Recarga puntual (decisión K): sustituye SOLO ese renglón en la lista
+   *  compartida sin pedir todo el catálogo. */
+  refreshOne: (id: string) => Promise<void>,
 ): HTMLElement {
   const state: CatalogState = {
     components, filterKind: '', filterCategory: '', filterSubcategory: '', query: '', taxonomy: [],
@@ -122,16 +123,19 @@ export function createCatalogView(
     });
   }
 
-  async function afterSaved() {
-    await refresh();
+  async function afterSaved(dto: ComponentDetail) {
+    await refreshOne(dto.id);
     tableZone.replaceChildren(renderTable());
   }
 
   function editButton(c: ComponentDto): HTMLElement {
-    const btn = el('button', { class: 'icon-btn', title: `Editar ${c.sku}` }, icon(Pencil));
-    btn.addEventListener('click', () => {
-      openProductForm({ initial: c, onSaved: afterSaved });
-    });
+    const btn = el('button', { class: 'icon-btn', title: `Editar ${c.sku}` }, icon(Pencil)) as HTMLButtonElement;
+    btn.addEventListener('click', () => runBusy(btn, async () => {
+      // El detalle completo (campos de corrección, list_specs, todas las
+      // ofertas) se pide solo al abrir el formulario de producto.
+      const detail = await api.getComponent(c.id);
+      await openProductForm({ initial: detail, onSaved: afterSaved });
+    }, ''));
     return btn;
   }
 

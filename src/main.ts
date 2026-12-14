@@ -173,6 +173,7 @@ function renderContent(): HTMLElement {
       createAssemblyView({
         components: state.components,
         refreshComponents,
+        refreshComponent: patchComponent,
         initialAssemblyId: state.selectedAssembly?.id,
         onSelected: (asm) => {
           state.selectedAssembly = asm;
@@ -267,7 +268,7 @@ function renderContent(): HTMLElement {
       }),
     );
   } else if (state.tab === 'catalogo') {
-    content.append(createCatalogView(state.components, refreshComponents));
+    content.append(createCatalogView(state.components, patchComponent));
   } else {
     // Tras importar una lista cambian precios y existencias: se recarga la
     // lista compartida (in-place) para que ensambles y picker la vean.
@@ -290,6 +291,16 @@ async function refreshComponents(): Promise<ComponentDto[]> {
   state.components.length = 0;
   state.components.push(...fresh);
   return state.components;
+}
+
+/** Recarga puntual (decisión K): SOLO un producto cambió; se pide su
+ *  renglón y se sustituye el objeto en la misma lista, sin recargar todo
+ *  el catálogo. Un producto nuevo (alta manual) se agrega al final. */
+async function patchComponent(id: string): Promise<void> {
+  const fresh = await api.getComponentRow(id);
+  const idx = state.components.findIndex((c) => c.id === id);
+  if (idx >= 0) state.components[idx] = fresh;
+  else state.components.push(fresh);
 }
 
 /** Recarga el T.C y la lista vigente. Solo los muestra la barra lateral:

@@ -65,8 +65,8 @@ export async function runBusy(
     .reverse()
     .find((n): n is Text => n.nodeType === Node.TEXT_NODE && (n.textContent ?? '').trim() !== '');
   const previo = ultimoTexto?.textContent ?? null;
-  const agregado = ultimoTexto ? null : document.createTextNode(` ${texto}`);
-  if (ultimoTexto) ultimoTexto.textContent = ` ${texto}`;
+  const agregado = !ultimoTexto && texto ? document.createTextNode(` ${texto}`) : null;
+  if (ultimoTexto && texto) ultimoTexto.textContent = ` ${texto}`;
   if (agregado) btn.append(agregado);
   try {
     await accion();

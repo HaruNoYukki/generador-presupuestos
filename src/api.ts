@@ -10,6 +10,7 @@ import type {
   CatalogOverview,
   ClassificationSuggestion,
   ComponentDto,
+  ComponentDetail,
   CostBreakdown,
   CvaFeedConfig,
   DesgloseIva,
@@ -134,7 +135,8 @@ export const api = {
     call<{ improved: number; remaining: number }>('ai_normalize_titles', { limit }),
 
   /** includeOther: incluye los tipo «otro» (venta individual vende todo).
-   *  Tauri lee las claves en camelCase: en snake_case llega vacía sin error. */
+   *  Tauri lee las claves en camelCase: en snake_case llega vacía sin error.
+   *  Devuelve renglones ligeros (ComponentRow). */
   listComponents: (includeOther?: boolean) =>
     call<ComponentDto[]>('list_components', {
       kind: null,
@@ -142,15 +144,21 @@ export const api = {
       includeOther: includeOther ?? false,
     }),
 
+  /** El detalle COMPLETO de un producto (formulario de edición). */
+  getComponent: (id: string) => call<ComponentDetail>('get_component', { id }),
+
+  /** El renglón ligero de UN producto (recarga puntual). */
+  getComponentRow: (id: string) => call<ComponentDto>('get_component_row', { id }),
+
   addManualComponent: (input: NewManualComponent) =>
-    call<ComponentDto>('add_manual_component', { input }),
+    call<ComponentDetail>('add_manual_component', { input }),
 
   updateComponent: (id: string, input: UpdateComponentInput) =>
-    call<ComponentDto>('update_component', { id, input }),
+    call<ComponentDetail>('update_component', { id, input }),
 
   /** Quita la corrección manual de una oferta de lista ("usar lista"). */
   clearOfferOverride: (id: string, supplier: string) =>
-    call<ComponentDto>('clear_offer_override', { id, supplier }),
+    call<ComponentDetail>('clear_offer_override', { id, supplier }),
 
   getCvaFeedConfig: () =>
     call<CvaFeedConfig | null>('get_cva_feed_config'),
@@ -292,7 +300,7 @@ export const api = {
     call<XlsxImportSummary>('import_catalog_xlsx', { path }),
 
   getComponentBySku: (sku: string) =>
-    call<ComponentDto | null>('get_component_by_sku', { sku }),
+    call<ComponentDetail | null>('get_component_by_sku', { sku }),
 
   nextSaleNoteNumber: () => call<string>('next_sale_note_number'),
 

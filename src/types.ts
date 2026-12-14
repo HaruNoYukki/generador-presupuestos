@@ -57,7 +57,7 @@ export interface Specs {
   card_type?: string | null;
 }
 
-/** Oferta de un SKU por proveedor. */
+/** Oferta de un SKU por proveedor (detalle completo del producto). */
 export interface Offer {
   supplier: string;
   price: Money;
@@ -78,6 +78,17 @@ export interface Offer {
   list_stock: number | null;
   /** Clave propia del proveedor (CVA: su clave interna). */
   supplier_key?: string | null;
+}
+
+/** Una oferta del renglón ligero de la lista compartida: lo que las
+ *  listas leen de ella; los campos de corrección van solo en el detalle. */
+export interface OfferRow {
+  supplier: string;
+  price: Money;
+  stock_ensamble: number;
+  stock_individual: number;
+  cd_only: boolean;
+  stock_label?: string | null;
 }
 
 /** Correcciones manuales protegidas de la importación de listas. */
@@ -149,6 +160,8 @@ export interface ReclassifyReport {
   cambios: ReclassifyChange[];
 }
 
+/** El producto COMPLETO que devuelve `getComponent` (formulario de
+ *  producto y recargas que necesitan todo). */
 export interface Component {
   id: string;
   sku: string;
@@ -184,7 +197,33 @@ export interface Component {
   list_specs: Specs;
 }
 
-export interface ComponentDto extends Component {
+export interface ComponentDetail extends Component {
+  price_mxp: Money;
+}
+
+/** Un renglón de la lista compartida (`list_components` /
+ *  `get_component_row`): lo que leen las listas, nada más. Con una sola
+ *  oferta no viaja el desglose: la vista lo deduce de los totales. */
+export interface ComponentDto {
+  id: string;
+  kind: Kind;
+  subcategory: string;
+  sku: string;
+  description: string;
+  brand: string;
+  condition: 'nuevo' | 'usado';
+  source: 'lista' | 'manual';
+  supplier: string;
+  price: Money;
+  on_promotion: boolean;
+  stock_ensamble_total: number;
+  stock_individual_total: number;
+  cd_only_best: boolean;
+  /** Solo los valores presentes (sin nulos). */
+  specs: Partial<Specs>;
+  overrides: Overrides;
+  /** Solo con más de una oferta. */
+  offers?: OfferRow[];
   price_mxp: Money;
 }
 

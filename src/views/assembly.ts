@@ -14,6 +14,8 @@ import { openProductForm } from './product_form';
 export interface AssemblyViewDeps {
   components: ComponentDto[];
   refreshComponents: () => Promise<ComponentDto[]>;
+  /** Recarga puntual de un solo renglón (alta manual desde el selector). */
+  refreshComponent: (id: string) => Promise<void>;
   /** Notifica el ensamble seleccionado (para la vista de ganancias). */
   onSelected?: (asm: Assembly | null) => void;
   /** Se llama tras confirmar un ensamble (para saltar a Ganancias). */
@@ -149,7 +151,14 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
   ): number {
     if (!c) return 0;
     if (rule === 'individual') return c.stock_individual_total;
-    if (supplier) return c.offers?.find((o) => o.supplier === supplier)?.stock_ensamble ?? 0;
+    if (supplier) {
+      // Con más de una oferta viene el desglose; con una sola se deduce de
+      // `c.supplier` y los totales (decisión L).
+      if (c.offers && c.offers.length > 0) {
+        return c.offers.find((o) => o.supplier === supplier)?.stock_ensamble ?? 0;
+      }
+      return c.supplier === supplier ? c.stock_ensamble_total : 0;
+    }
     return c.stock_ensamble_total;
   }
 
@@ -394,7 +403,7 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
           return el('div', { class: 'offer-line' },
             el('span', { class: `chip chip-supplier supplier-${o.supplier}` }, oLabel),
             el('span', { class: 'strong' }, mxn(o.price.amount)),
-            el('span', { class: 'sub' }, o.stock_label),
+            el('span', { class: 'sub' }, o.stock_label ?? ''),
             useBtn);
         });
 
@@ -490,7 +499,7 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
         defaultKind: esExtra ? 'other' : slot.kinds[0],
         ...(esExtra ? {} : { defaultSupplier: 'pch' }),
         onSaved: async (dto) => {
-          await deps.refreshComponents();
+          await deps.refreshComponent(dto.id);
           if (current) {
             // El extra siempre usa la mejor oferta: sin proveedor.
             await mutate(api.setAssemblyItem(current.id, slot.id, dto.id, 1, esExtra ? undefined : dto.supplier));
