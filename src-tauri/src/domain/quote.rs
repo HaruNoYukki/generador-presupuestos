@@ -151,12 +151,22 @@ impl QuoteSettings {
         Self {
             tasa_mensual: get(KEY_TASA)
                 .and_then(|v| Decimal::from_str_exact(v.trim()).ok())
-                .filter(|t| *t > Decimal::ZERO)
+                // El 0 se conserva: sin comisión mensual es un dato válido.
+                .filter(|t| *t >= Decimal::ZERO)
                 .unwrap_or(d.tasa_mensual),
-            meses: get(KEY_MESES)
-                .map(|v| parse_meses(&v))
-                .filter(|m| !m.is_empty())
-                .unwrap_or(d.meses),
+            meses: match get(KEY_MESES) {
+                // Existe y está vacía: meses sin intereses APAGADOS a
+                // propósito (decisión A); no se confunde con la fábrica.
+                Some(v) if v.trim().is_empty() => Vec::new(),
+                // Existe con datos: se leen; si no trae ningún número
+                // (dato corrupto), regresan los de fábrica.
+                Some(v) => {
+                    let m = parse_meses(&v);
+                    if m.is_empty() { d.meses } else { m }
+                }
+                // Nunca se guardó: los de fábrica.
+                None => d.meses,
+            },
             trato: get(KEY_TRATO)
                 .and_then(|v| {
                     serde_json::from_value(serde_json::Value::String(v.trim().to_string())).ok()
@@ -251,11 +261,19 @@ impl QuoteSettings {
             return Err("La comisión mensual admite hasta 2 decimales.".into());
         }
         let meses = self.plazos();
-        if meses.is_empty() {
-            return Err("Activa al menos un plazo de meses sin intereses.".into());
-        }
+        // La lista vacía es válida: significa meses sin intereses apagados.
         if meses.iter().any(|&n| !(1..=48).contains(&n)) {
             return Err("Los plazos deben ir de 1 a 48 meses.".into());
+        }
+        // La comisión cargada (mensual × plazo más largo) no puede llegar al
+        // precio completo.
+        if let Some(c) = self.comision_pct() {
+            if c >= Decimal::from(100_u32) {
+                return Err(
+                    "La comisión cargada (mensual × plazo más largo) debe ser menor al 100%."
+                        .into(),
+                );
+            }
         }
         if self.razon_social.trim().is_empty() {
             return Err("Captura la razón social.".into());
@@ -274,7 +292,8 @@ impl QuoteSettings {
         parse_meses(&fmt_meses(&self.meses))
     }
 
-    /// Plazo que fija la comisión cargada: el más largo activo.
+    /// Plazo que fija la comisión cargada: el más largo activo. `None` =
+    /// sin meses sin intereses (la hoja va al precio base).
     pub fn plazo_referencia(&self) -> Option<u32> {
         self.plazos().pop()
     }
@@ -306,8 +325,9 @@ pub struct PrecioLista {
     pub comision_pct: Decimal,
     /// Recargo implícito sobre el precio base, en porcentaje: c / (1 − c).
     pub recargo_pct: Decimal,
-    /// Plazo que fija la comisión cargada.
-    pub plazo_referencia: u32,
+    /// Plazo que fija la comisión cargada. `None` = sin meses sin
+    /// intereses: la hoja va al precio base, en un solo pago.
+    pub plazo_referencia: Option<u32>,
     /// Precio cargado de cada renglón, en el mismo orden que los base.
     pub lineas: Vec<Decimal>,
     /// Precio de contado de cada renglón (suma exacta = `total_contado`).
@@ -400,16 +420,16 @@ pub fn precio_lista_con_redondeo(
     let cien = Decimal::from(100_u32);
     // Plazos ordenados y sin repetir: los que realmente salen en la hoja.
     let meses = settings.plazos();
-    let plazo = settings
-        .plazo_referencia()
-        .ok_or_else(|| "Activa al menos un plazo de meses sin intereses.".to_string())?;
-    let comision = settings
-        .comision_pct()
-        .expect("con plazo de referencia hay comisión");
+    // Sin plazos activos no hay meses sin intereses: comisión 0 y la hoja
+    // va al precio base (decisión B). El redondeo es «del precio final con
+    // MSI»: sin meses tampoco aplica.
+    let plazo = settings.plazo_referencia();
+    let comision = settings.comision_pct().unwrap_or(Decimal::ZERO);
     if comision >= cien {
         return Err("La comisión cargada debe ser menor al 100%.".into());
     }
     let sin_comision = cien - comision;
+    let redondeo_efectivo = redondear && !meses.is_empty();
 
     // Dividir para cargar: descontando el mismo porcentaje se regresa al
     // precio base. Se multiplica antes de dividir para no perder dígitos.
@@ -424,7 +444,7 @@ pub fn precio_lista_con_redondeo(
     // el ajuste se prorratea entre los renglones; el descuento de contado
     // conserva el porcentaje exacto sobre el total redondeado.
     let (lineas, total_lista, ajuste_redondeo, descuento, total_contado, lineas_contado) =
-        if redondear && total_bruto > Decimal::ZERO {
+        if redondeo_efectivo && total_bruto > Decimal::ZERO {
             let total_lista = ceil_centena(total_bruto);
             let ajuste_redondeo = round2(total_lista - total_bruto);
             let lineas = if ajuste_redondeo == Decimal::ZERO {
@@ -496,7 +516,7 @@ mod tests {
         let p = precio_lista(&[dec!(16472.10)], &QuoteSettings::default()).unwrap();
         assert_eq!(p.comision_pct, dec!(6));
         assert_eq!(round2(p.recargo_pct), dec!(6.38));
-        assert_eq!(p.plazo_referencia, 6);
+        assert_eq!(p.plazo_referencia, Some(6));
         assert_eq!(p.total_base, dec!(16472.10));
         assert_eq!(p.total_lista, dec!(17523.51));
         assert_eq!(p.descuento, dec!(1051.41));
@@ -813,15 +833,12 @@ mod tests {
     fn validaciones_de_captura() {
         assert!(QuoteSettings::default().validate().is_ok());
 
+        // Sin plazos la captura es válida: significa meses apagados.
         let sin_plazos = QuoteSettings {
             meses: vec![],
             ..QuoteSettings::default()
         };
-        assert_eq!(
-            sin_plazos.validate().unwrap_err(),
-            "Activa al menos un plazo de meses sin intereses."
-        );
-        assert!(precio_lista(&[dec!(100.00)], &sin_plazos).is_err());
+        assert!(sin_plazos.validate().is_ok());
 
         let cara = QuoteSettings {
             tasa_mensual: dec!(20.01),
@@ -840,6 +857,116 @@ mod tests {
             ..QuoteSettings::default()
         };
         assert!(rfc_corto.validate().is_err());
+    }
+
+    /// Sin plazos activos no hay meses sin intereses: comisión 0 y la hoja
+    /// va al precio base renglón por renglón (decisión B).
+    #[test]
+    fn sin_meses_la_hoja_va_al_precio_base() {
+        let s = QuoteSettings {
+            tasa_mensual: dec!(1.7),
+            meses: vec![],
+            ..QuoteSettings::default()
+        };
+        let base = d(&["100.00", "50.50"]);
+        let p = precio_lista(&base, &s).unwrap();
+        assert_eq!(p.comision_pct, Decimal::ZERO);
+        assert_eq!(p.recargo_pct, Decimal::ZERO);
+        assert_eq!(p.lineas, base, "renglones iguales a la base");
+        assert_eq!(p.lineas_contado, base);
+        assert_eq!(p.total_base, dec!(150.50));
+        assert_eq!(p.total_lista, dec!(150.50));
+        assert_eq!(p.total_contado, dec!(150.50));
+        assert_eq!(p.descuento, Decimal::ZERO);
+        assert!(p.pagos.is_empty());
+        assert_eq!(p.plazo_referencia, None);
+    }
+
+    /// El redondeo a la centena es «del precio final con MSI»: sin meses
+    /// tampoco aplica aunque el interruptor esté encendido.
+    #[test]
+    fn sin_meses_el_redondeo_no_aplica() {
+        let s = QuoteSettings {
+            tasa_mensual: dec!(1.7),
+            meses: vec![],
+            redondear_centena: true,
+            ..QuoteSettings::default()
+        };
+        let p = precio_lista(&[dec!(9056.00)], &s).unwrap();
+        assert_eq!(p.total_lista, dec!(9056.00));
+        assert_eq!(p.ajuste_redondeo, Decimal::ZERO);
+    }
+
+    /// La comisión mensual 0 % es un dato válido: se guarda, se lee y no
+    /// hay recarga (antes el `load` la descartaba y regresaba al 1 %).
+    #[test]
+    fn comision_cero_se_conserva_al_guardar_y_al_cargar() {
+        let s = QuoteSettings {
+            tasa_mensual: Decimal::ZERO,
+            meses: vec![3],
+            ..QuoteSettings::default()
+        };
+        let pares: Vec<(String, String)> = s
+            .to_settings()
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect();
+        let guardada = pares.iter().find(|(k, _)| k == KEY_TASA).unwrap();
+        assert_eq!(guardada.1, "0");
+        let leidos = QuoteSettings::load(|k| {
+            pares.iter().find(|(kk, _)| kk == k).map(|(_, v)| v.clone())
+        });
+        assert_eq!(leidos.tasa_mensual, Decimal::ZERO);
+        assert_eq!(leidos.comision_pct(), Some(Decimal::ZERO));
+    }
+
+    /// La llave `quote_meses` distingue tres casos: ausente = fábrica,
+    /// vacía = apagados a propósito, corrupta = fábrica.
+    #[test]
+    fn meses_vacios_se_guardan_como_apagados() {
+        let s = QuoteSettings {
+            meses: vec![],
+            ..QuoteSettings::default()
+        };
+        let pares: Vec<(String, String)> = s
+            .to_settings()
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect();
+        let guardada = pares.iter().find(|(k, _)| k == KEY_MESES).unwrap();
+        assert_eq!(guardada.1, "", "apagados se guardan como cadena vacía");
+
+        assert_eq!(
+            QuoteSettings::load(|_| None).meses,
+            vec![3, 6],
+            "sin llave: fábrica"
+        );
+        let apagados = QuoteSettings::load(|k| (k == KEY_MESES).then(|| "".to_string()));
+        assert_eq!(apagados.meses, Vec::<u32>::new(), "llave vacía: apagados");
+        let corrupta = QuoteSettings::load(|k| (k == KEY_MESES).then(|| "abc".to_string()));
+        assert_eq!(corrupta.meses, vec![3, 6], "sin números: fábrica");
+    }
+
+    /// La comisión cargada (mensual × plazo más largo) no puede llegar o
+    /// pasar del 100 %.
+    #[test]
+    fn comision_cargada_de_cien_o_mas_se_rechaza_al_capturar() {
+        let de_mas = QuoteSettings {
+            tasa_mensual: dec!(20),
+            meses: vec![18],
+            ..QuoteSettings::default()
+        };
+        assert_eq!(
+            de_mas.validate().unwrap_err(),
+            "La comisión cargada (mensual × plazo más largo) debe ser menor al 100%."
+        );
+
+        let ok = QuoteSettings {
+            tasa_mensual: dec!(1.7),
+            meses: vec![6],
+            ..QuoteSettings::default()
+        };
+        assert!(ok.validate().is_ok());
     }
 
     #[test]
