@@ -1341,3 +1341,31 @@ details.card-fold[open] > summary { margin-bottom: 10px; }
 .report-comp { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
 .report-asms { margin: 6px 0 0 18px; padding: 0; font-size: 13px; }
 .report-asms li { margin: 2px 0; }
+
+/* Aviso flotante abajo a la derecha (errores no atendidos y confirmaciones) */
+.aviso-flotante {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 1200;
+  max-width: 420px;
+  padding: 12px 16px;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--border);
+  background: var(--card);
+  color: var(--foreground);
+  box-shadow: var(--shadow-panel);
+  font-size: 13px;
+  line-height: 1.4;
+}
+.aviso-flotante.aviso-error {
+  border-color: rgb(var(--c-red-400) / 0.7);
+  color: var(--destructive);
+}
+.aviso-flotante.aviso-ok {
+  border-color: rgb(var(--c-emerald-400) / 0.7);
+  color: var(--success);
+}
+
+/* Panel Rendimiento (Ajustes) */
+.perf-table { min-width: 0; }

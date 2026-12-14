@@ -237,6 +237,8 @@ pub struct AppState {
     quote_counters: BTreeMap<String, u32>,
     sale_note_counters: BTreeMap<String, u32>,
     sale_notes: Vec<crate::domain::sale::SaleNoteRecord>,
+    /// Últimas operaciones lentas (panel «Rendimiento» de Ajustes).
+    perf: PerfLog,
 }
 
 /// Cotización individual resumida, para el selector de la vista de Carrito.
@@ -252,6 +254,51 @@ pub struct DirectQuoteSummary {
     /// Última nota de venta emitida a partir de esta cotización.
     pub note_number: Option<String>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Una operación lenta registrada: qué fue, cuánto duró y cuándo. `bytes`
+/// viaja solo en las respuestas grandes (p. ej. la lista de productos).
+#[derive(Debug, Clone, Serialize)]
+pub struct PerfEntry {
+    pub op: String,
+    pub ms: u64,
+    pub at: chrono::DateTime<chrono::Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+}
+
+/// Las últimas 200 operaciones lentas de la app (decisión N). Vive dentro
+/// de `AppState` (bajo el candado): el RefCell solo evita `mut` en firma.
+pub struct PerfLog(std::cell::RefCell<std::collections::VecDeque<PerfEntry>>);
+
+impl PerfLog {
+    fn new() -> Self {
+        Self(std::cell::RefCell::new(std::collections::VecDeque::with_capacity(200)))
+    }
+
+    /// Registra una operación terminada, medida con `Instant::now()`.
+    pub fn record(&self, op: &str, desde: std::time::Instant) {
+        self.record_bytes(op, desde, None);
+    }
+
+    /// Igual, con el tamaño de la respuesta (para la lista de productos).
+    pub fn record_bytes(&self, op: &str, desde: std::time::Instant, bytes: Option<u64>) {
+        let mut q = self.0.borrow_mut();
+        if q.len() >= 200 {
+            q.pop_front();
+        }
+        q.push_back(PerfEntry {
+            op: op.to_string(),
+            ms: desde.elapsed().as_millis() as u64,
+            at: chrono::Utc::now(),
+            bytes,
+        });
+    }
+
+    /// Copia de las entradas, en orden (las más viejas primero).
+    pub fn snapshot(&self) -> Vec<PerfEntry> {
+        self.0.borrow().iter().cloned().collect()
+    }
 }
 
 impl AppState {
@@ -321,6 +368,7 @@ impl AppState {
 
         // La mejor oferta se elige comparando en pesos: la tasa efectiva
         // (override incluido) se lee ANTES de cargar los productos.
+        let t_boot = std::time::Instant::now();
         let seed_rate = db::get_setting(&conn, "list_rate")
             .and_then(|r| rust_decimal::Decimal::from_str_exact(&r).ok())
             .map(ExchangeRate::new)
@@ -356,6 +404,10 @@ impl AppState {
             .map(|q| (q.id, q))
             .collect();
 
+        // La carga inicial del catálogo ya corrió; se registra lo que duró
+        // leyendo la base (el panel de Rendimiento la muestra al abrir).
+        let perf = PerfLog::new();
+        perf.record("carga inicial del catálogo", t_boot);
         Self {
             db: conn,
             catalog,
@@ -366,6 +418,7 @@ impl AppState {
             quote_counters,
             sale_note_counters,
             sale_notes,
+            perf,
         }
     }
 
@@ -389,6 +442,11 @@ impl AppState {
 
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    /// Registro de tiempos en memoria (las últimas 200 operaciones).
+    pub fn perf(&self) -> &PerfLog {
+        &self.perf
     }
 
     pub fn db(&self) -> &rusqlite::Connection {
@@ -708,6 +766,7 @@ impl AppState {
         sweep_supplier: Option<&str>,
         promos: Option<&BTreeMap<String, Option<db::OfferPromoRow>>>,
     ) -> Result<(usize, usize, usize), String> {
+        let desde = std::time::Instant::now();
         let tx = self.db.unchecked_transaction().map_err(|e| e.to_string())?;
         let mut updated = 0usize;
         let mut inserted = 0usize;
@@ -782,6 +841,7 @@ impl AppState {
             source_file,
             list_date,
         );
+        self.perf.record("apply_import", desde);
         Ok((updated, inserted, zeroed))
     }
 
@@ -816,6 +876,7 @@ impl AppState {
         &mut self,
         titulos: Vec<(String, String)>,
     ) -> Result<(usize, usize), String> {
+        let desde = std::time::Instant::now();
         let mut mejorados = 0usize;
         // Toda la partida queda marcada 'ai' — incluso los que Z.ai dejó
         // igual: ya fueron revisados y no se reenvían en la próxima corrida.
@@ -850,6 +911,7 @@ impl AppState {
             self.catalog.source_file.clone(),
             self.catalog.list_date.clone(),
         );
+        self.perf.record("ai_apply", desde);
         Ok((mejorados, restantes))
     }
 
@@ -1744,6 +1806,7 @@ impl AppState {
     /// Reconstruye el catálogo en memoria desde la base conservando
     /// tipo de cambio, archivo y fecha de lista.
     fn reload_catalog(&mut self) -> Result<(), String> {
+        let desde = std::time::Instant::now();
         let current_rate = self.catalog.exchange_rate;
         let source_file = self.catalog.source_file.clone();
         let list_date = self.catalog.list_date.clone();
@@ -1754,6 +1817,7 @@ impl AppState {
             source_file,
             list_date,
         );
+        self.perf.record("reload_catalog", desde);
         Ok(())
     }
 
@@ -3735,6 +3799,19 @@ mod tests {
         let err = state.tick(Uuid::new_v4()).unwrap_err();
         assert_eq!(err, "Ensamble no encontrado");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// El registro de tiempos conserva solo las últimas 200 entradas, en orden.
+    #[test]
+    fn perf_log_keeps_the_latest_entries() {
+        let log = PerfLog::new();
+        for i in 0..250usize {
+            log.record(&format!("op-{i}"), std::time::Instant::now());
+        }
+        let entries = log.snapshot();
+        assert_eq!(entries.len(), 200);
+        assert_eq!(entries.first().map(|e| e.op.as_str()), Some("op-50"));
+        assert_eq!(entries.last().map(|e| e.op.as_str()), Some("op-249"));
     }
 
     /// No se puede pedir más de lo disponible; reducir o quitar siempre.

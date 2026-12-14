@@ -1588,6 +1588,21 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
     case 'list_load_status':
       // El mock no carga listas reales: nunca hay registro de arroba.
       return { arroba_loaded_today: false, arroba_loaded_at: null, arroba_list_date: null } satisfies ListLoadStatus;
+    case 'perf_snapshot': {
+      // Tres ejemplos representativos para probar el panel «Rendimiento» en
+      // el navegador sin base real.
+      const ahora = Date.now();
+      return [
+        { op: 'carga inicial del catálogo', ms: 64, at: new Date(ahora - 30000).toISOString() },
+        {
+          op: 'list_components',
+          ms: 28,
+          at: new Date(ahora - 29000).toISOString(),
+          bytes: Math.round(state.components.length * 420),
+        },
+        { op: 'reload_catalog', ms: 41, at: new Date(ahora - 5000).toISOString() },
+      ];
+    }
     default:
       throw new Error(`Mock: comando desconocido ${cmd}`);
   }

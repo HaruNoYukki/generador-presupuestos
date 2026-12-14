@@ -4,7 +4,7 @@ import { SLOTS, SlotMeta, kindLabel } from '../meta';
 import type { SlotId } from '../types';
 import { categoryOf, subcategorySelect, taxonomyFilters } from '../taxonomy';
 import { Assembly, AssemblyRefreshReport, AssemblySummary, AssemblyTick, ComponentDto, CostBreakdown, TaxonomyEntry, ValidationReport } from '../types';
-import { closeModal, el, modal, mxn, runBusy } from '../ui';
+import { aviso, closeModal, el, modal, mxn, runBusy } from '../ui';
 import {
   ArrowUpRight, ChartColumn, Check, ChevronLeft, ChevronRight, Cog, Copy, Globe,
   Minus, PenLine, Play, Plus, RefreshCw, Repeat, Trash, TriangleExclamationPoint, X, icon,
@@ -110,7 +110,8 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
     let tick: AssemblyTick;
     try {
       tick = await api.assemblyTick(id);
-    } catch {
+    } catch (e) {
+      aviso(`No se pudo validar la cotización: ${String(e)}`, 'error');
       // Raro (solo esta vista borra ensambles y no vía mutate): mismo
       // manejo que loadAssemblies — busca el objetivo o toma el primero.
       await loadAssemblies(id);

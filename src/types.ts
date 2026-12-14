@@ -245,6 +245,14 @@ export interface AssemblyTick {
   summaries: AssemblySummary[];
 }
 
+/** Una entrada del registro de tiempos (Rust `perf_snapshot` o interfaz). */
+export interface PerfEntry {
+  op: string;
+  ms: number;
+  at: string;
+  bytes?: number | null;
+}
+
 export interface OutOfStockHit {
   component_id: string;
   sku: string;

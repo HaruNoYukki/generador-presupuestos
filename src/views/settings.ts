@@ -3,14 +3,15 @@
 // de atributos y títulos con IA.
 import { api } from '../api';
 import { kindLabel } from '../meta';
+import { uiPerfSnapshot } from '../perf';
 import { subcategoryLabel } from '../taxonomy';
 import {
-  AlcanceRedondeo, MergeReport, OutOfStockHit, PrecioLista, QuoteSettings, QuoteSettingsDto,
-  RateInfo, ReclassifyReport, TaxonomyEntry, Trato, XlsxImportSummary,
+  AlcanceRedondeo, CatalogOverview, MergeReport, OutOfStockHit, PerfEntry, PrecioLista,
+  QuoteSettings, QuoteSettingsDto, RateInfo, ReclassifyReport, TaxonomyEntry, Trato, XlsxImportSummary,
 } from '../types';
-import { closeModal, el, modal, mxn, runBusy } from '../ui';
+import { aviso, closeModal, el, modal, mxn, runBusy } from '../ui';
 import { pct } from './quote_text';
-import { Check, Download, Info, Sparkles, TriangleExclamationPoint, Upload, icon } from '../icons';
+import { Check, Copy, Download, Info, Sparkles, TriangleExclamationPoint, Upload, icon } from '../icons';
 
 // El último informe de importación vive fuera de la vista: la vista se
 // recrea cada vez que se entra a Ajustes, y el informe debe seguir
@@ -27,13 +28,14 @@ const reclasificacion: Memoria<ReclassifyReport> = { reporte: null, simulado: fa
 // El bloque plegado de mantenimiento recuerda si se dejó abierto.
 let mantenimientoAbierto = false;
 
-type SectionId = 'listas' | 'tipo_cambio' | 'cotizacion' | 'atributos' | 'titulos_ia';
+type SectionId = 'listas' | 'tipo_cambio' | 'cotizacion' | 'atributos' | 'titulos_ia' | 'rendimiento';
 const SECTIONS: { id: SectionId; label: string }[] = [
   { id: 'listas', label: 'Listas de precios' },
   { id: 'tipo_cambio', label: 'Tipo de cambio' },
   { id: 'cotizacion', label: 'Cotización' },
   { id: 'atributos', label: 'Atributos' },
   { id: 'titulos_ia', label: 'Títulos con IA' },
+  { id: 'rendimiento', label: 'Rendimiento' },
 ];
 // Sección abierta: también fuera de la vista, para que sobreviva a cada
 // render() y a salir y volver a Ajustes.
@@ -113,6 +115,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
     const info: RateInfo = await api.getRate();
     const feedCfg = await api.getCvaFeedConfig().catch(() => null);
     const quoteCfg = await api.getQuoteSettings().catch(() => null);
+    const perfPanel = sectionRendimiento();
     const panels: Record<SectionId, HTMLElement> = {
       listas: sectionListas(info, feedCfg?.cliente ?? '', await api.catalogTaxonomy().catch(() => [] as TaxonomyEntry[])),
       tipo_cambio: sectionTipoCambio(info),
@@ -122,6 +125,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
             el('p', { class: 'form-error' }, 'No se pudieron cargar los ajustes de la cotización.')),
       atributos: await sectionAtributos(),
       titulos_ia: sectionTitulosIA(info),
+      rendimiento: perfPanel.node,
     };
     const tabs = SECTIONS.map((s) =>
       el('button', {
@@ -129,6 +133,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
         onclick: () => {
           activeSection = s.id;
           paint();
+          if (s.id === 'rendimiento') void perfPanel.refresh();
         },
       }, s.label));
     // Solo se ve la sección activa; las demás siguen construidas (con lo
@@ -140,6 +145,7 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
       });
     }
     paint();
+    if (activeSection === 'rendimiento') void perfPanel.refresh();
     view.replaceChildren(
       el('nav', { class: 'subnav' }, ...tabs),
       ...SECTIONS.map((s) => panels[s.id]),
@@ -998,6 +1004,111 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
         help('Cada corrida procesa solo los pendientes; los ya normalizados y los editados a mano quedan excluidos. Vuelve a ejecutarlo para el siguiente lote.'),
       ),
     );
+  }
+
+  // ------------------------------------------------------------------
+  // Rendimiento (decisión N): diagnóstico ligero de tiempos en memoria
+  // ------------------------------------------------------------------
+  function sectionRendimiento(): { node: HTMLElement; refresh: () => Promise<void> } {
+    const body = el('div', { class: 'card' },
+      el('h3', {}, 'Rendimiento'),
+      el('p', { class: 'muted small' }, 'Cargando mediciones…'),
+    );
+    const node = el('div', { class: 'settings-panel' }, body);
+
+    const fmtMb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    const fmtHora = (iso: string) => {
+      const d = new Date(iso);
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')}`;
+    };
+
+    async function refresh() {
+      const [overview, appEntries] = await Promise.all([
+        api.catalogOverview().catch(() => null as CatalogOverview | null),
+        api.perfSnapshot().catch(() => [] as PerfEntry[]),
+      ]);
+      const uiEntries = uiPerfSnapshot();
+
+      const productosTxt = overview
+        ? overview.total_components.toLocaleString('es-MX')
+        : '—';
+      const lastList = [...appEntries].reverse().find((e) => e.op === 'list_components');
+      const listaTxt = lastList
+        ? `${lastList.bytes != null ? fmtMb(lastList.bytes) : '—'} · ${lastList.ms} ms`
+        : 'Sin mediciones aún';
+      const lastReload = [...appEntries].reverse().find((e) => e.op === 'reload_catalog');
+      const lastBoot = [...appEntries].reverse().find((e) => e.op === 'carga inicial del catálogo');
+      const recargaTxt = lastReload
+        ? `${lastReload.ms} ms`
+        : lastBoot
+          ? `${lastBoot.ms} ms (carga inicial)`
+          : 'Sin recargas';
+
+      type FilaPerf = PerfEntry & { origen: 'app' | 'interfaz' };
+      const lentas: FilaPerf[] = [
+        ...appEntries.map((e) => ({ ...e, origen: 'app' as const })),
+        ...uiEntries.map((e) => ({ ...e, origen: 'interfaz' as const })),
+      ]
+        .filter((e) => e.ms >= 20)
+        .sort((a, b) => b.at.localeCompare(a.at))
+        .slice(0, 30);
+
+      const copyBtn = el('button', { class: 'btn btn-outline' }, icon(Copy), 'Copiar') as HTMLButtonElement;
+      copyBtn.addEventListener('click', async () => {
+        const encabezado = [
+          `Productos: ${productosTxt}`,
+          `Lista de productos: ${listaTxt}`,
+          `Última recarga del catálogo: ${recargaTxt}`,
+          '',
+          'Hora\tOrigen\tOperación\tDuración',
+          ...lentas.map((e) =>
+            `${fmtHora(e.at)}\t${e.origen}\t${e.op}\t${e.ms} ms${e.bytes != null ? ` (${fmtMb(e.bytes)})` : ''}`),
+        ].join('\n');
+        try {
+          await navigator.clipboard.writeText(encabezado);
+          aviso('Tabla de rendimiento copiada.', 'ok');
+        } catch (e) {
+          aviso(`No se pudo copiar: ${String(e)}`, 'error');
+        }
+      });
+
+      const tabla = lentas.length === 0
+        ? el('p', { class: 'muted small' }, 'Ninguna operación superó 20 ms en esta sesión.')
+        : el('div', { class: 'table-wrap' },
+            el('table', { class: 'catalog-table perf-table' },
+              el('thead', {},
+                el('tr', {},
+                  el('th', {}, 'Hora'),
+                  el('th', {}, 'Origen'),
+                  el('th', {}, 'Operación'),
+                  el('th', { class: 'num' }, 'Duración'),
+                )),
+              el('tbody', {},
+                ...lentas.map((e) =>
+                  el('tr', {},
+                    el('td', { class: 'sub' }, fmtHora(e.at)),
+                    el('td', {}, el('span', { class: 'chip' }, e.origen)),
+                    el('td', {}, e.op),
+                    el('td', { class: 'num strong' },
+                      `${e.ms} ms${e.bytes != null ? ` · ${fmtMb(e.bytes)}` : ''}`),
+                  ))),
+            ));
+
+      body.replaceChildren(
+        el('h3', {}, 'Rendimiento'),
+        el('div', { class: 'rate-rows' },
+          row('Productos', productosTxt),
+          row('Lista de productos', listaTxt),
+          row('Última recarga del catálogo', recargaTxt),
+        ),
+        el('p', { class: 'muted small' },
+          'Se reinicia al cerrar la app. Si algo se siente lento, copia esta tabla y mándala.'),
+        el('div', { class: 'form-actions' }, copyBtn),
+        tabla,
+      );
+    }
+
+    return { node, refresh };
   }
 
   function row(label: string, value: string) {

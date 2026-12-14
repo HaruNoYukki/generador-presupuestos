@@ -1,6 +1,7 @@
 // Capa fina de invocación de comandos Tauri.
 // En navegador (vite dev sin Tauri) se enruta al mock con las mismas reglas.
 import { invoke } from '@tauri-apps/api/core';
+import { recordUiPerf } from './perf';
 import type {
   Assembly,
   AssemblyRefreshReport,
@@ -19,6 +20,7 @@ import type {
   DirectQuote,
   DirectQuoteSummary,
   MergeReport,
+  PerfEntry,
   PrecioLista,
   ReclassifyReport,
   ProfitReport,
@@ -34,9 +36,14 @@ import type {
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
 export async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  if (isTauri) return invoke<T>(cmd, args);
-  const { mockInvoke } = await import('./mock');
-  return mockInvoke(cmd, args) as Promise<T>;
+  const t0 = performance.now();
+  try {
+    if (isTauri) return await invoke<T>(cmd, args);
+    const { mockInvoke } = await import('./mock');
+    return await (mockInvoke(cmd, args) as Promise<T>);
+  } finally {
+    recordUiPerf(cmd, performance.now() - t0);
+  }
 }
 
 // Marcas y departamentos cambian solo al importar listas o dar de alta
@@ -382,4 +389,7 @@ export const api = {
 
   saveExport: (path: string, bytesBase64: string) =>
     call<string>('save_export', { path, bytesBase64 }),
+
+  /** Últimas operaciones lentas registradas en Rust (panel «Rendimiento»). */
+  perfSnapshot: () => call<PerfEntry[]>('perf_snapshot'),
 };

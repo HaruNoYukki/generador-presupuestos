@@ -100,3 +100,26 @@ export function modal(title: string, body: HTMLElement): HTMLElement {
   activeOverlay = overlay;
   return box;
 }
+
+let activeAviso: HTMLElement | null = null;
+let activeAvisoTimer: number | null = null;
+
+/** Aviso flotante abajo a la derecha (6 segundos, uno a la vez). */
+export function aviso(texto: string, tipo: 'error' | 'ok' = 'error'): void {
+  if (activeAvisoTimer !== null) {
+    window.clearTimeout(activeAvisoTimer);
+    activeAvisoTimer = null;
+  }
+  activeAviso?.remove();
+  const node = el('div', {
+    class: `aviso-flotante aviso-${tipo}`,
+    role: tipo === 'error' ? 'alert' : 'status',
+  }, texto);
+  document.body.append(node);
+  activeAviso = node;
+  activeAvisoTimer = window.setTimeout(() => {
+    node.remove();
+    if (activeAviso === node) activeAviso = null;
+    activeAvisoTimer = null;
+  }, 6000);
+}

@@ -10,7 +10,7 @@ import { createProfitView } from './views/profit';
 import { createQuoteView } from './views/quote';
 import { createSaleView } from './views/sale';
 import { createSettingsView } from './views/settings';
-import { el } from './ui';
+import { aviso, el } from './ui';
 import { ChevronLeft, ChevronRight, icon } from './icons';
 import markUrl from './assets/nykniu-mark.png';
 import type { CatalogOverview, ComponentDto } from './types';
@@ -327,5 +327,12 @@ async function boot() {
   state.components = components;
   renderShell();
 }
+
+// Errores no atendidos (decisión M): un fallo sin try/catch se muestra en
+// pantalla en lugar de perderse en silencio.
+window.addEventListener('unhandledrejection', (e) => {
+  const motivo = e.reason instanceof Error ? e.reason.message : String(e.reason ?? 'Error inesperado');
+  aviso(motivo, 'error');
+});
 
 boot();

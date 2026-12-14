@@ -237,6 +237,7 @@ pub fn list_components(
     search: Option<String>,
     include_other: Option<bool>,
 ) -> CmdResult<Vec<ComponentRow>> {
+    let desde = std::time::Instant::now();
     let s = state.0.lock().unwrap();
     let kind = kind
         .as_deref()
@@ -244,11 +245,17 @@ pub fn list_components(
     let query = search.unwrap_or_default();
     let include_other = include_other.unwrap_or(false);
     let rate = s.rate();
-    Ok(s.catalog()
+    let rows: Vec<ComponentRow> = s
+        .catalog()
         .search(kind, &query, include_other)
         .iter()
         .map(|c| row(c, &rate))
-        .collect())
+        .collect();
+    // Bytes de la respuesta: se serializa una vez aparte solo para medir
+    // (el panel «Rendimiento» muestra «X MB · Y ms»).
+    let bytes = serde_json::to_string(&rows).map(|j| j.len() as u64).unwrap_or(0);
+    s.perf().record_bytes("list_components", desde, Some(bytes));
+    Ok(rows)
 }
 
 #[tauri::command(async)]
@@ -1264,6 +1271,13 @@ pub fn iva_breakdown(total: String) -> CmdResult<crate::domain::profit::Desglose
 pub fn list_load_status(state: State<'_, SharedState>) -> CmdResult<ListLoadStatus> {
     let s = state.0.lock().unwrap();
     Ok(s.list_load_status())
+}
+
+/// Las últimas operaciones lentas de la app (panel «Rendimiento»).
+#[tauri::command(async)]
+pub fn perf_snapshot(state: State<'_, SharedState>) -> CmdResult<Vec<crate::store::PerfEntry>> {
+    let s = state.0.lock().unwrap();
+    Ok(s.perf().snapshot())
 }
 
 #[cfg(test)]
