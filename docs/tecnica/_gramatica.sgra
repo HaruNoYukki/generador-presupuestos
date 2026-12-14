@@ -1,0 +1,341 @@
+[GRAMMAR]
+ELEMENTS:
+- TAG: SECTION
+  PROPERTIES:
+    IS_COMPOSITE: True
+    VIEW_STYLE: Narrative
+  FIELDS:
+  - TITLE: UID
+    TYPE: String
+    REQUIRED: False
+  - TITLE: TITLE
+    TYPE: String
+    REQUIRED: True
+- TAG: TEXT
+  FIELDS:
+  - TITLE: UID
+    TYPE: String
+    REQUIRED: False
+  - TITLE: STATEMENT
+    TYPE: String
+    REQUIRED: True
+- TAG: REQUISITO
+  PROPERTIES:
+    IS_COMPOSITE: True
+    VIEW_STYLE: Narrative
+  FIELDS:
+  - TITLE: UID
+    TYPE: String
+    REQUIRED: True
+  - TITLE: TITLE
+    TYPE: String
+    REQUIRED: True
+  - TITLE: STATEMENT
+    TYPE: String
+    REQUIRED: True
+  - TITLE: CRITERIO
+    TYPE: String
+    REQUIRED: True
+  - TITLE: AREA
+    TYPE: SingleChoice(Catalogo, Cotizacion_de_ensamble, Venta_individual, Hoja_y_exportacion, Notas_de_venta, Ajustes, Ciclo_de_vida)
+    REQUIRED: True
+  - TITLE: PRIORIDAD
+    TYPE: SingleChoice(Alta, Media, Baja)
+    REQUIRED: True
+  - TITLE: ESTADO
+    TYPE: SingleChoice(Implementado, Parcial, No_implementado)
+    REQUIRED: True
+  - TITLE: RATIONALE
+    TYPE: String
+    REQUIRED: False
+  - TITLE: FUENTE
+    TYPE: String
+    REQUIRED: True
+  RELATIONS:
+  - TYPE: Parent
+  - TYPE: Parent
+    ROLE: deriva
+  - TYPE: Parent
+    ROLE: obedece
+  - TYPE: Parent
+    ROLE: depende_de
+- TAG: RNF
+  PROPERTIES:
+    IS_COMPOSITE: True
+    VIEW_STYLE: Narrative
+  FIELDS:
+  - TITLE: UID
+    TYPE: String
+    REQUIRED: True
+  - TITLE: TITLE
+    TYPE: String
+    REQUIRED: True
+  - TITLE: STATEMENT
+    TYPE: String
+    REQUIRED: True
+  - TITLE: CATEGORIA
+    TYPE: SingleChoice(Rendimiento, Usabilidad, Confiabilidad, Seguridad, Mantenibilidad, Portabilidad, Instalabilidad, Compatibilidad)
+    REQUIRED: True
+  - TITLE: METRICA
+    TYPE: String
+    REQUIRED: True
+  - TITLE: OBJETIVO
+    TYPE: String
+    REQUIRED: True
+  - TITLE: VERIFICACION
+    TYPE: String
+    REQUIRED: True
+  - TITLE: ORIGEN
+    TYPE: SingleChoice(Del_codigo, Del_usuario, Propuesto)
+    REQUIRED: True
+  - TITLE: ESTADO
+    TYPE: SingleChoice(Cumple, Cumple_parcial, No_cumple, Sin_medir)
+    REQUIRED: True
+  - TITLE: VALOR_ACTUAL
+    TYPE: String
+    REQUIRED: False
+  - TITLE: FUENTE
+    TYPE: String
+    REQUIRED: True
+  RELATIONS:
+  - TYPE: Parent
+  - TYPE: Parent
+    ROLE: obedece
+  - TYPE: Parent
+    ROLE: deriva
+- TAG: CASO_DE_USO
+  PROPERTIES:
+    IS_COMPOSITE: True
+    VIEW_STYLE: Narrative
+  FIELDS:
+  - TITLE: UID
+    TYPE: String
+    REQUIRED: True
+  - TITLE: TITLE
+    TYPE: String
+    REQUIRED: True
+  - TITLE: STATEMENT
+    TYPE: String
+    REQUIRED: True
+  - TITLE: ACTORES
+    TYPE: String
+    REQUIRED: True
+  - TITLE: PRECONDICIONES
+    TYPE: String
+    REQUIRED: True
+  - TITLE: FLUJO_PRINCIPAL
+    TYPE: String
+    REQUIRED: True
+  - TITLE: FLUJOS_ALTERNOS
+    TYPE: String
+    REQUIRED: False
+  - TITLE: POSTCONDICIONES
+    TYPE: String
+    REQUIRED: True
+  - TITLE: FUENTE
+    TYPE: String
+    REQUIRED: True
+  RELATIONS:
+  - TYPE: Parent
+  - TYPE: Parent
+    ROLE: realiza
+- TAG: REGLA
+  PROPERTIES:
+    IS_COMPOSITE: True
+    VIEW_STYLE: Narrative
+  FIELDS:
+  - TITLE: UID
+    TYPE: String
+    REQUIRED: True
+  - TITLE: TITLE
+    TYPE: String
+    REQUIRED: True
+  - TITLE: STATEMENT
+    TYPE: String
+    REQUIRED: True
+  - TITLE: FUENTE
+    TYPE: String
+    REQUIRED: True
+- TAG: ADR
+  PROPERTIES:
+    IS_COMPOSITE: True
+    VIEW_STYLE: Narrative
+  FIELDS:
+  - TITLE: UID
+    TYPE: String
+    REQUIRED: True
+  - TITLE: TITLE
+    TYPE: String
+    REQUIRED: True
+  - TITLE: CONTEXTO
+    TYPE: String
+    REQUIRED: True
+  - TITLE: DECISION
+    TYPE: String
+    REQUIRED: True
+  - TITLE: CONSECUENCIAS
+    TYPE: String
+    REQUIRED: True
+  - TITLE: ALTERNATIVAS
+    TYPE: String
+    REQUIRED: False
+  - TITLE: ESTADO
+    TYPE: SingleChoice(Aceptada, Superada)
+    REQUIRED: True
+  - TITLE: EVIDENCIA
+    TYPE: String
+    REQUIRED: True
+  - TITLE: FECHA
+    TYPE: String
+    REQUIRED: False
+  RELATIONS:
+  - TYPE: Parent
+  - TYPE: Parent
+    ROLE: afecta_a
+- TAG: COMPONENTE
+  PROPERTIES:
+    IS_COMPOSITE: True
+    VIEW_STYLE: Narrative
+  FIELDS:
+  - TITLE: UID
+    TYPE: String
+    REQUIRED: True
+  - TITLE: TITLE
+    TYPE: String
+    REQUIRED: True
+  - TITLE: RESPONSABILIDAD
+    TYPE: String
+    REQUIRED: True
+  - TITLE: INTERFAZ
+    TYPE: String
+    REQUIRED: False
+  - TITLE: COLABORADORES
+    TYPE: String
+    REQUIRED: False
+  - TITLE: FUENTE
+    TYPE: String
+    REQUIRED: True
+  RELATIONS:
+  - TYPE: Parent
+  - TYPE: Parent
+    ROLE: implementa
+- TAG: CONTRATO
+  PROPERTIES:
+    IS_COMPOSITE: True
+    VIEW_STYLE: Table
+  FIELDS:
+  - TITLE: UID
+    TYPE: String
+    REQUIRED: True
+  - TITLE: TIPO
+    TYPE: SingleChoice(Comando_Tauri, Tabla, Llave_de_ajuste, Servicio_externo, Archivo, Error_o_mensaje)
+    REQUIRED: True
+  - TITLE: TITLE
+    TYPE: String
+    REQUIRED: True
+  - TITLE: STATEMENT
+    TYPE: String
+    REQUIRED: True
+  - TITLE: FUENTE
+    TYPE: String
+    REQUIRED: True
+  RELATIONS:
+  - TYPE: Parent
+  - TYPE: Parent
+    ROLE: sirve_a
+- TAG: PANTALLA
+  PROPERTIES:
+    IS_COMPOSITE: True
+    VIEW_STYLE: Narrative
+  FIELDS:
+  - TITLE: UID
+    TYPE: String
+    REQUIRED: True
+  - TITLE: TITLE
+    TYPE: String
+    REQUIRED: True
+  - TITLE: PROPOSITO
+    TYPE: String
+    REQUIRED: True
+  - TITLE: ELEMENTOS
+    TYPE: String
+    REQUIRED: True
+  - TITLE: ESTADOS
+    TYPE: String
+    REQUIRED: True
+  - TITLE: FUENTE
+    TYPE: String
+    REQUIRED: True
+  RELATIONS:
+  - TYPE: Parent
+  - TYPE: Parent
+    ROLE: realiza
+- TAG: PRUEBA
+  PROPERTIES:
+    IS_COMPOSITE: True
+    VIEW_STYLE: Table
+  FIELDS:
+  - TITLE: UID
+    TYPE: String
+    REQUIRED: True
+  - TITLE: TITLE
+    TYPE: String
+    REQUIRED: True
+  - TITLE: NIVEL
+    TYPE: SingleChoice(Unitaria, Integracion, Sistema, Humo_en_navegador, Humo_en_escritorio)
+    REQUIRED: True
+  - TITLE: TIPO
+    TYPE: SingleChoice(Funcional, Rendimiento, Usabilidad, Confiabilidad, Seguridad, Mantenibilidad, Portabilidad, Instalacion)
+    REQUIRED: True
+  - TITLE: ESTADO
+    TYPE: SingleChoice(Existe, Nueva, Manual)
+    REQUIRED: True
+  - TITLE: PRUEBAS_RUST
+    TYPE: String
+    REQUIRED: False
+  - TITLE: PROCEDIMIENTO
+    TYPE: String
+    REQUIRED: True
+  - TITLE: RESULTADO_ESPERADO
+    TYPE: String
+    REQUIRED: True
+  - TITLE: RESULTADO
+    TYPE: String
+    REQUIRED: False
+  - TITLE: DATOS
+    TYPE: String
+    REQUIRED: False
+  - TITLE: FUENTE
+    TYPE: String
+    REQUIRED: True
+  RELATIONS:
+  - TYPE: Parent
+  - TYPE: Parent
+    ROLE: verifica
+- TAG: HALLAZGO
+  PROPERTIES:
+    IS_COMPOSITE: True
+    VIEW_STYLE: Table
+  FIELDS:
+  - TITLE: UID
+    TYPE: String
+    REQUIRED: True
+  - TITLE: TITLE
+    TYPE: String
+    REQUIRED: True
+  - TITLE: TIPO
+    TYPE: SingleChoice(Deuda_tecnica, Riesgo, Pendiente_del_usuario, Discrepancia)
+    REQUIRED: True
+  - TITLE: IMPACTO
+    TYPE: String
+    REQUIRED: True
+  - TITLE: SUGERENCIA
+    TYPE: String
+    REQUIRED: False
+  - TITLE: FUENTE
+    TYPE: String
+    REQUIRED: True
+  RELATIONS:
+  - TYPE: Parent
+  - TYPE: Parent
+    ROLE: afecta_a

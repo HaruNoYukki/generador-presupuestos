@@ -47,3 +47,8 @@ src-tauri/tests/fixtures/lista_cva.xls
 
 # Semilla del catálogo (precios de proveedores — genera la tuya con el script)
 data/catalog_seed.json
+
+# Documentación técnica: export generado (se reconstruye con `npm run docs:build`)
+docs/tecnica/output
+# Caché de bytecode de Python (StrictDoc al leer su configuración)
+__pycache__/
