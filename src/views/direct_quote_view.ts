@@ -150,7 +150,11 @@ export function createDirectQuoteView(deps: DirectQuoteViewDeps): HTMLElement {
     const numberBtn = el('button', { class: 'btn btn-outline' },
       quote.quote_number
         ? `Número: ${quote.quote_number} (asignar otro)`
-        : '# Asignar número de cotización');
+        : '# Asignar número de cotización') as HTMLButtonElement;
+    if (quote.archived_at) {
+      numberBtn.disabled = true;
+      numberBtn.title = 'Está archivada: restáurala para usarla';
+    }
     numberBtn.addEventListener('click', () => runBusy(numberBtn, async () => {
       const actual = selected();
       if (!actual) return;

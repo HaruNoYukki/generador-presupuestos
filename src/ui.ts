@@ -117,7 +117,81 @@ export function modal(title: string, body: HTMLElement): HTMLElement {
   } }, box);
   document.body.append(overlay);
   activeOverlay = overlay;
+  // El foco va al primer campo o botón del diálogo (teclado desde el arranque).
+  const focable = box.querySelector<HTMLElement>('input, select, textarea, button');
+  focable?.focus();
+  // Escape cierra.
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.stopPropagation();
+      closeModal();
+    }
+  };
+  document.addEventListener('keydown', onKey);
+  // Al cerrar, retira el listener (closeModal limpia activeOverlay).
+  const observer = new MutationObserver(() => {
+    if (!document.body.contains(overlay)) {
+      document.removeEventListener('keydown', onKey);
+      observer.disconnect();
+    }
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
   return box;
+}
+
+/** Diálogo de confirmación (decisión L): Cancelar + la acción en rojo.
+ *  Escape o clic fuera responden false. */
+export function confirmar(opts: {
+  titulo: string;
+  detalle?: string;
+  aviso?: string;
+  accion: string;
+}): Promise<boolean> {
+  return new Promise((resolve) => {
+    let respondido = false;
+    const responder = (valor: boolean) => {
+      if (respondido) return;
+      respondido = true;
+      closeModal();
+      resolve(valor);
+    };
+    const cancelar = el('button', { class: 'btn btn-outline' }, 'Cancelar');
+    cancelar.addEventListener('click', () => responder(false));
+    const aceptar = el('button', { class: 'btn btn-danger' }, opts.accion);
+    aceptar.addEventListener('click', () => responder(true));
+    const box = el('div', { class: 'modal-box' },
+      el('header', { class: 'modal-head' },
+        el('h3', {}, opts.titulo),
+        el('button', { class: 'icon-btn', title: 'Cerrar', onclick: () => responder(false) }, icon(X)),
+      ),
+      el('div', { class: 'form' },
+        opts.detalle ? el('p', {}, opts.detalle) : null,
+        opts.aviso ? el('p', { class: 'form-error' }, opts.aviso) : null,
+        el('div', { class: 'form-actions' }, cancelar, aceptar),
+      ),
+    );
+    const overlay = el('div', { class: 'modal-overlay', onclick: (e) => {
+      if (e.target === overlay) responder(false);
+    } }, box);
+    document.body.append(overlay);
+    activeOverlay = overlay;
+    // El foco va a Cancelar: Enter no dispara la acción peligrosa.
+    cancelar.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        responder(false);
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    const observer = new MutationObserver(() => {
+      if (!document.body.contains(overlay)) {
+        document.removeEventListener('keydown', onKey);
+        observer.disconnect();
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+  });
 }
 
 let activeAviso: HTMLElement | null = null;

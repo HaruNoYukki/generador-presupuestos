@@ -4,7 +4,7 @@ import { SLOTS, SlotMeta, kindLabel } from '../meta';
 import type { SlotId } from '../types';
 import { categoryOf, subcategorySelect, taxonomyFilters } from '../taxonomy';
 import { Assembly, AssemblyRefreshReport, AssemblySummary, AssemblyTick, ComponentDto, CostBreakdown, TaxonomyEntry, ValidationReport } from '../types';
-import { aviso, closeModal, el, etiquetaCotizacion, fechaCorta, modal, mxn, runBusy } from '../ui';
+import { aviso, closeModal, confirmar, el, etiquetaCotizacion, fechaCorta, modal, mxn, runBusy } from '../ui';
 import { createQuoteList, EstadoCotizacion, QuoteRow } from './quote_list';
 import {
   ArrowUpRight, ChartColumn, Check, ChevronLeft, ChevronRight, Cog, Copy, Globe,
@@ -783,6 +783,13 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
       return [
         { texto: 'Restaurar', alHacerClic: async () => { await api.archiveAssembly(row.id, false); await loadAssemblies(row.id); } },
         { texto: 'Eliminar', peligro: true, alHacerClic: async () => {
+            const ok = await confirmar({
+              titulo: '¿Eliminar esta cotización?',
+              detalle: `${row.folio ? `#${row.folio} · ` : ''}${row.titulo}${current && current.id === row.id ? ` · creada el ${fechaCorta(current.created_at)}` : ''}`,
+              aviso: 'Se borra la cotización con sus componentes y ya no se puede recuperar. Si solo quieres quitarla de la lista, archívala: se puede restaurar.',
+              accion: 'Eliminar cotización',
+            });
+            if (!ok) return;
             try { await api.deleteAssembly(row.id); } catch (e) { avisar(String(e)); }
             await loadAssemblies(mantenerSeleccion());
           } },
@@ -806,9 +813,14 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
     onSelect: (id) => { void select(id); },
     onNueva: () => abrirModalNuevaCotizacion(),
     onArchivarVencidas: (n) => {
-      // La confirmación de diálogo llega en la tarea 8; aquí basta confirm().
-      if (!window.confirm(`¿Archivar las ${n} cotización(es) vencida(s)? Se pueden restaurar cuando quieras.`)) return;
       void (async () => {
+        const ok = await confirmar({
+          titulo: '¿Archivar todas las vencidas?',
+          detalle: `Se archivarán ${n} cotización(es) personalizada(s) vencida(s).`,
+          aviso: 'Las plantillas vencidas no se tocan: se renuevan con «Actualizar». Archivar no borra nada: se pueden restaurar.',
+          accion: `Archivar ${n}`,
+        });
+        if (!ok) return;
         const m = await api.archiveExpiredAssemblies();
         avisar(`Archivadas ${m} cotización(es) vencida(s).`, 'ok');
         await loadAssemblies(mantenerSeleccion());
@@ -1086,8 +1098,18 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
   /** Barra de la cotización elegida (chips + acciones de siempre). La lista
    *  con pestañas vive aparte y se repinta por su cuenta. */
   function renderBarra() {
-    // Confirmar: guarda el ensamble como cotización (fase 3)
-    const confirmBtn = el('button', { class: 'btn btn-primary' }, icon(Check), 'Confirmar');
+    // Confirmar: guarda el ensamble como cotización (fase 3). El estado
+    // viene del resumen; el backend es la autoridad, esto solo anticipa.
+    const summary = assemblies.find((a) => a.id === current?.id);
+    const vencida = summary?.status === 'caducada' && !summary.archived_at;
+    const archivada = !!summary?.archived_at;
+    const confirmBtn = el('button', { class: 'btn btn-primary' }, icon(Check), 'Confirmar') as HTMLButtonElement;
+    if (vencida || archivada) {
+      confirmBtn.disabled = true;
+      confirmBtn.title = archivada
+        ? 'Está archivada: restáurala para usarla'
+        : 'Está vencida: genera una nueva desde aquí para venderla';
+    }
     confirmBtn.addEventListener('click', async () => {
       if (!current) return;
       try {
@@ -1111,10 +1133,15 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
       await loadAssemblies(copy.id);
     }));
 
-    // En fabricación: bloquea la caducidad y permite vender aunque pase la fecha
+    // En fabricación: bloquea la caducidad y permite vender aunque pase la
+    // fecha. Una archivada no se fabrica (una vencida sí).
     const fabBtn = el('button', { class: 'btn btn-outline' },
       icon(current?.in_fabrication ? Play : Cog),
-      current?.in_fabrication ? 'Quitar fabricación' : 'En fabricación');
+      current?.in_fabrication ? 'Quitar fabricación' : 'En fabricación') as HTMLButtonElement;
+    if (archivada) {
+      fabBtn.disabled = true;
+      fabBtn.title = 'Está archivada: restáurala para usarla';
+    }
     fabBtn.addEventListener('click', async () => {
       if (!current) return;
       try {
@@ -1171,9 +1198,17 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
       ));
     });
 
+    // Eliminar con confirmación (decisión L): folio, título y fecha de alta.
     const delBtn = el('button', { class: 'btn btn-danger' }, 'Eliminar');
     delBtn.addEventListener('click', async () => {
       if (!current) return;
+      const ok = await confirmar({
+        titulo: '¿Eliminar esta cotización?',
+        detalle: `${current.quote_number ? `#${current.quote_number} · ` : ''}${etiquetaCotizacion(current)} · creada el ${fechaCorta(current.created_at)}`,
+        aviso: 'Se borra la cotización con sus componentes y ya no se puede recuperar. Si solo quieres quitarla de la lista, archívala: se puede restaurar.',
+        accion: 'Eliminar cotización',
+      });
+      if (!ok) return;
       try {
         await api.deleteAssembly(current.id);
         await loadAssemblies();

@@ -63,14 +63,31 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
     return a && a.confirmed_at ? a : null;
   };
 
+  /** Estado de la cotización según la lista (el backend es la autoridad:
+   *  esto solo anticipa los botones deshabilitados). */
+  async function estadoActual(id: string): Promise<{ vencida: boolean; archivada: boolean } | null> {
+    try {
+      const list = await api.listAssemblies(true);
+      const a = list.find((x) => x.id === id);
+      if (!a) return null;
+      return { vencida: a.status === 'caducada' && !a.archived_at, archivada: !!a.archived_at };
+    } catch {
+      return null;
+    }
+  }
+
+  let estado: { vencida: boolean; archivada: boolean } | null = null;
+
   async function load() {
     error = '';
     const asm = selected();
     if (!asm) {
       data = null;
+      estado = null;
       render();
       return;
     }
+    estado = await estadoActual(asm.id);
     try {
       const { percent, target } = deps.getParams();
       // Una sola ida y vuelta: ganancias (precio base) + ajustes + precio
@@ -248,7 +265,13 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
     const numberBtn = el('button', { class: 'btn btn-outline' },
       quoteNumber()
         ? `Número: ${quoteNumber()} (asignar otro)`
-        : '# Asignar número de cotización');
+        : '# Asignar número de cotización') as HTMLButtonElement;
+    if (estado?.vencida || estado?.archivada) {
+      numberBtn.disabled = true;
+      numberBtn.title = estado.archivada
+        ? 'Está archivada: restáurala para usarla'
+        : 'Está vencida: genera una nueva desde aquí para venderla';
+    }
     numberBtn.addEventListener('click', () => runBusy(numberBtn, async () => {
       const asm = selected();
       if (!asm) return;
@@ -263,9 +286,16 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
       }
     }));
 
-    // Sin cliente no hay hoja que entregar.
+    // Sin cliente no hay hoja que entregar; una vencida no se exporta
+    // (imprimiría una vigencia fresca sobre precios que ya no se honran).
+    // Las archivadas SÍ se exportan.
     const sinCliente = (asm.client_name ?? '').trim() === '';
-    const titleExportar = sinCliente ? 'Captura el cliente para exportar' : undefined;
+    const vencida = estado?.vencida ?? false;
+    const titleExportar = vencida
+      ? 'Está vencida: genera una nueva desde aquí para venderla'
+      : sinCliente
+        ? 'Captura el cliente para exportar'
+        : undefined;
     const sheet = quoteSheet(data, asm);
     const rfc = data.settings.rfc;
     const exportar = async (formato: 'pdf' | 'png') => {
@@ -279,10 +309,11 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
         flash(`Error al exportar ${formato.toUpperCase()}: ${e}`);
       }
     };
-    const pdfBtn = el('button', { class: 'btn btn-primary', disabled: sinCliente, title: titleExportar },
+    const deshabilitar = sinCliente || vencida;
+    const pdfBtn = el('button', { class: 'btn btn-primary', disabled: deshabilitar, title: titleExportar },
       icon(Download), 'Exportar PDF') as HTMLButtonElement;
     pdfBtn.addEventListener('click', () => runBusy(pdfBtn, () => exportar('pdf'), 'Generando…'));
-    const pngBtn = el('button', { class: 'btn btn-outline', disabled: sinCliente, title: titleExportar },
+    const pngBtn = el('button', { class: 'btn btn-outline', disabled: deshabilitar, title: titleExportar },
       icon(Download), 'Exportar PNG') as HTMLButtonElement;
     pngBtn.addEventListener('click', () => runBusy(pngBtn, () => exportar('png'), 'Generando…'));
 

@@ -5,7 +5,7 @@ import { api } from '../api';
 import {
   ComponentDto, DirectQuote, DirectQuoteSummary, ProfitLine, ProfitReport,
 } from '../types';
-import { el, mxn, modal, closeModal, runBusy } from '../ui';
+import { confirmar, el, fechaCorta, mxn, modal, closeModal, runBusy } from '../ui';
 import { createQuoteList, QuoteRow } from './quote_list';
 import { kindLabel } from '../meta';
 import { Minus, Plus, X, icon } from '../icons';
@@ -171,6 +171,13 @@ export function createDirectCartView(deps: DirectCartDeps): HTMLElement {
         ? [
             { texto: 'Restaurar', alHacerClic: async () => { await api.archiveDirectQuote(q.id, false); await loadQuotes(q.id); } },
             { texto: 'Eliminar', peligro: true, alHacerClic: async () => {
+                const ok = await confirmar({
+                  titulo: '¿Eliminar esta cotización?',
+                  detalle: `${q.quote_number ? `#${q.quote_number} · ` : ''}${q.client_name ?? 'sin cliente'} · creada el ${fechaCorta(q.updated_at)}`,
+                  aviso: 'Se borra la cotización con su carrito y ya no se puede recuperar. Si solo quieres quitarla de la lista, archívala: se puede restaurar.',
+                  accion: 'Eliminar cotización',
+                });
+                if (!ok) return;
                 try { await api.deleteDirectQuote(q.id); } catch (e) { avisoAqui(String(e)); }
                 await loadQuotes();
               } },
@@ -244,6 +251,13 @@ export function createDirectCartView(deps: DirectCartDeps): HTMLElement {
       : null;
     delBtn?.addEventListener('click', async () => {
       if (!current) return;
+      const ok = await confirmar({
+        titulo: '¿Eliminar esta cotización?',
+        detalle: `${current.quote_number ? `#${current.quote_number} · ` : ''}${current.client_name ?? 'sin cliente'} · creada el ${fechaCorta(current.created_at)}`,
+        aviso: 'Se borra la cotización con su carrito y ya no se puede recuperar. Si solo quieres quitarla de la lista, archívala: se puede restaurar.',
+        accion: 'Eliminar cotización',
+      });
+      if (!ok) return;
       try {
         await api.deleteDirectQuote(current.id);
         await loadQuotes();
