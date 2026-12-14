@@ -3,7 +3,7 @@
 // que reparte la diferencia equitativamente ajustando la ganancia.
 import { api } from '../api';
 import { Assembly, ProfitReport } from '../types';
-import { el, mxn, typeChip } from '../ui';
+import { el, etiquetaCotizacion, mxn, typeChip } from '../ui';
 import { X, icon } from '../icons';
 
 export interface ProfitViewDeps {
@@ -220,7 +220,7 @@ export function createProfitView(deps: ProfitViewDeps): HTMLElement {
     }
     view.replaceChildren(
       el('h2', { class: 'view-title' },
-        `Ganancias — ${asm.name}`,
+        `Ganancias — ${etiquetaCotizacion(asm)}`,
         typeChip(asm.quote_type)),
       renderControls(),
       renderTargetSummary(report) ?? el('span'),

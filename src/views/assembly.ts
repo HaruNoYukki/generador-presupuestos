@@ -4,7 +4,7 @@ import { SLOTS, SlotMeta, kindLabel } from '../meta';
 import type { SlotId } from '../types';
 import { categoryOf, subcategorySelect, taxonomyFilters } from '../taxonomy';
 import { Assembly, AssemblyRefreshReport, AssemblySummary, AssemblyTick, ComponentDto, CostBreakdown, TaxonomyEntry, ValidationReport } from '../types';
-import { aviso, closeModal, el, fechaCorta, modal, mxn, runBusy } from '../ui';
+import { aviso, closeModal, el, etiquetaCotizacion, fechaCorta, modal, mxn, runBusy } from '../ui';
 import { createQuoteList, EstadoCotizacion, QuoteRow } from './quote_list';
 import {
   ArrowUpRight, ChartColumn, Check, ChevronLeft, ChevronRight, Cog, Copy, Globe,
@@ -861,24 +861,27 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
     if (summary) {
       chips.push(el('span', { class: `status-chip status-${summary.status}` },
         STATUS_LABELS[summary.status]));
-      chips.push(el('span', { class: 'banner-meta' }, `vence ${summary.expiry_date}`));
+      chips.push(el('span', { class: 'banner-meta' }, `vence el ${fechaCorta(summary.expiry_date)}`));
       if (summary.quote_number) {
         chips.push(el('span', { class: 'banner-meta' }, `folio #${summary.quote_number}`));
+      }
+      if (summary.archived_at) {
+        chips.push(el('span', { class: 'banner-meta' }, `Archivada el ${fechaCorta(summary.archived_at)}`));
       }
     }
     if (current.based_on) {
       chips.push(el('span', { class: 'banner-meta based-on' },
-        icon(ArrowUpRight, 12), ` basado en el preensamble: ${current.based_on}`));
+        icon(ArrowUpRight, 12), ` basada en: ${current.based_on}`));
     }
     return el('div', { class: `type-banner type-${current.quote_type}` },
       el('span', { class: 'type-chip' }, isPre ? 'PREENSAMBLE' : 'PERSONALIZADO'),
-      el('span', { class: 'banner-name' }, current.name),
+      el('span', { class: 'banner-name' }, etiquetaCotizacion(current)),
       ...chips,
       el('span', { class: 'banner-hint' },
         isPre
           ? 'plantilla para uno o varios clientes'
           : current.based_on
-            ? 'cotización única generada desde un preensamble'
+            ? 'cotización única generada desde una cotización'
             : 'cotización única'),
     );
   }
@@ -1096,15 +1099,12 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
       }
     });
 
-    // Generar cotización personalizada desde este ensamble
+    // «Nueva desde aquí»: copia partidas y marcas de usado; nace sin folio,
+    // sin confirmar y sin archivar (decisión F).
     const dupBtn = el('button', {
       class: 'btn btn-outline',
-      title: 'Crea una cotización PERSONALIZADA nueva usando este ensamble como base (nace sin folio y sin confirmar)',
-    },
-      icon(Copy),
-      current?.quote_type === 'preensamble'
-        ? 'Generar personalizado desde este preensamble'
-        : 'Duplicar como personalizado');
+      title: 'Crea una cotización nueva con estas mismas piezas (nace sin folio y sin confirmar)',
+    }, icon(Copy), 'Nueva desde aquí');
     dupBtn.addEventListener('click', () => runBusy(dupBtn, async () => {
       if (!current) return;
       const copy = await api.duplicateAssembly(current.id);
@@ -1138,19 +1138,35 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
       : null;
     if (refreshBtn) refreshBtn.addEventListener('click', () => { void openRefreshWizard(); });
 
-    const renameBtn = el('button', { class: 'btn btn-outline' }, 'Renombrar');
+    // Referencia (decisión A): cómo encontrarla en la lista; no se imprime.
+    const renameBtn = el('button', { class: 'btn btn-outline' }, 'Referencia');
     renameBtn.addEventListener('click', () => {
       if (!current) return;
-      const name = el('input', { class: 'input', value: current.name }) as HTMLInputElement;
-      const doRename = async () => {
-        await api.renameAssembly(current!.id, name.value.trim() || current!.name);
-        closeModal();
-        await loadAssemblies(current!.id);
-      };
+      const esPre = current.quote_type === 'preensamble';
+      const name = el('input', {
+        class: 'input',
+        value: current.name,
+        placeholder: esPre ? 'Nombre de la plantilla' : 'Cómo encontrarla en la lista',
+      }) as HTMLInputElement;
+      const errorBox = el('p', { class: 'form-error' });
       const btn = el('button', { class: 'btn btn-primary' }, 'Guardar');
-      btn.addEventListener('click', doRename);
-      modal('Renombrar ensamble', el('div', { class: 'form' },
-        el('div', { class: 'form-row' }, el('label', {}, 'Nombre', name)),
+      btn.addEventListener('click', () => runBusy(btn, async () => {
+        try {
+          await api.renameAssembly(current!.id, name.value);
+          closeModal();
+          await loadAssemblies(current!.id);
+        } catch (e) {
+          // Los errores del backend se ven en el diálogo, no se pierden.
+          errorBox.textContent = String(e);
+        }
+      }));
+      modal('Referencia de la cotización', el('div', { class: 'form' },
+        el('div', { class: 'form-row' }, el('label', {},
+          esPre
+            ? 'Nombre de la plantilla'
+            : 'Referencia (opcional; no se imprime)',
+          name)),
+        errorBox,
         el('div', { class: 'form-actions' }, btn),
       ));
     });
@@ -1175,24 +1191,32 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
     );
   }
 
-  /** Alta de una cotización (decisión B). La interfaz fina llega en la
-   *  tarea 6; aquí vive el modal para el botón «Nueva cotización» de la
-   *  lista. */
+  /** Alta de una cotización (decisión B, propuesta `?vista=nueva` y
+   *  `nueva-pre`). Personalizado: Cliente (obligatorio), Atiende
+   *  (prellenado con Ajustes, editable) y Referencia (opcional).
+   *  Preensamble: Nombre de la plantilla (obligatorio) y Atiende. */
   function abrirModalNuevaCotizacion() {
+    // El «Atiende por defecto» viene de Ajustes; si falla, vacío.
     const name = el('input', {
       class: 'input',
-      placeholder: 'Nombre de la cotización (p. ej. Oficina Básica)',
+      placeholder: 'Nombre de la plantilla (p. ej. Oficina Básica)',
     }) as HTMLInputElement;
-    // El cliente va en la hoja de cotización. Los personalizados son para
-    // una sola persona, así que lo piden desde el alta; los preensambles
-    // son plantilla y no lo piden (se captura al generar la hoja).
     const cliente = el('input', {
       class: 'input',
-      placeholder: 'Nombre del cliente (p. ej. María López)',
+      placeholder: 'Cliente (p. ej. María López)',
     }) as HTMLInputElement;
-    const clienteRow = el('div', { class: 'form-row', hidden: true },
-      el('label', {}, 'Cliente', cliente));
-    let chosen: 'preensamble' | 'personalizado' | null = null;
+    const atiende = el('input', {
+      class: 'input',
+      placeholder: 'Quién atiende',
+    }) as HTMLInputElement;
+    const referencia = el('input', {
+      class: 'input',
+      placeholder: 'Cómo encontrarla en la lista (opcional)',
+    }) as HTMLInputElement;
+    void api.getQuoteSettings().then((cfg) => {
+      atiende.value = cfg.attended_by;
+    }).catch(() => {});
+
     const cardPre = el('div', { class: 'quote-card card-pre' },
       el('div', { class: 'quote-card-title' }, 'PREENSAMBLE'),
       el('p', { class: 'muted' },
@@ -1217,11 +1241,46 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
             ? 'Escribe el nombre de la plantilla…'
             : chosen === 'preensamble' ? 'Crear plantilla' : 'Crear cotización';
     };
+    let chosen: 'preensamble' | 'personalizado' | null = null;
+    // Campos por tipo: el nombre del alta es la REFERENCIA (decisión A);
+    // el cliente va aparte y solo se pide al personalizado.
+    const rotuloNombre = el('span', {}, 'Referencia');
+    const nameRow = el('div', { class: 'form-row', hidden: true },
+      el('label', {}, rotuloNombre, name));
+    const clienteRow = el('div', { class: 'form-row', hidden: true },
+      el('label', {},
+        'Cliente',
+        el('span', { class: 'muted small' },
+          ' Es lo único que se imprime bajo «Para:». Necesitas capturarlo para exportar.'),
+        cliente));
+    const atiendeRow = el('div', { class: 'form-row', hidden: true },
+      el('label', {},
+        'Atiende',
+        el('span', { class: 'muted small' },
+          ' Se imprime bajo «Atiende:». Viene de Ajustes y lo puedes cambiar por cotización.'),
+        atiende));
+    const referenciaRow = el('div', { class: 'form-row', hidden: true },
+      el('label', {},
+        'Referencia',
+        el('span', { class: 'muted small' },
+          ' Para encontrarla en la lista. Si la dejas vacía, la lista muestra el nombre del cliente.'),
+        referencia));
     const choose = (which: 'preensamble' | 'personalizado') => {
       chosen = which;
       cardPre.classList.toggle('selected', which === 'preensamble');
       cardPer.classList.toggle('selected', which === 'personalizado');
+      nameRow.hidden = false;
+      atiendeRow.hidden = false;
       clienteRow.hidden = which !== 'personalizado';
+      referenciaRow.hidden = which !== 'personalizado';
+      if (which === 'preensamble') {
+        // En plantilla el nombre del alta ES la referencia obligatoria.
+        rotuloNombre.textContent = 'Nombre de la plantilla';
+        name.placeholder = 'Nombre de la plantilla (p. ej. Oficina Básica)';
+      } else {
+        rotuloNombre.textContent = 'Referencia';
+        name.placeholder = 'Referencia (opcional; no se imprime)';
+      }
       paintCreate();
     };
     cardPre.addEventListener('click', () => choose('preensamble'));
@@ -1237,9 +1296,10 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
       creando = true;
       try {
         const asm = await api.createAssembly(
-          name.value.trim() || 'Equipo sin nombre',
+          name.value.trim(),
           chosen,
           chosen === 'personalizado' ? cliente.value.trim() : null,
+          atiende.value,
         );
         closeModal();
         await loadAssemblies(asm.id);
@@ -1256,8 +1316,10 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
     btn.addEventListener('click', () => runBusy(btn, create));
     modal('Nueva cotización', el('div', { class: 'form' },
       el('div', { class: 'quote-cards' }, cardPre, cardPer),
-      el('div', { class: 'form-row' }, el('label', {}, 'Nombre', name)),
+      nameRow,
       clienteRow,
+      atiendeRow,
+      referenciaRow,
       modalError,
       el('div', { class: 'form-actions' }, btn),
     ));

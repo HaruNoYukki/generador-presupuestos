@@ -46,6 +46,17 @@ export function fechaCorta(fechaIso: string): string {
     : d.toLocaleDateString('es-MX', { day: 'numeric', month: 'short' });
 }
 
+/** Título de una cotización en listas y barras (decisión C): el cliente;
+ *  si no tiene, la referencia. En plantillas, su nombre. */
+export function etiquetaCotizacion(a: {
+  quote_type: string | null | undefined;
+  name: string;
+  client_name?: string | null;
+}): string {
+  if (a.quote_type === 'preensamble') return a.name;
+  return a.client_name?.trim() ? a.client_name : a.name || 'Sin título';
+}
+
 /** Chip compacto del tipo de cotización (preensamble/personalizado). */
 export function typeChip(quoteType: string | null | undefined): HTMLElement {
   const isPre = quoteType === 'preensamble';

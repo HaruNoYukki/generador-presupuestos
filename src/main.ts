@@ -10,7 +10,7 @@ import { createProfitView } from './views/profit';
 import { createQuoteView } from './views/quote';
 import { createSaleView } from './views/sale';
 import { createSettingsView } from './views/settings';
-import { aviso, el } from './ui';
+import { aviso, el, etiquetaCotizacion } from './ui';
 import { ChevronLeft, ChevronRight, icon } from './icons';
 import markUrl from './assets/nykniu-mark.png';
 import type { CatalogOverview, ComponentDto } from './types';
@@ -161,7 +161,7 @@ function paintStepContext() {
   }
   const asm = state.selectedAssembly;
   stepContext.textContent = asm
-    ? `${asm.quote_number ? `#${asm.quote_number} · ` : ''}${asm.name}` +
+    ? `${asm.quote_number ? `#${asm.quote_number} · ` : ''}${etiquetaCotizacion(asm)}` +
       (asm.confirmed_at ? '' : ' · sin confirmar')
     : 'Sin cotización seleccionada';
 }
