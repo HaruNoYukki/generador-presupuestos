@@ -83,6 +83,7 @@ pub fn run() {
             commands::assembly_tick,
             commands::rename_assembly,
             commands::set_assembly_client,
+            commands::set_assembly_attended_by,
             commands::delete_assembly,
             commands::set_assembly_item,
             commands::set_assembly_item_used,

@@ -489,6 +489,7 @@ pub fn create_assembly(
     name: String,
     quote_type: Option<String>,
     client_name: Option<String>,
+    attended_by: Option<String>,
 ) -> CmdResult<Assembly> {
     use crate::domain::assembly::QuoteType;
     let mut s = state.0.lock().unwrap();
@@ -496,7 +497,7 @@ pub fn create_assembly(
         Some("preensamble") => QuoteType::Preensamble,
         _ => QuoteType::Personalizado,
     };
-    Ok(s.create_assembly_for(name, quote_type, client_name))
+    s.create_assembly_for(name, quote_type, client_name, attended_by)
 }
 
 /// Cliente al que va dirigida la cotización (vacío lo quita).
@@ -570,7 +571,19 @@ pub fn rename_assembly(
 ) -> CmdResult<Assembly> {
     let mut s = state.0.lock().unwrap();
     let id = parse_uuid(&id)?;
-    s.rename_assembly(id, name).ok_or_else(|| "Ensamble no encontrado".into())
+    s.rename_assembly(id, name)
+}
+
+/// Quién atiende esta cotización (vacío lo quita).
+#[tauri::command(async)]
+pub fn set_assembly_attended_by(
+    state: State<'_, SharedState>,
+    assembly_id: String,
+    attended_by: Option<String>,
+) -> CmdResult<Assembly> {
+    let mut s = state.0.lock().unwrap();
+    let id = parse_uuid(&assembly_id)?;
+    s.set_assembly_attended_by(id, attended_by)
 }
 
 #[tauri::command(async)]

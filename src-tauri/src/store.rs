@@ -162,6 +162,9 @@ pub struct CvaRef {
         pub expiry_date: chrono::NaiveDate,
         pub quote_number: Option<String>,
         pub based_on: Option<String>,
+        pub client_name: Option<String>,
+        pub attended_by: Option<String>,
+        pub archived_at: Option<chrono::DateTime<chrono::Utc>>,
     }
 
     /// Resumen de una cotización para la lista compartida: el único punto
@@ -186,6 +189,9 @@ pub struct CvaRef {
             expiry_date: asm.expiry(),
             quote_number: asm.quote_number.clone(),
             based_on: asm.based_on.clone(),
+            client_name: asm.client_name.clone(),
+            attended_by: asm.attended_by.clone(),
+            archived_at: asm.archived_at,
         }
     }
 
@@ -967,46 +973,69 @@ impl AppState {
         self.assemblies.get(&id)
     }
 
-    /// Alta sin cliente: la usan las pruebas; los comandos van por
-    /// `create_assembly_for`.
+    /// Alta sin cliente ni atiende: la usan las pruebas; los comandos van
+    /// por `create_assembly_for`.
     #[allow(dead_code)]
     pub fn create_assembly(&mut self, name: String, quote_type: QuoteType) -> Assembly {
-        self.create_assembly_for(name, quote_type, None)
+        self.create_assembly_for(name, quote_type, None, None)
+            .expect("alta de prueba")
     }
 
     /// Alta de una cotización. `client_name` es el cliente al que va
     /// dirigida: los personalizados lo piden desde el alta; los preensambles
-    /// son plantilla y nacen sin cliente.
+    /// son plantilla y nacen sin cliente. `attended_by` es quien atiende
+    /// (se copia del valor de Ajustes). Una plantilla sin nombre no se crea.
     pub fn create_assembly_for(
         &mut self,
         name: String,
         quote_type: QuoteType,
         client_name: Option<String>,
-    ) -> Assembly {
+        attended_by: Option<String>,
+    ) -> Result<Assembly, String> {
+        let name = name.trim().to_string();
+        if name.is_empty() && quote_type == QuoteType::Preensamble {
+            return Err("La plantilla necesita un nombre.".into());
+        }
         let mut asm = Assembly::new(name, quote_type);
         asm.set_client_name(client_name);
+        asm.set_attended_by(attended_by);
         self.assemblies.insert(asm.id, asm.clone());
-        self.persist_assembly(&asm).expect("persistir ensamble");
-        asm
+        self.persist_assembly(&asm)?;
+        Ok(asm)
     }
 
+    /// Copia una cotización («Nueva desde aquí», decisión F): partidas y
+    /// marcas de usado; nace sin folio, sin confirmar y sin archivar. Un
+    /// personalizado se duplica para el MISMO cliente (hereda cliente y
+    /// atiende); una plantilla nace sin cliente y su referencia es
+    /// «{nombre} (personalizado)».
     pub fn duplicate_assembly(&mut self, id: Uuid) -> Result<Assembly, String> {
         let source = self
             .assemblies
             .get(&id)
-            .ok_or_else(|| "Ensamble no encontrado".to_string())?;
+            .ok_or_else(|| "Cotización no encontrada.".to_string())?;
         let mut copy = source.clone();
         copy.id = Uuid::new_v4();
-        copy.name = format!("{} (personalizado)", source.name);
+        copy.name = if source.quote_type == QuoteType::Preensamble {
+            // Ya no se apila: solo se anexa al salir de una plantilla.
+            format!("{} (personalizado)", source.name)
+        } else {
+            source.name.clone()
+        };
         copy.created_at = chrono::Utc::now();
         copy.updated_at = chrono::Utc::now();
         copy.confirmed_at = None;
         copy.quote_type = QuoteType::Personalizado;
         copy.in_fabrication = false;
         copy.quote_number = None;
-        // Las partidas (con sus marcas de usado) se copian; el cliente no:
-        // la copia es una cotización para otra persona.
-        copy.client_name = None;
+        copy.client_name = if source.quote_type == QuoteType::Personalizado {
+            source.client_name.clone()
+        } else {
+            None
+        };
+        copy.attended_by = source.attended_by.clone();
+        copy.archived_at = None;
+        // Las partidas (con sus marcas de usado) se copian.
         copy.based_on = Some(match source.quote_number {
             Some(ref folio) => format!("#{folio} {}", source.name),
             None => source.name.clone(),
@@ -1175,12 +1204,38 @@ impl AppState {
         Ok(number)
     }
 
-    pub fn rename_assembly(&mut self, id: Uuid, name: String) -> Option<Assembly> {
-        let asm = self.assemblies.get_mut(&id)?;
+    /// Referencia de la cotización (decisión A): cómo encontrarla en la
+    /// lista; no se imprime. En una plantilla es el nombre y es obligatorio;
+    /// en un personalizado puede quedar vacía (la lista muestra el cliente).
+    pub fn rename_assembly(&mut self, id: Uuid, name: String) -> Result<Assembly, String> {
+        let name = name.trim().to_string();
+        let asm = self
+            .assemblies
+            .get_mut(&id)
+            .ok_or_else(|| "Cotización no encontrada.".to_string())?;
+        if name.is_empty() && asm.quote_type == QuoteType::Preensamble {
+            return Err("La plantilla necesita un nombre.".into());
+        }
         asm.name = name;
         let clone = asm.clone();
-        self.persist_assembly(&clone).expect("persistir ensamble");
-        Some(clone)
+        self.persist_assembly(&clone)?;
+        Ok(clone)
+    }
+
+    /// Quién atiende esta cotización (None o vacío lo quita).
+    pub fn set_assembly_attended_by(
+        &mut self,
+        id: Uuid,
+        attended_by: Option<String>,
+    ) -> Result<Assembly, String> {
+        let asm = self
+            .assemblies
+            .get_mut(&id)
+            .ok_or_else(|| "Cotización no encontrada.".to_string())?;
+        asm.set_attended_by(attended_by);
+        let clone = asm.clone();
+        self.persist_assembly(&clone)?;
+        Ok(clone)
     }
 
     /// Cliente al que va dirigida la cotización (None o vacío lo quita).
@@ -3824,6 +3879,134 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// El alta guarda quién atiende y una plantilla sin nombre se rechaza.
+    #[test]
+    fn create_assembly_guarda_quien_atiende_y_rechaza_plantilla_sin_nombre() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        // Personalizado con cliente y atiende vacío («  »): se guardan limpios.
+        let pers = state
+            .create_assembly_for(
+                "  Para María ".into(),
+                QuoteType::Personalizado,
+                Some("María".into()),
+                Some("   ".into()),
+            )
+            .unwrap();
+        assert_eq!(pers.name, "Para María", "la referencia se recorta");
+        assert_eq!(pers.client_name.as_deref(), Some("María"));
+        assert_eq!(pers.attended_by, None, "vacío equivale a None");
+
+        // Un personalizado SIN nombre sí se crea (la lista muestra el cliente).
+        let sin_nombre = state
+            .create_assembly_for("   ".into(), QuoteType::Personalizado, Some("Ana".into()), None)
+            .unwrap();
+        assert_eq!(sin_nombre.name, "");
+
+        // Una plantilla sin nombre no se crea.
+        let err = state
+            .create_assembly_for("  ".into(), QuoteType::Preensamble, None, None)
+            .unwrap_err();
+        assert_eq!(err, "La plantilla necesita un nombre.");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Duplicar una plantilla nace sin cliente y con la referencia
+    /// «{nombre} (personalizado)», sin apilar el sufijo al volver a duplicar.
+    #[test]
+    fn duplicate_desde_preensamble_nace_sin_cliente() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let pre = state
+            .create_assembly_for("Gamer".into(), QuoteType::Preensamble, None, Some("Haru".into()))
+            .unwrap();
+        let copia = state.duplicate_assembly(pre.id).unwrap();
+        assert_eq!(copia.name, "Gamer (personalizado)");
+        assert_eq!(copia.client_name, None);
+        assert_eq!(copia.attended_by.as_deref(), Some("Haru"), "hereda el atiende");
+        assert_eq!(copia.quote_number, None);
+        assert_eq!(copia.confirmed_at, None);
+        // Duplicar la copia no apila el sufijo otra vez.
+        let copia2 = state.duplicate_assembly(copia.id).unwrap();
+        assert_eq!(copia2.name, "Gamer (personalizado)");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Duplicar un personalizado hereda cliente y atiende (misma persona) y
+    /// nace sin archivar.
+    #[test]
+    fn duplicate_de_un_personalizado_hereda_cliente_y_atiende() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let pers = state
+            .create_assembly_for(
+                "PC diseño".into(),
+                QuoteType::Personalizado,
+                Some("María".into()),
+                Some("Haru".into()),
+            )
+            .unwrap();
+        state.assign_quote_number(pers.id).unwrap();
+        // Sin confirmar (está incompleto): la copia hereda lo pedido igual.
+        let mut pers = state.assembly(pers.id).unwrap().clone();
+        pers.confirmed_at = Some(chrono::Utc::now());
+        pers.archived_at = Some(chrono::Utc::now());
+        {
+            let a = state.assemblies.get_mut(&pers.id).unwrap();
+            *a = pers.clone();
+        }
+
+        let copia = state.duplicate_assembly(pers.id).unwrap();
+        assert_eq!(copia.client_name.as_deref(), Some("María"));
+        assert_eq!(copia.attended_by.as_deref(), Some("Haru"));
+        assert_eq!(copia.name, "PC diseño", "misma referencia");
+        assert_eq!(copia.archived_at, None, "nace sin archivar");
+        assert_eq!(copia.quote_number, None);
+        assert_eq!(copia.confirmed_at, None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// La referencia vacía solo se permite en personalizados; los espacios se
+    /// recortan.
+    #[test]
+    fn rename_permite_referencia_vacia_solo_en_personalizados() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let pers = state
+            .create_assembly_for("X".into(), QuoteType::Personalizado, Some("A".into()), None)
+            .unwrap();
+        let limpio = state.rename_assembly(pers.id, "  PC oficina  ".into()).unwrap();
+        assert_eq!(limpio.name, "PC oficina");
+        let vacio = state.rename_assembly(pers.id, "   ".into()).unwrap();
+        assert_eq!(vacio.name, "", "vacío en personalizado se permite");
+
+        let pre = state
+            .create_assembly_for("Plantilla".into(), QuoteType::Preensamble, None, None)
+            .unwrap();
+        let err = state.rename_assembly(pre.id, "  ".into()).unwrap_err();
+        assert_eq!(err, "La plantilla necesita un nombre.");
+        let err = state.rename_assembly(Uuid::new_v4(), "Nada".into()).unwrap_err();
+        assert_eq!(err, "Cotización no encontrada.");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// set_attended_by recorta y limpia los vacíos.
+    #[test]
+    fn set_assembly_attended_by_recorta_y_vacio_limpia() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let asm = state.create_assembly("C".into(), QuoteType::Personalizado);
+        let a = state.set_assembly_attended_by(asm.id, Some(" Haru ".into())).unwrap();
+        assert_eq!(a.attended_by.as_deref(), Some("Haru"));
+        let a = state.set_assembly_attended_by(asm.id, Some("   ".into())).unwrap();
+        assert_eq!(a.attended_by, None);
+        let a = state.set_assembly_attended_by(asm.id, None).unwrap();
+        assert_eq!(a.attended_by, None);
+        let err = state.set_assembly_attended_by(Uuid::new_v4(), Some("X".into())).unwrap_err();
+        assert_eq!(err, "Cotización no encontrada.");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Los módulos se guardan en `settings` y sobreviven un reinicio: un
     /// `AppState` nuevo sobre la misma base los lee iguales.
     #[test]
@@ -3975,7 +4158,7 @@ mod tests {
 
     /// La marca de usado vive en la partida y sobrevive a la base; un
     /// producto dado de alta como USADO nace marcado en el ensamble; el
-    /// cliente de la hoja se persiste y el duplicado no lo hereda.
+    /// cliente de la hoja se persiste y el duplicado lo hereda (decisión F).
     #[test]
     fn quote_data_persists_client_and_used_marks() {
         let dir = temp_dir();
@@ -4018,15 +4201,15 @@ mod tests {
             .unwrap();
         assert!(fresh.items(Slot::Gpu)[0].used, "un producto USADO nace marcado");
 
-        // Recargar la base conserva cliente y marcas; el duplicado copia las
-        // marcas pero no el cliente.
+        // Recargar la base conserva cliente y marcas; el duplicado de un
+        // personalizado hereda el cliente (es el mismo) y las marcas.
         let mut reloaded = AppState::load(Some(SEED), dir.clone());
         let guardado = reloaded.assembly(asm.id).unwrap().clone();
         assert_eq!(guardado.client_name.as_deref(), Some("María López"));
         assert!(guardado.items(Slot::Psu)[0].used);
         assert!(guardado.items(Slot::Gpu)[0].used);
         let copia = reloaded.duplicate_assembly(asm.id).unwrap();
-        assert_eq!(copia.client_name, None);
+        assert_eq!(copia.client_name.as_deref(), Some("María López"), "decisión F: hereda el cliente");
         assert!(copia.items(Slot::Gpu)[0].used);
         let _ = std::fs::remove_dir_all(dir);
     }
