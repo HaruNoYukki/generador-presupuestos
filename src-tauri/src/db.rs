@@ -1081,6 +1081,34 @@ pub fn has_offer_of(conn: &Connection, sku: &str, supplier: &str) -> rusqlite::R
     }
 }
 
+/// ¿La cotización de ensamble ya tiene nota de venta emitida? Las que
+/// tienen nota no se pueden borrar.
+pub fn has_sale_note_for_assembly(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
+    match conn.query_row(
+        "SELECT 1 FROM sale_notes WHERE assembly_id = ?1",
+        params![id],
+        |_| Ok(()),
+    ) {
+        Ok(()) => Ok(true),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Archiva (o restaura) muchas cotizaciones de ensamble en UNA transacción:
+/// `at` es la fecha RFC 3339 de archivado, o NULL para restaurar.
+pub fn archive_many(conn: &mut Connection, ids: &[String], at: Option<&str>) -> rusqlite::Result<usize> {
+    let tx = conn.unchecked_transaction()?;
+    let mut up = tx.prepare_cached("UPDATE assemblies SET archived_at = ?1 WHERE id = ?2")?;
+    let mut n = 0usize;
+    for id in ids {
+        n += up.execute(params![at, id])?;
+    }
+    drop(up);
+    tx.commit()?;
+    Ok(n)
+}
+
 /// Inserta o actualiza la OFERTA de un proveedor para un SKU, con su
 /// desglose de existencias por almacén (3FN). Clave de conflicto:
 /// (sku, supplier).

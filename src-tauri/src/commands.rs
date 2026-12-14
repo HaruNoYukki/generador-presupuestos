@@ -464,9 +464,38 @@ pub fn set_rate(state: State<'_, SharedState>, rate: String) -> CmdResult<RateIn
 }
 
 #[tauri::command(async)]
-pub fn list_assemblies(state: State<'_, SharedState>) -> CmdResult<Vec<crate::store::AssemblySummary>> {
+pub fn list_assemblies(
+    state: State<'_, SharedState>,
+    include_archived: Option<bool>,
+) -> CmdResult<Vec<crate::store::AssemblySummary>> {
     let s = state.0.lock().unwrap();
-    Ok(s.assemblies().iter().map(|a| crate::store::summarize(a, &s)).collect())
+    let list: Vec<_> = s
+        .assemblies()
+        .iter()
+        .filter(|a| include_archived == Some(true) || a.archived_at.is_none())
+        .map(|a| crate::store::summarize(a, &s))
+        .collect();
+    Ok(list)
+}
+
+/// Archiva o restaura una cotización. Archivar no borra nada: se puede
+/// restaurar con su folio y su confirmación.
+#[tauri::command(async)]
+pub fn archive_assembly(
+    state: State<'_, SharedState>,
+    assembly_id: String,
+    archived: bool,
+) -> CmdResult<Assembly> {
+    let mut s = state.0.lock().unwrap();
+    let id = parse_uuid(&assembly_id)?;
+    s.archive_assembly(id, archived)
+}
+
+/// Archiva todas las personalizadas caducadas (las plantillas no se tocan).
+#[tauri::command(async)]
+pub fn archive_expired_assemblies(state: State<'_, SharedState>) -> CmdResult<usize> {
+    let mut s = state.0.lock().unwrap();
+    s.archive_expired_assemblies()
 }
 
 /// Un clic, dos viajes: cotización + validación + costo + lista en una
@@ -590,7 +619,7 @@ pub fn set_assembly_attended_by(
 pub fn delete_assembly(state: State<'_, SharedState>, id: String) -> CmdResult<bool> {
     let mut s = state.0.lock().unwrap();
     let id = parse_uuid(&id)?;
-    Ok(s.delete_assembly(id))
+    s.delete_assembly(id)
 }
 
 #[tauri::command(async)]
@@ -951,9 +980,24 @@ pub fn create_direct_quote(
 
 /// Lista para el selector de la vista de Carrito, de la más reciente.
 #[tauri::command(async)]
-pub fn list_direct_quotes(state: State<'_, SharedState>) -> CmdResult<Vec<DirectQuoteSummary>> {
+pub fn list_direct_quotes(
+    state: State<'_, SharedState>,
+    include_archived: Option<bool>,
+) -> CmdResult<Vec<DirectQuoteSummary>> {
     let s = state.0.lock().unwrap();
-    Ok(s.direct_quotes())
+    Ok(s.direct_quotes(include_archived.unwrap_or(false)))
+}
+
+/// Archiva o restaura una cotización individual.
+#[tauri::command(async)]
+pub fn archive_direct_quote(
+    state: State<'_, SharedState>,
+    quote_id: String,
+    archived: bool,
+) -> CmdResult<DirectQuote> {
+    let mut s = state.0.lock().unwrap();
+    let id = parse_uuid(&quote_id)?;
+    s.archive_direct_quote(id, archived)
 }
 
 #[tauri::command(async)]

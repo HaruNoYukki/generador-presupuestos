@@ -260,6 +260,7 @@ pub struct DirectQuoteSummary {
     /// Última nota de venta emitida a partir de esta cotización.
     pub note_number: Option<String>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub archived_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Una operación lenta registrada: qué fue, cuánto duró y cuándo. `bytes`
@@ -702,13 +703,14 @@ impl AppState {
         self.apply_cva_download(&plan, download)
     }
 
-    /// Existencia disponible por renglón de cada ensamble VIGENTE antes de
-    /// importar: (component_id, supplier fijado) → (disponible, [referencias]).
+    /// Existencia disponible por renglón de cada ensamble VIGENTE (ni
+    /// caducado ni archivado) antes de importar:
+    /// (component_id, supplier fijado) → (disponible, [referencias]).
     fn snapshot_live_items(&self) -> Vec<LiveItem> {
         let today = chrono::Local::now().date_naive();
         let mut out = Vec::new();
         for asm in self.assemblies.values() {
-            if asm.status(today) == assembly::QuoteStatus::Caducada {
+            if asm.status(today) == assembly::QuoteStatus::Caducada || asm.archived_at.is_some() {
                 continue;
             }
             for &slot in Slot::ALL.iter() {
@@ -1049,12 +1051,66 @@ impl AppState {
         let asm = self
             .assemblies
             .get_mut(&id)
-            .ok_or_else(|| "Ensamble no encontrado".to_string())?;
+            .ok_or_else(|| "Cotización no encontrada.".to_string())?;
+        // Una archivada no vende ni se fabrica: primero se restaura.
+        if asm.archived_at.is_some() {
+            return Err(format!(
+                "La cotización {} está archivada: restáurala para usarla.",
+                asm.quote_number.as_deref().unwrap_or("sin folio")
+            ));
+        }
         asm.in_fabrication = in_fabrication;
         asm.updated_at = chrono::Utc::now();
         let clone = asm.clone();
         self.persist_assembly(&clone)?;
         Ok(clone)
+    }
+
+    /// Archiva o restaura una cotización (decisión H). No se borra nada y
+    /// NO toca `updated_at`: al restaurar no salta al inicio de la lista.
+    pub fn archive_assembly(&mut self, id: Uuid, archived: bool) -> Result<Assembly, String> {
+        let asm = self
+            .assemblies
+            .get_mut(&id)
+            .ok_or_else(|| "Cotización no encontrada.".to_string())?;
+        asm.archived_at = archived.then_some(chrono::Utc::now());
+        let clone = asm.clone();
+        self.persist_assembly(&clone)?;
+        Ok(clone)
+    }
+
+    /// Archiva todas las personalizadas CADUCADAS no archivadas (decisión I):
+    /// las plantillas no se tocan (se renuevan con «Actualizar»). Una sola
+    /// transacción en la base; la memoria se actualiza solo si commitó.
+    /// Devuelve cuántas archivó.
+    pub fn archive_expired_assemblies(&mut self) -> Result<usize, String> {
+        let today = chrono::Local::now().date_naive();
+        let ids: Vec<String> = self
+            .assemblies
+            .values()
+            .filter(|a| {
+                a.archived_at.is_none()
+                    && a.quote_type == QuoteType::Personalizado
+                    && a.status(today) == assembly::QuoteStatus::Caducada
+            })
+            .map(|a| a.id.to_string())
+            .collect();
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let at = chrono::Utc::now().to_rfc3339();
+        let clonados = ids.clone();
+        let n = db::archive_many(&mut self.db, &clonados, Some(&at))
+            .map_err(|e| e.to_string())?;
+        let fecha = chrono::DateTime::parse_from_rfc3339(&at)
+            .map(|d| d.with_timezone(&chrono::Utc))
+            .unwrap_or_else(|_| chrono::Utc::now());
+        for id in &ids {
+            if let Some(a) = self.assemblies.get_mut(&id.parse::<Uuid>().unwrap_or_default()) {
+                a.archived_at = Some(fecha);
+            }
+        }
+        Ok(n)
     }
 
     /// Renueva un PREENSAMBLE caducado: re-fecha `created_at` a ahora (la
@@ -1192,12 +1248,38 @@ impl AppState {
         self.apply_refresh(download)
     }
 
+    /// Guardián de venta (decisiones J y K): una cotización archivada no
+    /// vende y una vencida tampoco — se genera una nueva desde aquí.
+    fn ensure_sellable(asm: &Assembly, today: chrono::NaiveDate) -> Result<(), String> {
+        if asm.archived_at.is_some() {
+            return Err(format!(
+                "La cotización {} está archivada: restáurala para usarla.",
+                asm.quote_number.as_deref().unwrap_or("sin folio")
+            ));
+        }
+        if asm.status(today) == assembly::QuoteStatus::Caducada {
+            return Err(format!(
+                "La cotización {} está vencida (desde el {}): genera una nueva desde aquí para venderla.",
+                asm.quote_number.as_deref().unwrap_or("sin folio"),
+                asm.expiry().format("%d/%m/%Y")
+            ));
+        }
+        Ok(())
+    }
+
     pub fn assign_quote_number(&mut self, id: Uuid) -> Result<String, String> {
+        // Validar ANTES de sacar número: un rechazo no quema un folio.
+        let asm = self
+            .assemblies
+            .get(&id)
+            .ok_or_else(|| "Cotización no encontrada.".to_string())?;
+        let today = chrono::Local::now().date_naive();
+        Self::ensure_sellable(asm, today)?;
         let number = self.next_quote_number();
         let asm = self
             .assemblies
             .get_mut(&id)
-            .ok_or_else(|| "Ensamble no encontrado".to_string())?;
+            .ok_or_else(|| "Cotización no encontrada.".to_string())?;
         asm.quote_number = Some(number.clone());
         let clone = asm.clone();
         self.persist_assembly(&clone)?;
@@ -1254,12 +1336,21 @@ impl AppState {
         Ok(clone)
     }
 
-    pub fn delete_assembly(&mut self, id: Uuid) -> bool {
+    /// Borra la cotización con sus partidas (decisión L). Las que tienen
+    /// nota de venta emitida no se pueden borrar.
+    pub fn delete_assembly(&mut self, id: Uuid) -> Result<bool, String> {
+        if db::has_sale_note_for_assembly(&self.db, &id.to_string())
+            .map_err(|e| e.to_string())?
+        {
+            return Err(
+                "Esta cotización ya tiene nota de venta emitida y no se puede borrar.".into(),
+            );
+        }
         let existed = self.assemblies.remove(&id).is_some();
         if existed {
-            db::delete_assembly(&self.db, &id.to_string()).expect("eliminar ensamble");
+            db::delete_assembly(&self.db, &id.to_string()).map_err(|e| e.to_string())?;
         }
-        existed
+        Ok(existed)
     }
 
     // -----------------------------------------------------------------
@@ -1271,10 +1362,11 @@ impl AppState {
     }
 
     /// Lista para el selector, de la más reciente a la más antigua.
-    pub fn direct_quotes(&self) -> Vec<DirectQuoteSummary> {
+    pub fn direct_quotes(&self, include_archived: bool) -> Vec<DirectQuoteSummary> {
         let mut list: Vec<DirectQuoteSummary> = self
             .direct_quotes
             .values()
+            .filter(|q| include_archived || q.archived_at.is_none())
             .map(|q| DirectQuoteSummary {
                 id: q.id,
                 quote_number: q.quote_number.clone(),
@@ -1283,6 +1375,7 @@ impl AppState {
                 total_quantity: q.total_quantity(),
                 note_number: q.note_number.clone(),
                 updated_at: q.updated_at,
+                archived_at: q.archived_at,
             })
             .collect();
         list.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
@@ -1403,6 +1496,17 @@ impl AppState {
     /// Asigna el folio del día (DDMMYY-N) con el MISMO contador que las
     /// cotizaciones de ensamble: no se repite entre los dos flujos.
     pub fn assign_direct_quote_number(&mut self, quote_id: Uuid) -> Result<String, String> {
+        // Validar ANTES de sacar número: un rechazo no quema un folio.
+        let quote = self
+            .direct_quotes
+            .get(&quote_id)
+            .ok_or_else(|| "Cotización individual no encontrada".to_string())?;
+        if quote.archived_at.is_some() {
+            return Err(format!(
+                "La cotización {} está archivada: restáurala para usarla.",
+                quote.quote_number.as_deref().unwrap_or("sin folio")
+            ));
+        }
         let number = self.next_quote_number();
         let quote = self
             .direct_quotes
@@ -1412,6 +1516,23 @@ impl AppState {
         let clone = quote.clone();
         self.persist_direct_quote(&clone)?;
         Ok(number)
+    }
+
+    /// Archiva o restaura una cotización individual. NO toca `updated_at`:
+    /// al restaurar no salta al inicio de la lista.
+    pub fn archive_direct_quote(
+        &mut self,
+        quote_id: Uuid,
+        archived: bool,
+    ) -> Result<DirectQuote, String> {
+        let quote = self
+            .direct_quotes
+            .get_mut(&quote_id)
+            .ok_or_else(|| "Cotización individual no encontrada".to_string())?;
+        quote.archived_at = archived.then_some(chrono::Utc::now());
+        let clone = quote.clone();
+        self.persist_direct_quote(&clone)?;
+        Ok(clone)
     }
 
     /// Borra la cotización y su carrito. Si ya tuvo nota de venta se
@@ -1460,14 +1581,8 @@ impl AppState {
                 .get(&id)
                 .ok_or_else(|| "Ensamble no encontrado".to_string())?;
             let today = chrono::Local::now().date_naive();
-            // Regla del dominio: caducada no vende (en fabricación sí).
-            if !asm.can_issue_sale_note(today) {
-                return Err(format!(
-                    "La cotización {} está CADUCADA (venció el {}): no se puede generar una nota de venta.",
-                    asm.quote_number.as_deref().unwrap_or("sin folio"),
-                    asm.expiry().format("%d/%m/%Y")
-                ));
-            }
+            // Guardián: archivada o vencida no vende (en fabricación sí).
+            Self::ensure_sellable(asm, today)?;
             // Un ensamble con componentes agotados (tras una actualización
             // de lista) tampoco se vende.
             let report = assembly::validate(asm, &self.catalog);
@@ -1493,6 +1608,12 @@ impl AppState {
                 .direct_quotes
                 .get(&id)
                 .ok_or_else(|| "Cotización individual no encontrada".to_string())?;
+            if quote.archived_at.is_some() {
+                return Err(format!(
+                    "La cotización {} está archivada: restáurala para usarla.",
+                    quote.quote_number.as_deref().unwrap_or("sin folio")
+                ));
+            }
             if record.quote_number.is_none() {
                 record.quote_number = quote.quote_number.clone();
             }
@@ -1527,7 +1648,7 @@ impl AppState {
     pub fn confirm_assembly(&mut self, id: Uuid) -> Result<Assembly, String> {
         let report = self
             .validate(id)
-            .ok_or_else(|| "Ensamble no encontrado".to_string())?;
+            .ok_or_else(|| "Cotización no encontrada.".to_string())?;
         if !report.is_valid {
             let pendientes: Vec<String> = report
                 .issues
@@ -1539,8 +1660,14 @@ impl AppState {
         }
         let asm = self
             .assemblies
+            .get(&id)
+            .ok_or_else(|| "Cotización no encontrada.".to_string())?;
+        let today = chrono::Local::now().date_naive();
+        Self::ensure_sellable(asm, today)?;
+        let asm = self
+            .assemblies
             .get_mut(&id)
-            .ok_or_else(|| "Ensamble no encontrado".to_string())?;
+            .ok_or_else(|| "Cotización no encontrada.".to_string())?;
         asm.confirmed_at = Some(chrono::Utc::now());
         let clone = asm.clone();
         self.persist_assembly(&clone)?;
@@ -4270,7 +4397,7 @@ mod tests {
         assert_eq!(guardada.items[0].quantity, 1);
         assert!(!guardada.items[0].used);
         assert!(guardada.items[1].used);
-        let lista = reloaded.direct_quotes();
+        let lista = reloaded.direct_quotes(false);
         assert_eq!(lista.len(), 1);
         assert_eq!(lista[0].item_count, 2);
         assert_eq!(lista[0].total_quantity, 2);
@@ -4298,7 +4425,7 @@ mod tests {
         // Sin nota emitida sí se borra.
         let otra = reloaded.create_direct_quote(None, None);
         assert!(reloaded.delete_direct_quote(otra.id).unwrap());
-        assert_eq!(reloaded.direct_quotes().len(), 1);
+        assert_eq!(reloaded.direct_quotes(false).len(), 1);
 
         // El «Atiende por defecto» de Ajustes cae en las altas sin atendente.
         reloaded
@@ -4530,6 +4657,224 @@ mod tests {
         state.set_assembly_item(asm, Slot::Extra, acc_id, 2, None).unwrap();
         let numero_buena = state.next_sale_note_number();
         state.record_sale_note(nota(numero_buena, asm)).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Una archivada sale de la lista principal y de los avisos de agotados;
+    /// restaurarla la regresa con folio y confirmación.
+    #[test]
+    fn archived_assemblies_leave_the_main_list_and_reports() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let asm = complete_assembly(&mut state);
+        state.assign_quote_number(asm).unwrap();
+        state.confirm_assembly(asm).unwrap();
+
+        let archivada = state.archive_assembly(asm, true).unwrap();
+        assert!(archivada.archived_at.is_some());
+        // Fuera de la lista principal; dentro con include_archived.
+        let lista = |s: &AppState, incl: bool| {
+            s.assemblies()
+                .iter()
+                .filter(|a| incl || a.archived_at.is_none())
+                .count()
+        };
+        assert_eq!(lista(&state, false), 0);
+        assert_eq!(lista(&state, true), 1);
+
+        // Los avisos de agotados no la cuentan.
+        let psu = state.find_by_sku("PSU-650-TEST").unwrap();
+        let before_con_archivada = state.snapshot_live_items();
+        assert!(
+            !before_con_archivada.iter().any(|li| li.component_id == psu.id),
+            "la archivada no entra en el snapshot"
+        );
+
+        // Restaurar: sin fecha, con su folio y su confirmación.
+        let restaurada = state.archive_assembly(asm, false).unwrap();
+        assert_eq!(restaurada.archived_at, None);
+        assert!(restaurada.quote_number.is_some());
+        assert!(restaurada.confirmed_at.is_some());
+        assert_eq!(lista(&state, false), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// «Archivar todas las vencidas» solo toma personalizadas caducadas: ni
+    /// plantillas vencidas, ni vigentes, ni en fabricación vieja.
+    #[test]
+    fn archive_expired_only_takes_caducados_personales() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let forzar_caducidad = |s: &mut AppState, id: Uuid| {
+            let a = s.assemblies.get_mut(&id).unwrap();
+            a.created_at = chrono::Utc::now() - chrono::Duration::days(60);
+            let clone = a.clone();
+            s.persist_assembly(&clone).unwrap();
+        };
+
+        let pers_vencida = state.create_assembly("Pers vieja".into(), QuoteType::Personalizado);
+        forzar_caducidad(&mut state, pers_vencida.id);
+        let pre_vencida = state.create_assembly("Pre vieja".into(), QuoteType::Preensamble);
+        forzar_caducidad(&mut state, pre_vencida.id);
+        let vigente = state.create_assembly("Vigente".into(), QuoteType::Personalizado);
+        let fab_vieja = state.create_assembly("Fab vieja".into(), QuoteType::Personalizado);
+        forzar_caducidad(&mut state, fab_vieja.id);
+        state.set_fabrication(fab_vieja.id, true).unwrap();
+
+        let n = state.archive_expired_assemblies().unwrap();
+        assert_eq!(n, 1, "solo la personalizada vencida");
+        assert!(state.assembly(pers_vencida.id).unwrap().archived_at.is_some());
+        assert!(state.assembly(pre_vencida.id).unwrap().archived_at.is_none());
+        assert!(state.assembly(vigente.id).unwrap().archived_at.is_none());
+        assert!(state.assembly(fab_vieja.id).unwrap().archived_at.is_none());
+
+        // Segunda corrida: ya no queda nada por archivar.
+        assert_eq!(state.archive_expired_assemblies().unwrap(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Una cotización con nota emitida no se borra; sin nota se borra con
+    /// sus partidas.
+    #[test]
+    fn delete_rejects_assembly_with_sale_note() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let con_nota = complete_assembly(&mut state);
+        state.assign_quote_number(con_nota).unwrap();
+        let nota = crate::domain::sale::SaleNoteRecord {
+            number: state.next_sale_note_number(),
+            quote_number: None,
+            assembly_id: Some(con_nota),
+            direct_quote_id: None,
+            created_at: chrono::Utc::now(),
+            lines: vec![],
+        };
+        state.record_sale_note(nota).unwrap();
+        let err = state.delete_assembly(con_nota).unwrap_err();
+        assert_eq!(
+            err,
+            "Esta cotización ya tiene nota de venta emitida y no se puede borrar."
+        );
+        assert!(state.assembly(con_nota).is_some(), "sigue ahí");
+
+        // Sin nota se borra con sus partidas.
+        let sin_nota = complete_assembly(&mut state);
+        let id = sin_nota;
+        assert_eq!(state.delete_assembly(id).unwrap(), true);
+        assert!(state.assembly(id).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Archivada y vencida bloquean confirmar, asignar folio y emitir nota;
+    /// los rechazos no queman folios.
+    #[test]
+    fn archived_and_caducada_block_confirm_folio_and_note() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let nota = |n: String, id: Uuid| crate::domain::sale::SaleNoteRecord {
+            number: n,
+            quote_number: None,
+            assembly_id: Some(id),
+            direct_quote_id: None,
+            created_at: chrono::Utc::now(),
+            lines: vec![],
+        };
+        let forzar_caducidad = |s: &mut AppState, id: Uuid| {
+            let a = s.assemblies.get_mut(&id).unwrap();
+            a.created_at = chrono::Utc::now() - chrono::Duration::days(60);
+            let clone = a.clone();
+            s.persist_assembly(&clone).unwrap();
+        };
+
+        let archivada = complete_assembly(&mut state);
+        state.archive_assembly(archivada, true).unwrap();
+        let vencida = complete_assembly(&mut state);
+        forzar_caducidad(&mut state, vencida);
+
+        for (id, esperado) in [(archivada, "archivada"), (vencida, "vencida")] {
+            let err = state.confirm_assembly(id).unwrap_err();
+            assert!(err.contains(esperado), "{esperado}: {err}");
+            let err = state.assign_quote_number(id).unwrap_err();
+            assert!(err.contains(esperado), "{esperado}: {err}");
+            let numero = state.next_sale_note_number();
+            let err = state.record_sale_note(nota(numero, id)).unwrap_err();
+            assert!(err.contains(esperado), "{esperado}: {err}");
+        }
+
+        // Los rechazos no quemaron folios: la primera vigente obtiene -1.
+        let buena = state.create_assembly("Buena".into(), QuoteType::Personalizado);
+        let folio = state.assign_quote_number(buena.id).unwrap();
+        assert!(folio.ends_with("-1"), "el contador no avanzó: {folio}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Archivada no se pone «En fabricación»; una vencida sí, y al
+    /// marcarla deja de estar vencida (regla de siempre).
+    #[test]
+    fn archived_blocks_fabrication_but_caducada_does_not() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let archivada = state.create_assembly("Arch".into(), QuoteType::Personalizado);
+        state.archive_assembly(archivada.id, true).unwrap();
+        let err = state.set_fabrication(archivada.id, true).unwrap_err();
+        assert!(err.contains("archivada"), "{err}");
+
+        let vencida = state.create_assembly("Venc".into(), QuoteType::Personalizado);
+        let clone = {
+            let a = state.assemblies.get_mut(&vencida.id).unwrap();
+            a.created_at = chrono::Utc::now() - chrono::Duration::days(60);
+            a.clone()
+        };
+        state.persist_assembly(&clone).unwrap();
+        let today = chrono::Local::now().date_naive();
+        assert_eq!(
+            state.assembly(vencida.id).unwrap().status(today),
+            assembly::QuoteStatus::Caducada
+        );
+        state.set_fabrication(vencida.id, true).unwrap();
+        assert_eq!(
+            state.assembly(vencida.id).unwrap().status(today),
+            assembly::QuoteStatus::EnFabricacion,
+            "en fabricación deja de estar vencida"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Las individuales archivadas salen de la lista, se restauran, y su
+    /// folio y su nota se rechazan.
+    #[test]
+    fn archived_direct_quotes_leave_the_list_and_block_their_note() {
+        let dir = temp_dir();
+        let mut state = AppState::load(Some(SEED), dir.clone());
+        let psu = state.find_by_sku("PSU-650-TEST").unwrap();
+        let dq = state.create_direct_quote(Some("Cliente".into()), None);
+        state.set_direct_quote_item(dq.id, psu.id, 1).unwrap();
+
+        let archivada = state.archive_direct_quote(dq.id, true).unwrap();
+        assert!(archivada.archived_at.is_some());
+        assert_eq!(state.direct_quotes(false).len(), 0);
+        assert_eq!(state.direct_quotes(true).len(), 1);
+
+        let err = state.assign_direct_quote_number(dq.id).unwrap_err();
+        assert!(err.contains("archivada"), "{err}");
+        let numero = state.next_sale_note_number();
+        let err = state
+            .record_sale_note(crate::domain::sale::SaleNoteRecord {
+                number: numero,
+                quote_number: None,
+                assembly_id: None,
+                direct_quote_id: Some(dq.id),
+                created_at: chrono::Utc::now(),
+                lines: vec![],
+            })
+            .unwrap_err();
+        assert!(err.contains("archivada"), "{err}");
+
+        // Restaurar: sin fecha y con su contenido.
+        let restaurada = state.archive_direct_quote(dq.id, false).unwrap();
+        assert_eq!(restaurada.archived_at, None);
+        assert_eq!(state.direct_quotes(false).len(), 1);
+        assert_eq!(restaurada.items.len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
