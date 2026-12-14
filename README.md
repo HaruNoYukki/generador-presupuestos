@@ -10,7 +10,7 @@
 ![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=3b4252)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
 ![SQLite](https://img.shields.io/badge/SQLite-WAL%20·%203FN-003B57?logo=sqlite&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-201%20%E2%9C%94-3FB950)
+![Tests](https://img.shields.io/badge/tests-217%20%E2%9C%94-3FB950)
 ![Licencia](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?logo=gnu&logoColor=white)
 
 Aplicación de escritorio para cotizar y vender computadoras armadas **y
@@ -288,6 +288,12 @@ flowchart LR
     end
 ```
 
+> Los meses sin intereses se **apagan** en Ajustes → Cotización dejando la
+> casilla «Ofrecer meses sin intereses» sin marca (o destildando todos los
+> plazos): entonces la hoja va al **precio base de Ganancias, en un solo
+> pago**, sin descuento de contado ni redondeo, y las notas solo ofrecen
+> «De contado».
+
 - **Tipo de cambio**: USD→MXP con el T.C **redondeado hacia arriba al
   entero** (18.52 → 19). El T.C de referencia es siempre **el más elevado**
   entre las listas importadas.
@@ -324,17 +330,36 @@ flowchart LR
   iguales, sin intereses; de contado se descuenta ese mismo `c` y queda el
   precio base de Ganancias. Para que el descuento regrese exacto al precio
   base, este se carga **dividiendo** entre `1 − c` (con 6%: recargo de
-  +6.38% y descuento de 6%). Opcionalmente (**Ajustes → Cotización**) el
+  +6.38% y descuento de 6%). Con el interruptor apagado (sin plazos
+  activos) no hay carga ni descuento: la hoja va al precio base en un solo
+  pago. Opcionalmente (**Ajustes → Cotización**) el
   precio final con MSI se **redondea a la centena superior** (ej. `$9,056 →
   $9,100`), prorrateado entre los renglones y manteniendo el porcentaje
   exacto del descuento de contado sobre el total redondeado; se puede
   aplicar a **preensambles**, a **personalizados** o a **ambos** (las
-  ventas individuales no se redondean). Se configura
-  en **Ajustes → Cotización**: comisión mensual, plazos (3, 6, 9, 12 y 18
-  meses; 3 y 6 encendidos de fábrica), razón social, RFC y trato (tú/usted).
+  ventas individuales no se redondean); el redondeo solo aplica con meses
+  activos. Se configura
+  en **Ajustes → Cotización**: interruptor de meses sin intereses,
+  comisión mensual (admite 0 %), plazos (3, 6, 9, 12 y 18
+  meses; 3 y 6 encendidos de fábrica; sin plazos = apagados), razón
+  social, RFC y trato (tú/usted).
   El PDF pagina por bloques con pie y numeración; las hojas cortas se
   compactan para caber en una página. Piezas usadas: marca por partida con
   garantía de 6 meses.
+- **Módulos de la descripción y promociones**: los bloques que la hoja
+  imprime después de los precios son editables en **Ajustes → Cotización →
+  Módulos de la descripción**. Hay cinco fijos (**Qué incluye, Cómo pagar,
+  Tiempo de entrega, Vigencia, Garantía**) —se pueden apagar y editar,
+  pero no quitar— y hasta 10 módulos propios con título, alcance (todas /
+  solo equipos / solo productos), formato (viñetas o párrafos) y textos
+  por variante y trato. Marcas dentro de los textos: `{garantia}` y
+  `{garantia_corta}` toman el plazo de la **promoción vigente de 2 años de
+  garantía en equipos armados** (encendida de fábrica; apagada dicen
+  «1 año (365 días naturales)» y «1 año»; los productos sueltos siempre
+  dicen 365 días), `{solo-msi}` al inicio de línea solo sale con meses sin
+  intereses activos, y `{tabla}` marca dónde va la tabla de pagos (solo en
+  «Cómo pagar»). Con los cinco módulos de fábrica y la promoción
+  encendida, la hoja es idéntica a la de siempre.
 - **Notas de venta**: número propio DDMMAAAA-NC, ligadas a su cotización
   con precios coincidentes; un renglón por unidad con su número de serie;
   exportación a PDF y PNG con tipografía única monospace. El **importe se
