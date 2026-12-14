@@ -148,7 +148,7 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
       id: 'quote-sheet',
       folio: asm.quote_number,
       cliente: asm.client_name,
-      atiende: asm.name,
+      atiende: asm.attended_by,
       renglones: renglonesHoja,
       precio,
       settings,
@@ -180,13 +180,14 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
       return;
     }
 
-    // Cliente de la hoja: sale en el encabezado («Para:») y hace falta para
-    // exportar. Los personalizados ya lo traen del alta.
+    // Cliente y Atiende con rótulo (propuesta `?vista=cotizacion`): el
+    // cliente sale como «Para:» y hace falta para exportar; atiende como
+    // «Atiende:». Cada uno se guarda al cambiar, solo si cambió.
     const cliente = el('input', {
       class: 'input q-cliente',
-      placeholder: 'Cliente para esta cotización',
+      placeholder: asm.quote_type === 'preensamble' ? 'Cliente para esta hoja' : 'Cliente para esta cotización',
       value: asm.client_name ?? '',
-      title: 'Sale en el encabezado de la hoja («Para:»). Es necesario para exportar.',
+      title: 'Se imprime como «Para:». Es necesario para exportar.',
     }) as HTMLInputElement;
     cliente.addEventListener('change', async () => {
       const actual = selected();
@@ -201,6 +202,48 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
         flash(String(e));
       }
     });
+    const atiendeInput = el('input', {
+      class: 'input q-cliente',
+      placeholder: 'Quién atiende',
+      value: asm.attended_by ?? '',
+      title: 'Se imprime como «Atiende:».',
+    }) as HTMLInputElement;
+    atiendeInput.addEventListener('change', async () => {
+      const actual = selected();
+      if (!actual) return;
+      const valor = atiendeInput.value.trim();
+      if (valor === (actual.attended_by ?? '')) return;
+      try {
+        await api.setAssemblyAttendedBy(actual.id, valor);
+        await deps.onChanged?.();
+        await load();
+      } catch (e) {
+        flash(String(e));
+      }
+    });
+    // Decisión D: una personalizada vieja sin cliente ofrece usar su nombre
+    // anterior como cliente. Al usarlo, el nombre pasa a Cliente y la
+    // referencia queda vacía.
+    const nombreAnterior: HTMLElement | null = asm.quote_type === 'personalizado'
+      && (asm.client_name ?? '').trim() === ''
+      && asm.name.trim() !== ''
+      ? el('p', { class: 'muted small' },
+          `Nombre anterior: «${asm.name}» · `,
+          (() => {
+            const btn = el('button', { class: 'btn btn-outline btn-xs' }, 'Usarlo como cliente');
+            btn.addEventListener('click', () => runBusy(btn, async () => {
+              try {
+                await api.setAssemblyClient(asm.id, asm.name);
+                await api.renameAssembly(asm.id, '');
+                await deps.onChanged?.();
+                await load();
+              } catch (e) {
+                flash(String(e));
+              }
+            }));
+            return btn;
+          })())
+      : null;
 
     const numberBtn = el('button', { class: 'btn btn-outline' },
       quoteNumber()
@@ -247,7 +290,8 @@ export function createQuoteView(deps: QuoteViewDeps): HTMLElement {
     const conMeses = precio.pagos.length > 0;
     view.replaceChildren(
       el('div', { class: 'toolbar' },
-        cliente, numberBtn, pdfBtn, pngBtn, typeChip(asm.quote_type)),
+        cliente, atiendeInput, numberBtn, pdfBtn, pngBtn, typeChip(asm.quote_type)),
+      ...(nombreAnterior ? [nombreAnterior] : []),
       el('p', { class: 'muted small' },
         conMeses
           ? (parseFloat(precio.ajuste_redondeo) > 0

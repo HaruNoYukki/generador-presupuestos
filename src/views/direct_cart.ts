@@ -191,6 +191,11 @@ export function createDirectCartView(deps: DirectCartDeps): HTMLElement {
       class: 'input',
       placeholder: 'Nombre del cliente (p. ej. María López)',
     }) as HTMLInputElement;
+    // Atiende prellenado con el valor de Ajustes (si falla, vacío).
+    const atiende = el('input', { class: 'input', placeholder: 'Quién atiende' }) as HTMLInputElement;
+    void api.getQuoteSettings().then((cfg) => {
+      atiende.value = cfg.attended_by;
+    }).catch(() => {});
     const btn = el('button', {
       class: 'btn btn-primary', disabled: true,
     }, 'Escribe el nombre del cliente…') as HTMLButtonElement;
@@ -204,7 +209,7 @@ export function createDirectCartView(deps: DirectCartDeps): HTMLElement {
       if (cliente.value.trim() === '' || creando) return;
       creando = true;
       try {
-        const quote = await api.createDirectQuote(cliente.value.trim());
+        const quote = await api.createDirectQuote(cliente.value.trim(), atiende.value);
         deps.onChanged?.();
         closeModal();
         await loadQuotes(quote.id);
@@ -216,6 +221,12 @@ export function createDirectCartView(deps: DirectCartDeps): HTMLElement {
     btn.addEventListener('click', () => runBusy(btn, create));
     modal('Nueva cotización individual', el('div', { class: 'form' },
       el('div', { class: 'form-row' }, el('label', {}, 'Cliente', cliente)),
+      el('div', { class: 'form-row' },
+        el('label', {},
+          'Atiende',
+          el('span', { class: 'muted small' },
+            ' Se imprime bajo «Atiende:». Viene de Ajustes y lo puedes cambiar aquí.'),
+          atiende)),
       el('div', { class: 'form-actions' }, btn),
     ));
   }

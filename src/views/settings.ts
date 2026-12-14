@@ -688,8 +688,8 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
       el('option', { value: 'tu', selected: cfg.trato === 'tu' }, 'tú'),
       el('option', { value: 'usted', selected: cfg.trato === 'usted' }, 'usted'),
     ) as HTMLSelectElement;
-    // Quién atiende por defecto en las cotizaciones individuales (flujo de
-    // ventas); vacío = la hoja lo deja en blanco hasta capturarlo.
+    // Quién atiende por defecto en TODAS las cotizaciones: se copia al
+    // crear cada una; vacío = la hoja lo deja en blanco hasta capturarlo.
     const atiende = el('input', {
       class: 'input',
       value: cfg.attended_by,
@@ -918,7 +918,11 @@ export function createSettingsView(onChanged: () => void | Promise<void>): HTMLE
         el('div', { class: 'form-row' }, el('label', {}, 'RFC', rfc)),
         el('div', { class: 'form-row' }, el('label', {}, 'Trato al cliente', trato)),
         el('div', { class: 'form-row' },
-          el('label', {}, 'Atiende por defecto (cotizaciones individuales)', atiende)),
+          el('label', {},
+            'Atiende por defecto (todas las cotizaciones)',
+            el('span', { class: 'muted small' },
+              ' Se copia a cada cotización al crearla; puedes cambiarlo en el paso Cotización.'),
+            atiende)),
       ),
       msg,
       el('div', { class: 'form-actions' }, save),

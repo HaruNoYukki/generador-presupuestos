@@ -110,13 +110,13 @@ export function createDirectQuoteView(deps: DirectQuoteViewDeps): HTMLElement {
       return;
     }
 
-    // Cliente y quién atiende: salen en el encabezado de la hoja. El cliente
-    // hace falta para exportar.
+    // Cliente y Atiende con rótulo (propuesta): el cliente sale como
+    // «Para:» y hace falta para exportar; atiende como «Atiende:».
     const cliente = el('input', {
       class: 'input q-cliente',
       placeholder: 'Cliente para esta cotización',
       value: quote.client_name ?? '',
-      title: 'Sale en el encabezado de la hoja («Para:»). Es necesario para exportar.',
+      title: 'Se imprime como «Para:». Es necesario para exportar.',
     }) as HTMLInputElement;
     cliente.addEventListener('change', async () => {
       if (!selected()) return;
@@ -132,12 +132,14 @@ export function createDirectQuoteView(deps: DirectQuoteViewDeps): HTMLElement {
       class: 'input q-cliente',
       placeholder: 'Quién atiende',
       value: quote.attended_by ?? '',
-      title: 'Sale en el encabezado de la hoja («Atiende:»).',
+      title: 'Se imprime como «Atiende:».',
     }) as HTMLInputElement;
     atiende.addEventListener('change', async () => {
       if (!selected()) return;
+      const valor = atiende.value.trim();
+      if (valor === (quote.attended_by ?? '')) return;
       try {
-        await api.setDirectQuoteAttendedBy(selected()!.id, atiende.value);
+        await api.setDirectQuoteAttendedBy(selected()!.id, valor);
         await deps.onChanged?.();
         await load();
       } catch (e) {

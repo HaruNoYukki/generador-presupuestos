@@ -26,7 +26,8 @@ export interface RenglonHoja {
 export interface OpcionesHoja {
   folio: string | null;
   cliente: string | null;
-  /** Quién atiende; en los ensambles es el nombre del ensamble. */
+  /** Quién atiende (se imprime bajo «Atiende:»); viene de la cotización
+   *  y el valor vacío imprime «—». */
   atiende: string | null;
   renglones: RenglonHoja[];
   precio: PrecioLista;
