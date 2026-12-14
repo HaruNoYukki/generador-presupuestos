@@ -779,7 +779,7 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
       }
     }
     const summary = assemblies.find((a) => a.id === current!.id);
-    const caducada = summary?.status === 'caducada';
+    const caducadaAlAbrir = summary?.status === 'caducada';
     const id = current.id;
     const esPre = current.quote_type === 'preensamble';
 
@@ -816,7 +816,12 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
       runBtn.disabled = true;
       errorBox.textContent = '';
       const avisos: string[] = [];
+      let cambioCatalogo = false;
       try {
+        // El estado de la cotización se decide AL PULSAR, con la lista al
+        // momento (podría haber caducado desde que se abrió el asistente).
+        const lista = await api.listAssemblies();
+        const caducada = lista.find((a) => a.id === id)?.status === 'caducada';
         // La renovación de vigencia es EXCLUSIVA de los preensambles: en un
         // personalizado caducado se actualizan precios, pero sigue sin poder
         // venderse (no se renueva).
@@ -842,6 +847,7 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
             } else {
               statusLine.textContent = 'Importando lista de arroba…';
               await api.importCatalogXlsx(String(path));
+              cambioCatalogo = true;
             }
           } catch (e) {
             avisos.push(`arroba SIN actualizar (${String(e)}).`);
@@ -854,8 +860,13 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
         if (buckets.cva.length > 0) {
           statusLine.textContent = `Consultando el feed de CVA (${buckets.cva.length} SKU)…`;
           report = await api.refreshAssemblyFeed(id);
+          if (report.items.some((r) => r.found)) cambioCatalogo = true;
         } else {
           report = { items: [], skipped: 0, not_found: 0, out_of_stock: [] };
+        }
+        if (cambioCatalogo) {
+          statusLine.textContent = 'Recargando el catálogo…';
+          await deps.refreshComponents();
         }
         await loadAssemblies(id);
         renderReport(report, avisos);
@@ -909,9 +920,9 @@ export function createAssemblyView(deps: AssemblyViewDeps): HTMLElement {
 
     const body = el('div', { class: 'form' },
       el('p', { class: 'muted small' },
-        caducada && esPre
+        caducadaAlAbrir && esPre
           ? 'El preensamble está CADUCADO: se renovará la vigencia (nueva fecha de expiración) y deberás re-confirmarlo.'
-          : caducada
+          : caducadaAlAbrir
             ? 'Este personalizado está CADUCADO: se actualizan precios, pero no se puede vender. Genera uno nuevo.'
             : 'La cotización está vigente: solo se refrescan precios y existencias.'),
       el('div', { class: 'rate-rows' },
