@@ -10,7 +10,7 @@
 ![Tauri](https://img.shields.io/badge/Tauri-v2-24C8DB?logo=tauri&logoColor=3b4252)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
 ![SQLite](https://img.shields.io/badge/SQLite-WAL%20·%203FN-003B57?logo=sqlite&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-196%20%E2%9C%94-3FB950)
+![Tests](https://img.shields.io/badge/tests-201%20%E2%9C%94-3FB950)
 ![Licencia](https://img.shields.io/badge/licencia-GPL--3.0-A42E2B?logo=gnu&logoColor=white)
 
 Aplicación de escritorio para cotizar y vender computadoras armadas **y
@@ -396,6 +396,36 @@ docs/esquema.mmd    Diagrama de la base (Mermaid)
 docs/propuestas/    Maqueta de la hoja de cotización (HTML autocontenido)
 scripts/            extract_catalog.py (semilla JSON opcional)
 ```
+
+## ⚡ Rendimiento
+
+La app está pensada para responder al instante aunque el catálogo tenga
+miles de SKUs:
+
+- **Lista de productos ligera.** `list_components` manda renglones ligeros
+  (`ComponentRow`): sin código de barras, departamento, existencias por
+  almacén ni campos de corrección; las especificaciones viajan solo con
+  valor y el desglose de ofertas solo cuando hay más de una. Con la base
+  del usuario la lista pesa una fracción de los ≈16 MB del DTO completo.
+  El detalle completo (`get_component`) se pide solo al abrir el
+  formulario de producto.
+- **Guardar un producto recarga solo ese renglón**
+  (`get_component_row`); los importes, el cambio de T.C., los lotes de IA
+  y el mantenimiento siguen recargando el catálogo entero.
+- **Descargas sin candado.** El feed de CVA y el lote de IA siguen el
+  patrón *preparar → descargar → aplicar*: mientras baja la información,
+  la app sigue usable y puedes cambiar de apartado. La IA tiene un tope
+  de **90 s por llamada** para no colgar la app.
+- **Un clic, dos viajes.** Cada cambio en una cotización responde con
+  `assembly_tick`: cotización + validación + costo + lista en una sola
+  llamada, y las respuestas se ordenan por secuencia (gana la última que
+  se pidió).
+- **Catálogo paginado.** La tabla muestra 50 renglones por página con
+  pausa de 150 ms al teclear; la búsqueda y los filtros siguen aplicando
+  sobre todo el catálogo.
+- **Panel «Rendimiento»** en **Ajustes → Rendimiento**: últimas
+  operaciones de la app y de la interfaz con su duración (se reinicia al
+  cerrar). Si algo se siente lento, copia la tabla y mándala.
 
 ## 🧪 Tests
 
