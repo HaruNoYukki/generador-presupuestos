@@ -214,6 +214,14 @@ pub struct Assembly {
     /// plantilla y nacen sin cliente; se captura al generar la hoja.
     #[serde(default)]
     pub client_name: Option<String>,
+    /// Quién atiende esta cotización (se imprime bajo «Atiende:»). Al crear
+    /// se copia el valor de Ajustes → Cotización.
+    #[serde(default)]
+    pub attended_by: Option<String>,
+    /// Fecha de archivado: fuera de la lista principal y de los avisos; se
+    /// puede restaurar. `None` = no está archivada.
+    #[serde(default)]
+    pub archived_at: Option<DateTime<Utc>>,
     pub slots: BTreeMap<Slot, Vec<AssemblyItem>>,
 }
 
@@ -239,6 +247,8 @@ impl Assembly {
             quote_number: None,
             based_on: None,
             client_name: None,
+            attended_by: None,
+            archived_at: None,
             slots,
         }
     }
@@ -337,6 +347,14 @@ impl Assembly {
     /// equivale a sin cliente.
     pub fn set_client_name(&mut self, name: Option<String>) {
         self.client_name = name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self.touch();
+    }
+
+    /// Quién atiende esta cotización: recorta; vacío equivale a `None`.
+    pub fn set_attended_by(&mut self, attended_by: Option<String>) {
+        self.attended_by = attended_by
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
         self.touch();

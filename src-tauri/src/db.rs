@@ -169,7 +169,10 @@ fn migrate_to(conn: &Connection, target: Option<i64>) -> rusqlite::Result<()> {
     if version < 14 && 14 <= tope {
         migrate_v14_taxonomy(conn)?;
     }
-    conn.pragma_update(None, "user_version", target.unwrap_or(14))?;
+    if version < 15 && 15 <= tope {
+        migrate_v15_cotizaciones(conn)?;
+    }
+    conn.pragma_update(None, "user_version", target.unwrap_or(15))?;
     Ok(())
 }
 
@@ -517,6 +520,40 @@ fn migrate_v14_taxonomy(conn: &Connection) -> rusqlite::Result<()> {
     if columna("product_offers", "supplier_key") == 0 {
         conn.execute_batch("ALTER TABLE product_offers ADD COLUMN supplier_key TEXT;")?;
     }
+    Ok(())
+}
+
+/// v15: quién atiende cada cotización de ensamble y la fecha de archivado
+/// (ensambles y cotizaciones individuales). Las cotizaciones existentes
+/// copian el valor de «Atiende por defecto» de Ajustes; las individuales ya
+/// traían su `attended_by` propio desde v12.
+fn migrate_v15_cotizaciones(conn: &Connection) -> rusqlite::Result<()> {
+    let columna = |tabla: &str, nombre: &str| -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = ?2",
+            params![tabla, nombre],
+            |r| r.get(0),
+        )
+        .unwrap_or(0)
+    };
+    if columna("assemblies", "attended_by") == 0 {
+        conn.execute("ALTER TABLE assemblies ADD COLUMN attended_by TEXT;", [])?;
+    }
+    if columna("assemblies", "archived_at") == 0 {
+        conn.execute("ALTER TABLE assemblies ADD COLUMN archived_at TEXT;", [])?;
+    }
+    if columna("direct_quotes", "archived_at") == 0 {
+        conn.execute("ALTER TABLE direct_quotes ADD COLUMN archived_at TEXT;", [])?;
+    }
+    // Quién atiende en las cotizaciones existentes: el valor de Ajustes.
+    let llave = crate::domain::quote::KEY_ATIENDE;
+    conn.execute(
+        "UPDATE assemblies
+            SET attended_by = (SELECT NULLIF(TRIM(value), '')
+                                 FROM settings WHERE key = ?1)
+          WHERE attended_by IS NULL",
+        params![llave],
+    )?;
     Ok(())
 }
 
@@ -2388,8 +2425,9 @@ pub fn upsert_assembly(conn: &Connection, a: &Assembly) -> rusqlite::Result<()> 
     {
         let mut up = tx.prepare_cached(
             "INSERT INTO assemblies (id, name, created_at, updated_at, confirmed_at,
-                quote_type, in_fabrication, quote_number, based_on, client_name)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+                quote_type, in_fabrication, quote_number, based_on, client_name,
+                attended_by, archived_at)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
              ON CONFLICT(id) DO UPDATE SET
                 name = excluded.name,
                 created_at = excluded.created_at,
@@ -2399,7 +2437,9 @@ pub fn upsert_assembly(conn: &Connection, a: &Assembly) -> rusqlite::Result<()> 
                 in_fabrication = excluded.in_fabrication,
                 quote_number = excluded.quote_number,
                 based_on = excluded.based_on,
-                client_name = excluded.client_name",
+                client_name = excluded.client_name,
+                attended_by = excluded.attended_by,
+                archived_at = excluded.archived_at",
         )?;
         up.execute(params![
             a.id.to_string(),
@@ -2412,6 +2452,8 @@ pub fn upsert_assembly(conn: &Connection, a: &Assembly) -> rusqlite::Result<()> 
             a.quote_number,
             a.based_on,
             a.client_name,
+            a.attended_by,
+            a.archived_at.map(|d| d.to_rfc3339()),
         ])?;
         let mut del = tx.prepare_cached(
             "DELETE FROM assembly_items WHERE assembly_id = ?1",
@@ -2445,7 +2487,8 @@ pub fn load_assemblies(conn: &Connection) -> rusqlite::Result<Vec<Assembly>> {
     let mut assemblies = BTreeMap::new();
     let mut stmt = conn.prepare(
         "SELECT id, name, created_at, updated_at, confirmed_at, quote_type,
-                in_fabrication, quote_number, based_on, client_name
+                in_fabrication, quote_number, based_on, client_name,
+                attended_by, archived_at
          FROM assemblies ORDER BY updated_at DESC",
     )?;
     let rows = stmt.query_map([], |row| {
@@ -2453,6 +2496,8 @@ pub fn load_assemblies(conn: &Connection) -> rusqlite::Result<Vec<Assembly>> {
         let updated: String = row.get("updated_at")?;
         let confirmed: Option<String> = row.get("confirmed_at")?;
         let quote_type: String = row.get("quote_type")?;
+        // RFC 3339; una fecha ilegible equivale a no archivada.
+        let archived_at: Option<String> = row.get("archived_at")?;
         Ok((
             row.get::<_, String>("id")?,
             Assembly {
@@ -2473,6 +2518,10 @@ pub fn load_assemblies(conn: &Connection) -> rusqlite::Result<Vec<Assembly>> {
                 quote_number: row.get("quote_number")?,
                 based_on: row.get("based_on")?,
                 client_name: row.get("client_name")?,
+                attended_by: row.get("attended_by")?,
+                archived_at: archived_at
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
+                    .map(|d| d.with_timezone(&chrono::Utc)),
                 slots: BTreeMap::new(),
             },
         ))
@@ -2526,15 +2575,16 @@ pub fn load_assemblies(conn: &Connection) -> rusqlite::Result<Vec<Assembly>> {
 fn write_direct_quote(conn: &Connection, q: &DirectQuote) -> rusqlite::Result<()> {
     let mut up = conn.prepare_cached(
         "INSERT INTO direct_quotes (id, quote_number, client_name, attended_by,
-            note_number, created_at, updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7)
+            note_number, created_at, updated_at, archived_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
          ON CONFLICT(id) DO UPDATE SET
             quote_number = excluded.quote_number,
             client_name = excluded.client_name,
             attended_by = excluded.attended_by,
             note_number = excluded.note_number,
             created_at = excluded.created_at,
-            updated_at = excluded.updated_at",
+            updated_at = excluded.updated_at,
+            archived_at = excluded.archived_at",
     )?;
     up.execute(params![
         q.id.to_string(),
@@ -2544,6 +2594,7 @@ fn write_direct_quote(conn: &Connection, q: &DirectQuote) -> rusqlite::Result<()
         q.note_number,
         q.created_at.to_rfc3339(),
         q.updated_at.to_rfc3339(),
+        q.archived_at.map(|d| d.to_rfc3339()),
     ])?;
     let mut del = conn.prepare_cached("DELETE FROM direct_quote_items WHERE quote_id = ?1")?;
     del.execute(params![q.id.to_string()])?;
@@ -2580,12 +2631,14 @@ pub fn load_direct_quotes(conn: &Connection) -> rusqlite::Result<Vec<DirectQuote
     let mut quotes = BTreeMap::new();
     let mut stmt = conn.prepare(
         "SELECT id, quote_number, client_name, attended_by, note_number,
-                created_at, updated_at
+                created_at, updated_at, archived_at
          FROM direct_quotes ORDER BY updated_at DESC",
     )?;
     let rows = stmt.query_map([], |row| {
         let created: String = row.get("created_at")?;
         let updated: String = row.get("updated_at")?;
+        // RFC 3339; una fecha ilegible equivale a no archivada.
+        let archived_at: Option<String> = row.get("archived_at")?;
         let id = uuid::Uuid::parse_str(&row.get::<_, String>("id")?).unwrap_or_default();
         Ok((
             id,
@@ -2602,6 +2655,9 @@ pub fn load_direct_quotes(conn: &Connection) -> rusqlite::Result<Vec<DirectQuote
                     .map(|d| d.with_timezone(&chrono::Utc))
                     .unwrap_or_default(),
                 items: Vec::new(),
+                archived_at: archived_at
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
+                    .map(|d| d.with_timezone(&chrono::Utc)),
             },
         ))
     })?;
@@ -2851,6 +2907,17 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let c = Connection::open(dir.join(DB_FILE)).unwrap();
         migrate_to(&c, Some(13)).unwrap();
+        let _ = std::thread::spawn(move || drop(dir));
+        c
+    }
+
+    /// Conexión cruda a una base detenida en v14 (sin quién atiende ni
+    /// fecha de archivado) para probar la migración v15.
+    fn conn_v14() -> Connection {
+        let dir = std::env::temp_dir().join(format!("genpresu-db-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let c = Connection::open(dir.join(DB_FILE)).unwrap();
+        migrate_to(&c, Some(14)).unwrap();
         let _ = std::thread::spawn(move || drop(dir));
         c
     }
@@ -3466,7 +3533,7 @@ mod tests {
         let version: i64 = c
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 14);
+        assert_eq!(version, 15);
         let ensambles: i64 = c
             .query_row("SELECT COUNT(*) FROM assemblies", [], |r| r.get(0))
             .unwrap();
@@ -3539,18 +3606,18 @@ mod tests {
         let version: i64 = c
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 14);
+        assert_eq!(version, 15, "migrar desde v13 llega a la versión actual");
 
         migrate_to(&c, None).unwrap();
         assert_eq!(columnas("products", "subcategory"), 1, "migrar dos veces no duplica la columna");
         assert_eq!(columnas("product_offers", "supplier_key"), 1);
 
-        // Una base nueva arranca directamente en 14.
+        // Una base nueva arranca directamente en la versión actual.
         let nueva = conn();
         let version: i64 = nueva
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(version, 14);
+        assert_eq!(version, 15);
     }
 
     /// Lo ya guardado recibe la subcategoría propia de su tipo, con los 16
@@ -3619,6 +3686,119 @@ mod tests {
             .unwrap();
         migrate_to(&c, None).unwrap();
         assert_eq!(subcategory_guardada(&c, "MIG-0"), "mice");
+    }
+
+    /// La migración v15 agrega quién atiende y la fecha de archivado; las
+    /// cotizaciones existentes copian el «Atiende por defecto» de Ajustes
+    /// (vacío o ausente queda en `None`) y conservan sus partidas.
+    #[test]
+    fn migracion_v15_agrega_atiende_y_archivado() {
+        let c = conn_v14();
+        c.execute(
+            "INSERT INTO assemblies (id, name, created_at, updated_at, quote_type)
+             VALUES ('a-1', 'Cotización vieja', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'personalizado')",
+            [],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO assembly_items (assembly_id, slot, component_id, quantity, used)
+             VALUES ('a-1', 'psu', '11111111-1111-1111-1111-111111111111', 1, 0)",
+            [],
+        )
+        .unwrap();
+        set_setting(&c, "empresa_atiende", "  Haru ").unwrap();
+        migrate_to(&c, None).unwrap();
+        let version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 15);
+        let columna = |nombre: &str| -> i64 {
+            c.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('assemblies') WHERE name = ?1",
+                params![nombre],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(columna("attended_by"), 1);
+        assert_eq!(columna("archived_at"), 1);
+        let columna = |nombre: &str| -> i64 {
+            c.query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('direct_quotes') WHERE name = ?1",
+                params![nombre],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(columna("archived_at"), 1);
+
+        let asms = load_assemblies(&c).unwrap();
+        assert_eq!(asms.len(), 1);
+        assert_eq!(asms[0].attended_by.as_deref(), Some("Haru"), "recortado del ajuste");
+        assert_eq!(asms[0].archived_at, None);
+        assert_eq!(asms[0].items(Slot::Psu).len(), 1, "conserva sus partidas");
+
+        // Con el ajuste vacío o ausente, queda None.
+        let c = conn_v14();
+        c.execute(
+            "INSERT INTO assemblies (id, name, created_at, updated_at, quote_type)
+             VALUES ('a-2', 'Otra', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'personalizado')",
+            [],
+        )
+        .unwrap();
+        set_setting(&c, "empresa_atiende", "   ").unwrap();
+        migrate_to(&c, None).unwrap();
+        let asms = load_assemblies(&c).unwrap();
+        assert_eq!(asms[0].attended_by, None, "ajuste vacío queda None");
+
+        let c = conn_v14();
+        c.execute(
+            "INSERT INTO assemblies (id, name, created_at, updated_at, quote_type)
+             VALUES ('a-3', 'Tercera', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'preensamble')",
+            [],
+        )
+        .unwrap();
+        migrate_to(&c, None).unwrap();
+        let asms = load_assemblies(&c).unwrap();
+        assert_eq!(asms[0].attended_by, None, "ajuste ausente queda None");
+    }
+
+    /// Guardar y leer una cotización conserva quién atiende y la fecha de
+    /// archivado; quitar la fecha la borra de la base.
+    #[test]
+    fn assemblies_roundtrip_con_atiende_y_archivado() {
+        let dir = std::env::temp_dir().join(format!("genpresu-db-{}", Uuid::new_v4()));
+        let c = conn();
+        let mut asm = Assembly::new("Con atiende", crate::domain::assembly::QuoteType::Personalizado);
+        asm.set_attended_by(Some(" Haru ".into()));
+        asm.archived_at = Some(chrono::Utc::now());
+        upsert_assembly(&c, &asm).unwrap();
+        let leidos = load_assemblies(&c).unwrap();
+        assert_eq!(leidos.len(), 1);
+        assert_eq!(leidos[0].attended_by.as_deref(), Some("Haru"));
+        assert!(leidos[0].archived_at.is_some());
+
+        // Al guardar sin fecha, se quita.
+        asm.archived_at = None;
+        upsert_assembly(&c, &asm).unwrap();
+        let leidos = load_assemblies(&c).unwrap();
+        assert_eq!(leidos[0].archived_at, None);
+        let _ = dir;
+    }
+
+    /// Lo mismo para una cotización individual.
+    #[test]
+    fn direct_quotes_roundtrip_con_archivado() {
+        let c = conn();
+        let mut q = DirectQuote::new(Some("Cliente".into()), Some("Haru".into()));
+        q.archived_at = Some(chrono::Utc::now());
+        upsert_direct_quote(&c, &q).unwrap();
+        let leidos = load_direct_quotes(&c).unwrap();
+        assert_eq!(leidos.len(), 1);
+        assert!(leidos[0].archived_at.is_some());
+
+        q.archived_at = None;
+        upsert_direct_quote(&c, &q).unwrap();
+        let leidos = load_direct_quotes(&c).unwrap();
+        assert_eq!(leidos[0].archived_at, None);
     }
 
     /// Un renglón que nunca se clasificó (columna vacía, o con un código que

@@ -30,7 +30,7 @@ pub struct DirectQuote {
     /// Cliente al que va dirigida la hoja.
     #[serde(default)]
     pub client_name: Option<String>,
-    /// Quién atiende (los ensambles usan su nombre; aquí no lo hay).
+    /// Quién atiende la venta; se imprime bajo «Atiende:».
     #[serde(default)]
     pub attended_by: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -41,6 +41,10 @@ pub struct DirectQuote {
     /// Última nota de venta emitida a partir de esta cotización.
     #[serde(default)]
     pub note_number: Option<String>,
+    /// Fecha de archivado; `None` = no está archivada. Las individuales no
+    /// caducan: solo se archivan.
+    #[serde(default)]
+    pub archived_at: Option<DateTime<Utc>>,
 }
 
 /// Texto opcional sin espacios sobrantes; vacío equivale a `None`.
@@ -62,6 +66,7 @@ impl DirectQuote {
             updated_at: now,
             items: Vec::new(),
             note_number: None,
+            archived_at: None,
         }
     }
 
