@@ -493,6 +493,26 @@ select.input option, select.input optgroup { background: var(--background); colo
   border-radius: var(--radius-2xl);
   background: rgb(var(--c-slate-900) / 0.5);
 }
+
+/* Paginador del catálogo: conteo a la izquierda, controles a la derecha */
+.catalog-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.catalog-pager .pager-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.catalog-pager button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 .catalog-table { width: 100%; border-collapse: collapse; min-width: 900px; }
 .catalog-table th, .catalog-table td {
   text-align: left;
