@@ -39,14 +39,6 @@ export interface Money {
   currency: 'USD' | 'MXP';
 }
 
-export interface Stock {
-  a_cen: number;
-  ave_2: number;
-  cedis: number;
-  cmal: number;
-  gdl: number;
-}
-
 export interface Specs {
   socket?: string | null;
   includes_cooler?: boolean | null;
@@ -171,7 +163,6 @@ export interface Component {
   /** Precio de la MEJOR oferta (menor precio disponible). */
   price: Money;
   on_promotion: boolean;
-  stock: Stock;
   source: 'lista' | 'manual';
   specs: Specs;
   /** Proveedor de la mejor oferta: 'arroba' | 'cva' | 'manual'. */

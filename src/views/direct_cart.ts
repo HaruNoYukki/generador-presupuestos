@@ -113,10 +113,9 @@ export function createDirectCartView(deps: DirectCartDeps): HTMLElement {
     }
   }
 
-  /** Venta individual: se usan por igual Disp y Disp CD (CVA) y el stock
-   *  de CEN/AVE-2/CEDIS de arroba. */
+  /** Venta individual: la regla por sucursal vive en Rust. */
   function sellableStock(c: ComponentDto): number {
-    return c.stock_individual_total || c.stock.a_cen + c.stock.ave_2 + c.stock.cedis;
+    return c.stock_individual_total;
   }
 
   // ------------------------------------------------------------------
@@ -217,8 +216,8 @@ export function createDirectCartView(deps: DirectCartDeps): HTMLElement {
       if (!current) return;
       try {
         await api.deleteDirectQuote(current.id);
-        deps.onChanged?.();
         await loadQuotes();
+        await deps.onChanged?.();
       } catch (e) {
         const banner = el('p', { class: 'form-error confirm-msg' }, String(e));
         view.prepend(banner);

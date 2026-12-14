@@ -553,12 +553,13 @@ function asDto(c: SeedComponent): ComponentDto {
   const stockOverride = c.stock_override ?? null;
   const sellable = stockOverride ?? sellableBase;
   const price = c.price_override ?? c.price;
+  // Misma regla que Rust: el DTO no expone `stock` (solo totales y ofertas).
+  const { stock: _rawStock, ...rest } = c;
   return {
-    ...c,
+    ...rest,
     specs: c.specs ?? {},
     subcategory: c.subcategory_override ?? c.subcategory ?? subcategoryForKind(c.kind, c.specs ?? {}, c.description),
     price,
-    stock,
     supplier: c.supplier ?? 'arroba',
     offer_stocks: stock,
     stock_ensamble_total: sellable,
