@@ -135,6 +135,10 @@ MINIMOS_POR_AREA = {
     "Ciclo_de_vida": 10,
 }
 MINIMO_REQUISITOS = 95
+# Tarea 4: cada caso de uso realiza al menos un requisito; el plan espera
+# entre 22 y 28 casos.
+MINIMO_CASOS_DE_USO = 22
+CAMPOS_CASO_DE_USO = ("ACTORES", "PRECONDICIONES", "FLUJO_PRINCIPAL", "POSTCONDICIONES")
 
 
 class Verificador:
@@ -638,6 +642,32 @@ class Verificador:
     def resumen(self):
         """Lo que cada tarea vaya agregando al final del reporte."""
         self.requisitos_por_area()
+        self.casos_de_uso()
+
+    def casos_de_uso(self):
+        """Tarea 4 (V12): cada caso de uso realiza al menos un requisito."""
+        casos = [n for n in self.nodos if n["tipo"] == "CASO_DE_USO"]
+        if not casos:
+            return
+        requisitos = [n["uid"] for n in self.nodos if n["tipo"] == "REQUISITO"]
+        con_caso: set[str] = set()
+        for n in casos:
+            for campo in CAMPOS_CASO_DE_USO:
+                self.checar(bool(n["campos"].get(campo, "").strip()),
+                            f"{self.donde(n)}: {campo} vacío")
+            realizados = set()
+            for r in n["relaciones"]:
+                objetivo = self.por_uid.get(r.get("VALUE", ""))
+                if (r.get("ROLE") == "realiza" and objetivo is not None
+                        and objetivo["tipo"] in ("REQUISITO", "RNF")):
+                    realizados.add(objetivo["uid"])
+                    if objetivo["tipo"] == "REQUISITO":
+                        con_caso.add(objetivo["uid"])
+            self.checar(bool(realizados), f"V12: {self.donde(n)} no realiza ningún requisito")
+        print(f"Casos de uso: {len(casos)} · requisitos con caso de uso: "
+              f"{len(con_caso)} de {len(requisitos)}")
+        self.checar(len(casos) >= MINIMO_CASOS_DE_USO,
+                    f"hay {len(casos)} casos de uso y el plan espera al menos {MINIMO_CASOS_DE_USO}")
 
     def requisitos_por_area(self):
         """Tarea 3: conteo de requisitos por área contra los mínimos del plan."""

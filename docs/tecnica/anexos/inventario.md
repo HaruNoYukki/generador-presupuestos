@@ -15,7 +15,7 @@ Lo que el script encontró en el fuente, sin interpretarlo. Es el listado contra
 | Direcciones de red en el fuente | 6 |
 | Vistas `create…View` | 9 |
 | Archivos fuente | 52 |
-| Líneas de fuente | 36162 |
+| Líneas de fuente | 36192 |
 
 ## Comandos Tauri
 
@@ -579,7 +579,7 @@ Archivos de `src-tauri/src/`, `src/` y `scripts/` con `.rs`, `.ts`, `.css`, `.ht
 | Archivo | Líneas |
 |---|---|
 | `scripts/docs/inventario.py` | 845 |
-| `scripts/docs/verificar_docs.py` | 668 |
+| `scripts/docs/verificar_docs.py` | 698 |
 | `scripts/extract_catalog.py` | 248 |
 | `src-tauri/src/ai.rs` | 72 |
 | `src-tauri/src/catalog/mod.rs` | 421 |

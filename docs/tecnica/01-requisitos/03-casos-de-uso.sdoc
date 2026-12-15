@@ -1,0 +1,1987 @@
+[DOCUMENT]
+MID: cu
+TITLE: Casos de uso
+UID: DOC-CU
+OPTIONS:
+  MARKUP: HTML
+
+[GRAMMAR]
+IMPORT_FROM_FILE: @g
+
+[[SECTION]]
+TITLE: 1. Actores y contexto
+
+[TEXT]
+STATEMENT: >>>
+<p>Este documento dice qué hace el usuario con la aplicación, paso a paso. Cada caso nombra en <code>FUENTE</code> la vista que lo impulsa y los comandos que usa, y en su relación <code>realiza</code> los requisitos de [LINK: DOC-SRS] que hace realidad. Los requisitos se dicen una sola vez allí; aquí solo se recorren.</p>
+<p><strong>Quién interviene.</strong> Los actores son los de la especificación de requisitos:</p>
+<table>
+<thead>
+<tr><th>Actor</th><th>Tipo</th><th>Qué hace en el sistema</th></tr>
+</thead>
+<tbody>
+<tr><td>Vendedor</td><td>Principal. Es quien cotiza y vende.</td><td>Cuida el catálogo, arma equipos, calcula precios, entrega hojas de cotización, registra ventas con notas de venta y ajusta la aplicación. Es el único usuario: no hay inicio de sesión ni roles.</td></tr>
+<tr><td>Feed XML de CVA</td><td>Secundario</td><td>Servicio en línea al que la aplicación pide artículos por grupo, por código o por clave. Solo se usa con número de cliente configurado; el catálogo completo responde de 19:01 a 08:59.</td></tr>
+<tr><td>Servicio de Z.ai</td><td>Secundario</td><td>Recibe lotes de títulos de productos y devuelve títulos normalizados. Es opcional: solo se usa si hay clave API guardada.</td></tr>
+<tr><td>Cliente</td><td>Fuera del sistema</td><td>No usa la aplicación. Recibe la hoja de la cotización y la nota de venta; su nombre se imprime bajo «Para:».</td></tr>
+</tbody>
+</table>
+<p>La figura 1 muestra dónde entra cada actor: el vendedor usa los cinco grupos de funciones; el feed de CVA y el servicio de Z.ai solo alimentan el catálogo, y el catálogo alimenta a los dos flujos de cotización.</p>
+<pre class="mermaid">
+flowchart LR
+  U["Vendedor"]
+  C["Feed XML de CVA"]
+  Z["Servicio de Z.ai"]
+  CAT["Importar listas y cuidar el catálogo"]
+  ENS["Cotizar un equipo armado"]
+  VEN["Vender productos sueltos"]
+  ADM["Administrar cotizaciones"]
+  CFG["Ajustar la aplicación"]
+  DB[("Catálogo")]
+  DOC["Hoja y nota de venta en PDF o PNG"]
+  U --> CAT
+  U --> ENS
+  U --> VEN
+  U --> ADM
+  U --> CFG
+  C -. "publica precios y existencias" .-> CAT
+  Z -. "normaliza títulos" .-> CAT
+  CAT --> DB
+  DB --> ENS
+  DB --> VEN
+  ENS --> DOC
+  VEN --> DOC
+  CFG -.-> ENS
+  CFG -.-> VEN
+</pre>
+<p><em>Figura 1. Actores y grupos de funciones de la aplicación.</em></p>
+<<<
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 2. Casos de uso
+
+[TEXT]
+STATEMENT: >>>
+<p>Hay 28 casos de uso, repartidos en seis grupos. Cada uno se escribe con su flujo principal en voz activa; los pasos que llaman al servidor nombran el comando entre paréntesis con letra de código.</p>
+<table>
+<thead>
+<tr><th>Grupo</th><th>Casos</th><th>Cuántos</th></tr>
+</thead>
+<tbody>
+<tr><td>Catálogo</td><td>[LINK: CU-001] a [LINK: CU-011]</td><td>11</td></tr>
+<tr><td>Cotización de ensamble</td><td>[LINK: CU-012] a [LINK: CU-019]</td><td>8</td></tr>
+<tr><td>Notas de venta de ensamble</td><td>[LINK: CU-020]</td><td>1</td></tr>
+<tr><td>Venta individual</td><td>[LINK: CU-021] a [LINK: CU-023]</td><td>3</td></tr>
+<tr><td>Administración</td><td>[LINK: CU-024] y [LINK: CU-025]</td><td>2</td></tr>
+<tr><td>Configuración</td><td>[LINK: CU-026] a [LINK: CU-028]</td><td>3</td></tr>
+</tbody>
+</table>
+<p>Los tres flujos más largos, que cruzan varias capas, están dibujados paso a paso en la sección 3.</p>
+<<<
+
+[[SECTION]]
+TITLE: 2.1 Catálogo
+
+[[CASO_DE_USO]]
+UID: CU-001
+TITLE: Importar la lista de arroba en Excel
+STATEMENT: >>>
+<p>El vendedor actualiza precios y existencias del catálogo con el Excel de arroba (formato de lista NYKNIU), para cotizar con los datos del día. Es una lista completa: lo que ya no viene en ella queda agotado.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>La aplicación corre en escritorio: el diálogo de archivos no existe en el navegador.</li>
+<li>El archivo .xlsx de arroba está descargado y trae la fila de tipo de cambio y las columnas Departamento, Moneda, Costo y Promoción.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor abre Ajustes → «Listas de precios» y pulsa «Importar Excel del proveedor (.xlsx)».</li>
+<li>La vista abre el diálogo de archivos y entrega la ruta al comando <code>import_catalog_xlsx</code>.</li>
+<li>El comando lee el libro, reconoce al proveedor por sus encabezados (arroba) y extrae el tipo de cambio y la fecha de la lista.</li>
+<li>El estado aplica la importación: actualiza por SKU los productos existentes, inserta los nuevos y, por ser lista completa, da por agotada la oferta de arroba de los SKU ausentes.</li>
+<li>El estado compara las existencias de antes y después y arma el informe de componentes de ensambles vigentes que quedaron sin existencia.</li>
+<li>La vista muestra el resumen (proveedor, actualizados, nuevos, agotados, total), el informe si hay afectados, y recarga la lista compartida.</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li>Si el libro no trae los encabezados de ningún proveedor registrado, el comando lo rechaza con «Formato de lista no reconocido por ningún proveedor registrado».</li>
+<li>Si el vendedor cancela el diálogo, no se importa nada.</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>El catálogo tiene los precios y existencias de la lista; su fecha y su tipo de cambio de lista quedan actualizados.</li>
+<li>Las correcciones hechas a mano en los productos no se pisan.</li>
+<li>El último informe de importación queda visible en Ajustes hasta la siguiente importación.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/settings.ts:17-21
+src/views/settings.ts:277-320
+src-tauri/src/commands.rs:728-769
+src-tauri/src/suppliers.rs:147-166
+src-tauri/src/suppliers.rs:827-851
+src-tauri/src/store.rs:558-596
+src-tauri/src/store.rs:791-877
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-020
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-007
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-023
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-120
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-006
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-009
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-002
+TITLE: Importar la lista de CVA en Excel
+STATEMENT: >>>
+<p>El vendedor actualiza el catálogo con la lista de CVA en Excel (.xls o .xlsx), con precios, promociones y existencias por sucursal, para cotizar con los datos del día.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>La aplicación corre en escritorio.</li>
+<li>El archivo de CVA trae las columnas Clave, Grupo, Descripción, Precio, Moneda, Disp y Disp CD.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor pulsa «Importar Excel del proveedor (.xlsx)» en Ajustes → «Listas de precios» y elige el archivo.</li>
+<li>El comando <code>import_catalog_xlsx</code> lee el libro y reconoce a CVA por sus encabezados («CLAVE», «GRUPO», «DISP CD»).</li>
+<li>El lector toma como SKU el código de fabricante antes de la primera coma y como código de barras el de la columna UPC; descarta los renglones sin SKU, sin descripción o con código «N/A».</li>
+<li>El estado aplica la importación por SKU: para ensamble cuenta «Disp» y para venta individual «Disp» más «Disp CD»; los SKU de CVA ausentes quedan agotados por ser lista completa.</li>
+<li>El estado arma el informe de ensambles vigentes con piezas agotadas.</li>
+<li>La vista muestra el resumen y el informe, y recarga la lista compartida.</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li>Si el vendedor cancela el diálogo, no se importa nada.</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>El catálogo tiene la oferta de CVA de cada SKU con su precio, su promoción y sus existencias por sucursal.</li>
+<li>CVA manda sobre arroba en los datos de un SKU que comparten.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/settings.ts:277-320
+src-tauri/src/commands.rs:728-769
+src-tauri/src/suppliers.rs:168-189
+src-tauri/src/suppliers.rs:827-890
+src-tauri/src/suppliers.rs:907-932
+src-tauri/src/store.rs:558-596
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-001
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-004
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-008
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-020
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-023
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-005
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-006
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-009
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-003
+TITLE: Importar una lista de otro proveedor
+STATEMENT: >>>
+<p>El vendedor importa la lista de precios de otro proveedor con un Excel sencillo (SKU, descripción y costo), para tener esos productos en el catálogo.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>La aplicación corre en escritorio.</li>
+<li>El archivo trae por lo menos columnas de SKU (o artículo o código), descripción y costo.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor pulsa «Importar Excel del proveedor (.xlsx)» en Ajustes → «Listas de precios» y elige el archivo.</li>
+<li>El comando <code>import_catalog_xlsx</code> lee el libro; como no casa con arroba ni con CVA, lo reconoce el adaptador genérico.</li>
+<li>El lector toma valores por defecto para lo que falta (marca «SIN MARCA») y clasifica cada producto solo por el texto de su descripción.</li>
+<li>El estado aplica la importación por SKU y no da por agotado lo que no viene, porque la lista genérica puede ser parcial.</li>
+<li>La vista muestra el resumen y recarga la lista compartida.</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li><strong>No verificado en ejecución.</strong> Por lectura del código, la oferta se guarda con el proveedor «generico», que no está en el catálogo de proveedores de la base, y las ofertas tienen llave foránea a ese catálogo; si la base lo rechaza, el comando devuelve el error y no cambia nada. Solo hay prueba del parseo de la lista, no del guardado.</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>Los productos de la lista quedan en el catálogo con su oferta del proveedor genérico.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/settings.ts:277-310
+src-tauri/src/commands.rs:728-769
+src-tauri/src/suppliers.rs:191-212
+src-tauri/src/suppliers.rs:926-932
+src-tauri/src/suppliers.rs:1125-1127
+src-tauri/src/store.rs:571-579
+src-tauri/src/db.rs:43
+src-tauri/src/db.rs:720-725
+src-tauri/src/db.rs:756-758
+src-tauri/src/db.rs:1115-1137
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-007
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-020
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-004
+TITLE: Importar del feed XML de CVA
+STATEMENT: >>>
+<p>El vendedor descarga del feed XML de CVA los grupos de ensamble elegidos (o el catálogo completo en horario nocturno) para actualizar precios, promociones y existencias sin bajar el Excel.</p>
+<<<
+ACTORES: Vendedor; feed XML de CVA
+PRECONDICIONES: >>>
+<ul>
+<li>La aplicación corre en escritorio y tiene red.</li>
+<li>El número de cliente de CVA está guardado en Ajustes y la IP del equipo está dada de alta en el portal de CVA.</li>
+<li>Para el catálogo completo, el horario es de 19:01 a 08:59 h.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor abre Ajustes → «Listas de precios», revisa los grupos marcados (doce grupos de ensamble, todos elegidos por defecto) y puede acotar por marca.</li>
+<li>Pulsa «Importar de CVA (grupos seleccionados)».</li>
+<li>La vista pide al comando <code>import_catalog_cva</code> la importación con los grupos y la marca.</li>
+<li>El comando prepara el plan con el candado (configuración y filtros), descarga del feed sin el candado y aplica el resultado con el candado.</li>
+<li>El estado aplica la importación por SKU con la regla única de existencia de CVA; los artículos con precio inválido se omiten.</li>
+<li>La vista muestra el resumen por grupo, el informe de ensambles vigentes con piezas agotadas, y recarga la lista compartida.</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li>Sin ningún grupo marcado, la vista pide seleccionar al menos uno.</li>
+<li>Sin número de cliente configurado, el comando lo avisa y no descarga nada.</li>
+<li>El catálogo completo solo responde de 19:01 a 08:59 h; fuera de ese horario la descarga no trae artículos.</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>El catálogo tiene las ofertas de CVA de los grupos pedidos, con sus promociones y sus existencias por sucursal.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/settings.ts:322-424
+src-tauri/src/commands.rs:373-416
+src-tauri/src/store.rs:598-687
+src-tauri/src/cva_feed.rs:214
+src-tauri/src/cva_feed.rs:247
+src-tauri/src/cva_feed.rs:285
+src-tauri/src/cva_feed.rs:712-772
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-004
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-021
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-022
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-023
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-119
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-002
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-003
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-005
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-006
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-009
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-005
+TITLE: Importar el catálogo en JSON
+STATEMENT: >>>
+<p>El vendedor carga un catálogo completo en JSON (el mismo formato de la semilla) para empezar o restaurar el catálogo: los productos se actualizan por SKU y los nuevos se agregan.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>La aplicación corre en escritorio.</li>
+<li>El archivo JSON tiene el formato de <code>catalog_seed.json</code>.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor abre en Ajustes el bloque plegado «Avanzado: importar catálogo JSON» y pulsa «Importar catálogo (JSON)».</li>
+<li>La vista abre el diálogo de archivos y entrega la ruta al comando <code>import_catalog</code>.</li>
+<li>El estado lee el archivo y actualiza por SKU: conserva el id de los existentes e inserta los nuevos.</li>
+<li>La vista muestra cuántos se actualizaron y cuántos se insertaron, y recarga la lista compartida.</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li>No existe una exportación del catálogo a JSON: la aplicación solo lo importa.</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>El catálogo contiene los productos del archivo.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/settings.ts:426-455
+src/views/settings.ts:485-492
+src-tauri/src/commands.rs:703-719
+src-tauri/src/store.rs:535-548
+src-tauri/src/store.rs:791-877
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-031
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-006
+TITLE: Dar de alta un producto manual o de PCH
+STATEMENT: >>>
+<p>El vendedor captura a mano un producto que no viene en las listas (de PCH o de captura manual), con su tipo, subcategoría, precio y existencia, para poder cotizarlo.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>El vendedor está en el catálogo o en el selector de piezas de una cotización.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor pulsa «Agregar producto (manual / PCH)» en el catálogo, o agrega un producto nuevo desde el selector de una pieza.</li>
+<li>La vista pide marcas, catálogos de atributos y taxonomía, y abre el formulario. Desde el selector, los tipos se limitan a los que admite la pieza.</li>
+<li>Mientras escribe la descripción, la vista pide una sugerencia de clasificación (<code>suggest_classification</code>) y, si la hay, propone tipo, subcategoría y especificaciones; el vendedor puede cambiar todo.</li>
+<li>Al elegir una subcategoría con tipo de ensamble, el tipo se fija solo.</li>
+<li>El vendedor pulsa «Agregar al catálogo»; la vista exige descripción y precio y llama al comando <code>add_manual_component</code>.</li>
+<li>El estado genera el SKU con prefijo del proveedor si quedó vacío, rechaza una captura manual sobre un SKU que ya existe y guarda el producto con su oferta.</li>
+<li>La vista recarga el renglón nuevo en la lista compartida.</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li>Una captura de PCH sobre un SKU que ya existe no crea producto nuevo: registra o actualiza solo la oferta de PCH, con su precio y su existencia.</li>
+<li>Una captura manual sobre un SKU existente se rechaza con «El SKU … ya existe»; el mensaje invita a editarlo desde el catálogo.</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>El producto queda en el catálogo con su oferta y puede elegirse en las cotizaciones.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/catalog.ts:301-309
+src/views/product_form.ts:198-257
+src/views/product_form.ts:440-532
+src/views/assembly.ts:499-501
+src-tauri/src/commands.rs:199-215
+src-tauri/src/commands.rs:285-294
+src-tauri/src/store.rs:1788-1880
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-012
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-013
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-016
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-025
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-041
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-009
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-007
+TITLE: Editar un producto
+STATEMENT: >>>
+<p>El vendedor corrige un producto del catálogo: descripción, marca, tipo, subcategoría, condición y especificaciones, o el precio y la existencia de una oferta. Lo corregido a mano queda protegido de las siguientes importaciones.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>El producto existe en el catálogo.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor pulsa el botón de editar en el renglón del catálogo.</li>
+<li>La vista pide el detalle completo del producto (<code>get_component</code>) y abre el formulario.</li>
+<li>En un producto de lista, lo ya corregido a mano aparece con candado; el SKU no se edita.</li>
+<li>El vendedor cambia lo que necesita. Si corrige el precio o la existencia de una oferta de lista, el cambio queda como corrección protegida; con «Usar lista» se revierte.</li>
+<li>Pulsa «Guardar cambios»; la vista llama al comando <code>update_component</code>.</li>
+<li>El estado valida el cambio y guarda el producto con sus correcciones.</li>
+<li>La vista recarga solo ese renglón de la lista.</li>
+</ol>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>El producto queda actualizado; sus correcciones manuales sobreviven a las importaciones siguientes.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/catalog.ts:126-140
+src/views/product_form.ts:198-218
+src/views/product_form.ts:486-532
+src-tauri/src/commands.rs:262-274
+src-tauri/src/commands.rs:303-317
+src-tauri/src/store.rs:1882-1990
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-014
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-026
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-027
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-005
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-008
+TITLE: Normalizar títulos con IA
+STATEMENT: >>>
+<p>El vendedor limpia los títulos del catálogo por lotes con el servicio de Z.ai, para que las descripciones se lean uniformes.</p>
+<<<
+ACTORES: Vendedor; servicio de Z.ai
+PRECONDICIONES: >>>
+<ul>
+<li>Hay clave de API de Z.ai guardada en Ajustes → «Títulos con IA».</li>
+<li>Quedan títulos pendientes por normalizar.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor pulsa «Normalizar títulos con IA (lote de 100)».</li>
+<li>El comando <code>ai_normalize_titles</code> lee la clave y elige hasta cien títulos pendientes, con el candado.</li>
+<li>Sin el candado, llama al servicio de Z.ai con la clave y los títulos.</li>
+<li>Con el candado, el estado aplica los títulos devueltos: cambia los que son distintos, marca todo el lote como revisado y recarga el catálogo.</li>
+<li>La vista dice cuántos títulos cambiaron y cuántos quedan pendientes, y recarga la lista compartida.</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li>Sin clave guardada, el comando rechaza con «Configura tu clave API de Z.ai en Ajustes primero.».</li>
+<li>Si el lote no cambió nada, la vista lo dice y cuántos siguen pendientes.</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>Los títulos normalizados quedan guardados con su origen «ai»; su tipo, sus especificaciones y su subcategoría no cambian.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/settings.ts:1028-1097
+src-tauri/src/commands.rs:788-812
+src-tauri/src/store.rs:879-947
+src-tauri/src/ai.rs:11-41
+src-tauri/src/db.rs:2413-2429
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-030
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-122
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-009
+TITLE: Revisar los tipos del catálogo
+STATEMENT: >>>
+<p>El vendedor mantiene sanos los tipos del catálogo con dos herramientas: fusiona los SKU de CVA que quedaron duplicados por una coma y reclasifica los productos de lista con la taxonomía vigente. Las dos se simulan antes de aplicarse y hacen un respaldo de la base al aplicar.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>Hay SKU de CVA duplicados, o productos de lista clasificados con una taxonomía anterior.</li>
+<li>Para reclasificar, conviene haber importado antes la lista completa de CVA: la reclasificación sale del grupo que guarda cada importación.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor abre en Ajustes el bloque plegado «Avanzado: mantenimiento del catálogo».</li>
+<li>En «Fusionar SKU duplicados» o en «Reclasificar catálogo» pulsa «Simular».</li>
+<li>La vista llama al comando (<code>merge_duplicate_skus</code> o <code>reclassify_catalog</code>) en modo de simulación: nada cambia.</li>
+<li>La vista muestra el resumen y una tabla con hasta cincuenta cambios, y habilita «Aplicar».</li>
+<li>El vendedor pulsa «Aplicar» y confirma el diálogo.</li>
+<li>La vista llama al mismo comando sin simulación; el estado respalda la base y aplica los cambios.</li>
+<li>La vista muestra el resultado con la ruta del respaldo y recarga la lista compartida; para volver a aplicar hay que simular otra vez.</li>
+</ol>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>Los SKU duplicados quedaron unificados o los productos quedaron clasificados con la taxonomía vigente; las correcciones manuales se respetan.</li>
+<li>Existe una copia de respaldo de la base anterior al cambio.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/settings.ts:162-250
+src/views/settings.ts:493-567
+src-tauri/src/commands.rs:814-831
+src-tauri/src/store.rs:2032-2051
+src-tauri/src/db.rs:2162
+src-tauri/src/db.rs:2337
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-010
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-011
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-121
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-010
+TITLE: Administrar los catálogos de atributos
+STATEMENT: >>>
+<p>El vendedor agrega a mano un valor que falta en un catálogo de atributos (marca, socket, DDR, factor de forma o formato de memoria), para que aparezca en los formularios de alta.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>El vendedor está en Ajustes → «Atributos».</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor elige el catálogo.</li>
+<li>La vista pide sus valores (<code>catalog_filters</code> para marcas, <code>list_spec_options</code> para los demás) y los muestra como fichas.</li>
+<li>El vendedor escribe el valor nuevo; el campo filtra las fichas y el botón dice «Ya existe» si el valor ya está.</li>
+<li>Pulsa «Agregar valor»; la vista llama a <code>add_brand</code> o a <code>add_spec_option</code>.</li>
+<li>El comando rechaza un valor vacío, recorta el texto y lo guarda (en mayúsculas si es de socket, DDR, factor de forma o formato de memoria); la vista confirma y vuelve a cargar la lista.</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li>Un catálogo desconocido se rechaza con «Catálogo desconocido: …» y un valor vacío con «El valor no puede estar vacío».</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>El valor queda disponible en los formularios de alta.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/settings.ts:935-1023
+src-tauri/src/commands.rs:833-865
+src-tauri/src/db.rs:951-987
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-029
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-011
+TITLE: Consultar el catálogo
+STATEMENT: >>>
+<p>El vendedor busca y revisa los productos del catálogo para conocer su tipo, su mejor precio en pesos y su inventario por proveedor antes de cotizar.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>Hay productos en el catálogo.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor abre «Catálogo» en Administración.</li>
+<li>La vista pinta la tabla de 50 renglones por página; sin filtros muestra los armables y oculta los de tipo «otro».</li>
+<li>Cada renglón muestra tipo, descripción con sus distintivos (promoción, manual, agotado), subcategoría, SKU, especificaciones, marca, condición, mejor precio con su proveedor, precio en pesos e inventario de ensamble y de venta.</li>
+<li>El vendedor filtra por texto (descripción, SKU o marca, con una pausa de 150 ms), por tipo, por categoría o por subcategoría, y avanza de página.</li>
+<li>Para corregir un dato, pulsa el botón de editar del renglón.</li>
+</ol>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>Nada cambia en el catálogo.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/catalog.ts:25-49
+src/views/catalog.ts:104-124
+src/views/catalog.ts:126-140
+src/views/catalog.ts:142-230
+src/views/catalog.ts:232-312
+src-tauri/src/commands.rs:234-261
+src-tauri/src/commands.rs:771-772
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-015
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-024
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-005
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 2.2 Cotización de ensamble
+
+[[CASO_DE_USO]]
+UID: CU-012
+TITLE: Crear una cotización
+STATEMENT: >>>
+<p>El vendedor abre una cotización nueva: una plantilla (preensamble) para reutilizarla con varios clientes, un personalizado para un cliente concreto, o una copia de otra cotización con las mismas piezas.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>Para crear desde otra, la cotización de origen existe.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor pulsa «Nueva cotización» en la lista del paso «Ensamble».</li>
+<li>La vista abre el diálogo con dos tarjetas (PREENSAMBLE y PERSONALIZADO) y con «Atiende» prellenado desde Ajustes.</li>
+<li>El vendedor elige el tipo y captura los datos: la plantilla pide su nombre; el personalizado pide el cliente y admite una referencia opcional.</li>
+<li>Pulsa «Crear plantilla» o «Crear cotización»; la vista llama al comando <code>create_assembly</code>.</li>
+<li>El estado crea la cotización vacía, sin folio y sin confirmar, y la guarda.</li>
+<li>La vista recarga la lista con la nueva seleccionada.</li>
+<li>Para crear desde otra, el vendedor pulsa «Nueva desde aquí» (en la barra de la cotización elegida o en la fila de una vencida); el comando <code>duplicate_assembly</code> copia las partidas y la nueva nace personalizada, sin folio y sin confirmar.</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li>El botón no se habilita hasta elegir el tipo y capturar lo obligatorio: el nombre de la plantilla o el cliente del personalizado.</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>Existe la cotización nueva, seleccionada en la lista, lista para armar.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/assembly.ts:775-781
+src/views/assembly.ts:807-829
+src/views/assembly.ts:1124-1134
+src/views/assembly.ts:1233-1361
+src-tauri/src/commands.rs:513-530
+src-tauri/src/commands.rs:562-568
+src-tauri/src/store.rs:986-1048
+src-tauri/src/db.rs:2450
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-032
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-033
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-131
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-013
+TITLE: Armar la cotización
+STATEMENT: >>>
+<p>El vendedor elige las piezas de cada slot del equipo, sus cantidades, los extras y las marcas de usado, y ve en vivo si el ensamble es válido, compatible y tiene existencia, y cuánto cuesta.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>Hay una cotización seleccionada en el paso «Ensamble».</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor pulsa un slot; la vista abre el selector.</li>
+<li>El selector lista los productos utilizables en ese slot, con buscador, filtro de marca y, en los slots de equipo, de subcategoría, y muestra la existencia que rige el renglón.</li>
+<li>El vendedor pulsa una pieza (o la oferta de un proveedor cuando hay varias); la vista llama al comando <code>set_assembly_item</code> y cierra el selector.</li>
+<li>Cada cambio se recarga con un solo viaje: el comando <code>assembly_tick</code> devuelve la cotización, su validación, su costo y la lista.</li>
+<li>La vista pinta los slots con sus partidas, los avisos de obligatoriedad y de cobertura de la fuente, la validación y el costo.</li>
+<li>El vendedor ajusta cantidades con «+» y «−», marca una partida como «USADO» (<code>set_assembly_item_used</code>) o vacía el slot (<code>clear_assembly_slot</code>); cada acción se guarda al momento.</li>
+<li>Para agregar un producto que no existe, lo da de alta desde el selector sin salir de la cotización.</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li>Si el servidor rechaza un cambio (por ejemplo, sin existencia para ensamble), la vista muestra el aviso y recarga la cotización.</li>
+<li>Si la pieza del slot ya no sirve, el selector entra en modo reemplazo (caso [LINK: CU-014]).</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>Las partidas quedan guardadas en la cotización, con su proveedor y su marca de usado.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/assembly.ts:94-146
+src/views/assembly.ts:150-293
+src/views/assembly.ts:537-683
+src/views/assembly.ts:685-723
+src/views/assembly.ts:1363-1385
+src-tauri/src/commands.rs:501-511
+src-tauri/src/commands.rs:545-560
+src-tauri/src/commands.rs:625-651
+src-tauri/src/store.rs:1677-1786
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-034
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-035
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-038
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-039
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-041
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-042
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-043
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-044
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-045
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-046
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-047
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-018
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-040
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-014
+TITLE: Reemplazar una pieza agotada o de solo CD
+STATEMENT: >>>
+<p>El vendedor cambia una pieza que ya no se puede usar en el ensamble (se agotó o quedó solo en CD) por otra que sí, sin perder la cantidad ni romper la cotización.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>Un slot de equipo contiene una partida que dejó de poder usarse en ensamble: su mejor oferta es de solo CD o ya no tiene existencia.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor pulsa el slot; la vista detecta la partida bloqueada y abre el selector en modo reemplazo.</li>
+<li>El selector muestra arriba un aviso con el componente a reemplazar y lista solo componentes utilizables, ordenados por cercanía de precio.</li>
+<li>El vendedor elige el sustituto (o la oferta de un proveedor).</li>
+<li>La vista agrega primero el nuevo con la cantidad del viejo, limitada a la existencia del sustituto (<code>set_assembly_item</code>).</li>
+<li>Si el nuevo se agregó, retira el viejo poniendo su cantidad en cero; si falló, la cotización queda intacta.</li>
+<li>La recarga devuelve la validación y el costo.</li>
+</ol>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>El slot tiene el sustituto en lugar de la pieza que ya no servía.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/assembly.ts:241-293
+src/views/assembly.ts:336-353
+src/views/assembly.ts:395-399
+src-tauri/src/commands.rs:625-639
+src-tauri/src/store.rs:1677-1731
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-035
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-036
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-037
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-015
+TITLE: Actualizar una cotización
+STATEMENT: >>>
+<p>El vendedor refresca los precios y existencias de una cotización con las fuentes de hoy y, si es una plantilla vencida, le renueva la vigencia.</p>
+<<<
+ACTORES: Vendedor; feed XML de CVA
+PRECONDICIONES: >>>
+<ul>
+<li>Hay una cotización de ensamble seleccionada.</li>
+<li>Para las piezas de CVA hace falta red; para las de arroba, el Excel del día si aún no se cargó.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor pulsa «Actualizar» en la barra de la cotización.</li>
+<li>La vista consulta si la lista de arroba ya se cargó hoy (<code>list_load_status</code>) y cuenta las piezas por proveedor.</li>
+<li>Abre el asistente: dice cuántas piezas son de CVA, de arroba y de PCH o manual, y explica qué pasará según el estado de la cotización.</li>
+<li>Si hay piezas de PCH o manual, el vendedor marca que verificó su existencia; hasta entonces «Actualizar ahora» está deshabilitado.</li>
+<li>Al pulsar, la vista vuelve a leer el estado de la cotización: si es una plantilla vencida, llama a <code>renew_assembly</code>; si es un personalizado vencido, solo avisa que no se podrá vender.</li>
+<li>Si hay piezas de arroba y la lista del día no está cargada, pide el Excel y lo importa (<code>import_catalog_xlsx</code>); si ya está cargada, la usa.</li>
+<li>Consulta el feed de CVA por SKU (<code>refresh_assembly_feed</code>): el comando prepara los SKU con el candado, descarga sin el candado y aplica con el candado.</li>
+<li>Si cambió el catálogo, la vista lo recarga y vuelve a cargar la cotización.</li>
+<li>Muestra el resultado por SKU (actualizado o no encontrado, precio, existencias y promoción) y el aviso de piezas agotadas.</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li>Si el vendedor cancela el archivo de arroba, la actualización sigue con CVA y avisa que arroba quedó sin actualizar.</li>
+<li>Si una pieza de CVA no se encuentra en el feed, el resultado la marca como no encontrada.</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>Las partidas tienen el precio y la existencia vigentes; una plantilla renovada queda sin confirmar.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/assembly.ts:904-1096
+src/views/assembly.ts:1155-1166
+src-tauri/src/commands.rs:728-769
+src-tauri/src/commands.rs:1209-1238
+src-tauri/src/commands.rs:1448-1453
+src-tauri/src/store.rs:1116-1138
+src-tauri/src/store.rs:1144-1249
+src-tauri/src/store.rs:2074-2088
+src-tauri/src/cva_feed.rs:319
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-017
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-054
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-133
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-016
+TITLE: Ajustar la ganancia
+STATEMENT: >>>
+<p>El vendedor decide cuánto gana en una cotización confirmada: elige un porcentaje de ganancia o fija un precio objetivo para el total con IVA, y ve el desglose por pieza.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>La cotización está confirmada.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor abre el paso «Ganancias».</li>
+<li>La vista pide el reporte al comando <code>assembly_profit</code> con el porcentaje y el objetivo vigentes.</li>
+<li>Muestra la tabla por partida (costo, ganancia, IVA y precio), los botones 10 %, 20 % y 30 %, un campo para otro porcentaje y el campo de precio objetivo con «Aplicar» y un botón para quitarlo.</li>
+<li>El vendedor cambia el porcentaje o el objetivo; la vista vuelve a pedir el reporte.</li>
+<li>Con un objetivo, la tabla añade la columna del ajuste por partida y el resumen de la diferencia.</li>
+<li>El porcentaje y el objetivo quedan compartidos con la hoja del paso «Cotización» y con la nota de venta.</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li>Un porcentaje o un objetivo negativo o ilegible se rechaza con mensaje.</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>Los parámetros de ganancia quedan fijados para la hoja y para la nota.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/profit.ts:18-57
+src/views/profit.ts:68-133
+src/views/profit.ts:135-202
+src/main.ts:54-64
+src-tauri/src/commands.rs:1240-1284
+src-tauri/src/domain/profit.rs:97-231
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-048
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-049
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-050
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-051
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-017
+TITLE: Asignar folio y confirmar
+STATEMENT: >>>
+<p>El vendedor confirma un ensamble completo para convertirlo en cotización y le asigna su folio del día antes de entregar la hoja.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>El ensamble no tiene errores de validación y la cotización se puede vender: no está archivada ni vencida.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>En el paso «Ensamble», el vendedor pulsa «Confirmar»; la vista llama al comando <code>confirm_assembly</code>.</li>
+<li>El estado revisa que la cotización se pueda vender y que la validación no tenga errores, guarda la fecha de confirmación y devuelve la cotización.</li>
+<li>La vista recarga la lista y avisa al flujo para que se habilite el paso «Ganancias».</li>
+<li>En el paso «Cotización», el vendedor pulsa «# Asignar número de cotización»; la vista llama a <code>assign_quote_number</code>.</li>
+<li>El estado revisa primero que la cotización no esté archivada ni vencida, toma el siguiente número del contador del día (DDMMAA-N) y lo guarda.</li>
+<li>La vista regenera la hoja con el folio en el título.</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li>En una vencida o archivada, «Confirmar» y el botón del folio están deshabilitados; un rechazo del servidor no quema folio.</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>La cotización tiene fecha de confirmación y folio.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/assembly.ts:1100-1122
+src/views/quote.ts:265-287
+src-tauri/src/commands.rs:579-587
+src-tauri/src/commands.rs:1198-1207
+src-tauri/src/store.rs:1253-1287
+src-tauri/src/store.rs:1554-1562
+src-tauri/src/store.rs:1648-1675
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-052
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-095
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-135
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-018
+TITLE: Marcar en fabricación
+STATEMENT: >>>
+<p>El vendedor marca una cotización como «en fabricación» para que no venza mientras se arma el equipo, y le quita la marca cuando termina.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>Hay una cotización seleccionada y no está archivada.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor pulsa «En fabricación» en la barra de la cotización.</li>
+<li>La vista llama al comando <code>set_fabrication</code>.</li>
+<li>El estado rechaza si está archivada; en caso contrario guarda la marca y actualiza la fecha.</li>
+<li>La vista recarga la lista: la cotización pasa a «Vigentes» si estaba vencida, su detalle dice «En fabricación» y, si tiene productos de PCH, muestra la advertencia de verificar su existencia.</li>
+<li>Para terminar, el vendedor pulsa «Quitar fabricación».</li>
+</ol>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>La cotización deja de vencer mientras lleva la marca.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/assembly.ts:838-866
+src/views/assembly.ts:1136-1153
+src/views/assembly.ts:1220-1222
+src-tauri/src/commands.rs:568-580
+src-tauri/src/store.rs:1050-1067
+src-tauri/src/domain/assembly.rs:262-271
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-053
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-132
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-056
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-126
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-019
+TITLE: Exportar la hoja en PDF o PNG
+STATEMENT: >>>
+<p>El vendedor entrega la hoja de la cotización a su cliente en PDF o en PNG. El camino es el mismo para la hoja de un equipo armado y para la de una venta individual.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>La cotización de ensamble está confirmada, o la individual tiene productos en su carrito.</li>
+<li>La cotización tiene cliente capturado.</li>
+<li>Una cotización de ensamble vencida no se exporta.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>En el paso «Cotización», el vendedor revisa la hoja; la vista la arma con una sola petición (<code>quote_data</code> para ensamble, <code>direct_quote_data</code> para venta individual): ganancias, ajustes, precio cargado y bloques de la descripción.</li>
+<li>Si hace falta, captura o cambia el cliente y quien atiende antes de exportar.</li>
+<li>Pulsa «Exportar PDF» o «Exportar PNG»; el botón queda ocupado con «Generando…».</li>
+<li>La vista captura la hoja a escala 2, la parte en páginas por límites de bloque y arma el archivo: un PDF con pie y numeración en JPEG con calidad 0.97, o un PNG por página.</li>
+<li>Abre el diálogo de guardado con el nombre «Cotizacion-» seguido del folio y de la extensión.</li>
+<li>Al aceptar, la vista llama al comando <code>save_export</code> con la ruta y los bytes en base64; el estado crea la carpeta si hace falta y escribe el archivo.</li>
+<li>La vista muestra «Guardado en …»; si el vendedor cancela, no pasa nada.</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li>Sin cliente, o con una cotización de ensamble vencida, los botones de exportar están deshabilitados y explican el motivo.</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>Existe el archivo PDF o PNG en la ruta elegida.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/quote.ts:81-105
+src/views/quote.ts:289-318
+src/views/hoja.ts:295-322
+src/views/hoja.ts:336-451
+src-tauri/src/commands.rs:686-701
+src-tauri/src/commands.rs:1081-1137
+src-tauri/src/commands.rs:1363-1407
+src-tauri/src/store.rs:2117-2123
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-075
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-077
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-081
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-083
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-087
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-091
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-092
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-093
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-094
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-076
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-078
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-079
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-080
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-082
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-084
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-085
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-088
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-089
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-090
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-096
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 2.3 Notas de venta de ensamble
+
+[[CASO_DE_USO]]
+UID: CU-020
+TITLE: Emitir la nota de venta de un ensamble con números de serie
+STATEMENT: >>>
+<p>El vendedor registra la venta de un equipo armado en una nota de venta con el número de serie de cada pieza, y la exporta para el cliente.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>El ensamble está confirmado.</li>
+<li>La cotización se puede vender: no está vencida ni archivada y no tiene piezas agotadas.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor abre el paso «Nota de venta»; la vista pide los datos de la cotización (<code>quote_data</code>) y expande cada partida en una fila por unidad.</li>
+<li>Elige el importe de la nota: «De contado», o «A meses (como en la hoja)» si hay meses activos.</li>
+<li>Captura el número de serie de cada unidad de las piezas del equipo; en los extras es opcional.</li>
+<li>Pulsa «# Asignar número de nota de venta»; la vista pide el número al comando <code>next_sale_note_number</code> (DDMMAAAA-N).</li>
+<li>Pulsa «Emitir nota de venta»; la vista llama al comando <code>record_sale_note</code> con el número, el folio, el ensamble y un renglón por unidad.</li>
+<li>El estado revisa que la cotización se pueda vender y no tenga piezas agotadas, y guarda la nota con sus renglones en una transacción.</li>
+<li>La vista confirma «Nota de venta … emitida y guardada (cotización: #…)».</li>
+<li>El vendedor exporta la vista previa con «Exportar PDF» o «Exportar PNG» (<code>save_export</code>).</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li>Si faltan números de serie del equipo, la vista no emite y dice cuántos faltan.</li>
+<li>Sin número de nota, la vista pide asignarlo antes de emitir.</li>
+<li>Si la cotización está vencida, archivada o con piezas agotadas, el estado rechaza y la vista muestra el mensaje.</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>Queda registrada la nota con su número, su cotización y los números de serie; la cotización ya no se puede eliminar.</li>
+<li>La existencia de los productos no cambia.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/sale.ts:79-181
+src/views/sale.ts:261-305
+src/views/sale.ts:403-441
+src/views/sale.ts:468-518
+src-tauri/src/commands.rs:686-701
+src-tauri/src/commands.rs:877-919
+src-tauri/src/store.rs:1339-1354
+src-tauri/src/store.rs:1564-1638
+src-tauri/src/db.rs:2729-2774
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-097
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-098
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-099
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-101
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-102
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-103
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-105
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-107
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-106
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-109
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 2.4 Venta individual
+
+[[CASO_DE_USO]]
+UID: CU-021
+TITLE: Crear la venta y armar el carrito
+STATEMENT: >>>
+<p>El vendedor junta en un carrito los productos sueltos que un cliente lleva, sin mínimos ni reglas de equipo, y revisa su ganancia.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>Hay productos con existencia de venta en el catálogo.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>En el paso «Carrito» de Ventas, el vendedor pulsa «Nueva cotización», escribe el cliente y crea la cotización individual (<code>create_direct_quote</code>); «Atiende» viene de Ajustes.</li>
+<li>La vista la selecciona y muestra el buscador y el carrito vacío.</li>
+<li>El vendedor busca por SKU, modelo, descripción o marca (hasta 50 resultados) y pulsa «agregar».</li>
+<li>La vista llama al comando <code>set_direct_quote_item</code> con la cantidad; el estado rechaza si se pide más que la existencia de venta, marca como usada la partida de un producto dado de alta como usado y guarda el carrito en su orden de alta.</li>
+<li>El vendedor sube o baja cantidades con «+» y «−», o quita la partida con la «×».</li>
+<li>La vista vuelve a pedir la ganancia del carrito (<code>cart_profit</code>) con el porcentaje y el objetivo vigentes y muestra la tabla por producto con sus sumas.</li>
+<li>El vendedor ajusta la ganancia con los botones 10 %, 20 % y 30 %, otro porcentaje o un precio objetivo.</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li>Si un cambio es rechazado, la vista avisa y recarga la lista, la cotización y la ganancia.</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>La cotización individual tiene su carrito guardado.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/direct_cart.ts:36-141
+src/views/direct_cart.ts:196-239
+src/views/direct_cart.ts:281-361
+src/views/direct_cart.ts:363-425
+src/views/direct_cart.ts:430-519
+src-tauri/src/commands.rs:921-979
+src-tauri/src/commands.rs:1012-1024
+src-tauri/src/domain/direct_quote.rs:58-114
+src-tauri/src/store.rs:1385-1443
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-058
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-061
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-062
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-063
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-064
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-065
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-066
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-067
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-068
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-018
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-059
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-060
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-022
+TITLE: Cotizar la venta individual
+STATEMENT: >>>
+<p>El vendedor genera la hoja de la venta individual con los productos del carrito, el precio cargado y los meses sin intereses, y le pone folio y cliente para entregarla.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>La cotización individual tiene productos en el carrito.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor abre el paso «Cotización» de Ventas; la vista pide los datos de la hoja al comando <code>direct_quote_data</code> con el porcentaje y el objetivo.</li>
+<li>El comando calcula la ganancia del carrito, carga la comisión (sin redondeo a la centena) y resuelve los bloques de la variante de productos sueltos.</li>
+<li>La vista arma la hoja con el módulo compartido: encabezado, tabla de productos, totales, pagos, descripción final y firma, sin la fila del sistema operativo.</li>
+<li>El vendedor captura o cambia el cliente y quien atiende (<code>set_direct_quote_client</code>, <code>set_direct_quote_attended_by</code>).</li>
+<li>Pulsa «# Asignar número de cotización» (<code>assign_direct_quote_number</code>); el folio sale del contador compartido con los ensambles.</li>
+<li>Exporta la hoja en PDF o PNG (<code>save_export</code>); sin cliente los botones están deshabilitados.</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li>Una cotización archivada no puede tomar folio: el botón está deshabilitado.</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>Existe el archivo de la hoja y la cotización tiene cliente, quien atiende y folio.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/direct_quote_view.ts:28-48
+src/views/direct_quote_view.ts:56-85
+src/views/direct_quote_view.ts:113-211
+src-tauri/src/commands.rs:686-701
+src-tauri/src/commands.rs:1040-1071
+src-tauri/src/commands.rs:1081-1137
+src-tauri/src/store.rs:1464-1519
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-069
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-072
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-074
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-077
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-086
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-087
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-093
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-094
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-023
+TITLE: Emitir la nota de la venta individual
+STATEMENT: >>>
+<p>El vendedor registra la venta de los productos sueltos en una nota de venta con el importe de contado o a meses, ligada a su cotización individual.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>La cotización individual tiene productos en el carrito y no está archivada.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor abre el paso «Nota de venta» de Ventas; la vista pide los datos de la cotización (<code>direct_quote_data</code>) y expande cada partida en una fila por unidad.</li>
+<li>Elige el importe de la nota: «De contado», o «A meses (como en la hoja)» si hay meses activos.</li>
+<li>Si aplica, captura números de serie; son opcionales.</li>
+<li>Pulsa «# Asignar número de nota de venta» (<code>next_sale_note_number</code>).</li>
+<li>Pulsa «Emitir nota de venta» (<code>record_sale_note</code>).</li>
+<li>El estado liga la nota a la cotización: toma su folio, guarda la nota y hace que la cotización recuerde el número, todo en una transacción.</li>
+<li>La vista confirma, recarga la selección y muestra «Última nota emitida: #…».</li>
+<li>El vendedor exporta la nota en PDF o PNG (<code>save_export</code>).</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li>Con el carrito vacío o sin número de nota, la vista no emite y lo dice.</li>
+<li>Una cotización archivada no recibe nota: el estado rechaza.</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>La nota queda registrada y ligada a la cotización, que ya no se puede eliminar.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/direct_note.ts:58-134
+src/views/direct_note.ts:258-293
+src/views/direct_note.ts:317-355
+src/views/direct_note.ts:384-387
+src-tauri/src/commands.rs:877-919
+src-tauri/src/store.rs:1538-1552
+src-tauri/src/store.rs:1564-1638
+src-tauri/src/db.rs:2776-2789
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-073
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-100
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-101
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-102
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-104
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-107
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-109
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 2.5 Administración
+
+[[CASO_DE_USO]]
+UID: CU-024
+TITLE: Archivar, restaurar y eliminar cotizaciones
+STATEMENT: >>>
+<p>El vendedor quita de la vista las cotizaciones que ya no usa: archiva las vencidas para conservarlas, las restaura si el cliente regresa y elimina las que no quiere conservar.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>Las cotizaciones con nota de venta emitida no se pueden eliminar.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>En la pestaña «Vencidas», el vendedor pulsa «Archivar» en la fila de una cotización, o «Archivar todas (n)» para archivar a la vez las personalizadas vencidas, y confirma.</li>
+<li>La vista llama a <code>archive_assembly</code> o a <code>archive_expired_assemblies</code>; el estado pone la fecha de archivado sin borrar nada.</li>
+<li>En la pestaña «Archivadas», la cotización aparece con su fecha; el vendedor pulsa «Restaurar» y vuelve a la pestaña que le corresponde.</li>
+<li>Para eliminar, pulsa «Eliminar» (en la fila de una archivada o en la barra de la cotización elegida) y confirma el diálogo «¿Eliminar esta cotización?».</li>
+<li>La vista llama a <code>delete_assembly</code> (o a <code>delete_direct_quote</code> en la lista de ventas); el estado rechaza si tiene nota de venta y, si no, borra la cotización con sus partidas.</li>
+<li>La vista recarga la lista.</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li>En las cotizaciones individuales solo existe «Restaurar»: no hay acción para archivarlas.</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>Las archivadas siguen en la base, en su propia pestaña; las eliminadas ya no existen.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/assembly.ts:775-829
+src/views/assembly.ts:1201-1218
+src/views/direct_cart.ts:161-187
+src/views/direct_cart.ts:241-268
+src/views/quote_list.ts:219-228
+src-tauri/src/commands.rs:482-498
+src-tauri/src/commands.rs:619-623
+src-tauri/src/commands.rs:991-1001
+src-tauri/src/commands.rs:1073-1079
+src-tauri/src/store.rs:1069-1114
+src-tauri/src/store.rs:1339-1354
+src-tauri/src/store.rs:1521-1552
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-070
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-071
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-127
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-129
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-130
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-134
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-056
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-059
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-060
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-126
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-128
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-025
+TITLE: Editar cliente, atiende y referencia
+STATEMENT: >>>
+<p>El vendedor corrige los datos con que se encuentra y se imprime una cotización: el cliente, quien atiende y la referencia con que la ubica en la lista.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>Hay una cotización elegida.</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>En el paso «Cotización», el vendedor captura o cambia el cliente; al salir del campo, la vista guarda con <code>set_assembly_client</code> (o <code>set_direct_quote_client</code>) y regenera la hoja.</li>
+<li>Cambia de la misma forma quien atiende (<code>set_assembly_attended_by</code> o <code>set_direct_quote_attended_by</code>).</li>
+<li>En el paso «Ensamble», pulsa «Referencia», escribe el nombre de la plantilla o la referencia del personalizado y guarda (<code>rename_assembly</code>).</li>
+<li>El estado recorta los textos; un texto vacío quita el cliente o la referencia, salvo el nombre de una plantilla, que es obligatorio.</li>
+<li>La vista recarga la lista: la fila muestra el cliente o, si no tiene, la referencia.</li>
+<li>En una personalizada sin cliente que conserva su nombre anterior, el vendedor puede pulsar «Usarlo como cliente» en la hoja.</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li>Una plantilla sin nombre se rechaza con «La plantilla necesita un nombre.».</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>La cotización tiene los datos nuevos y la hoja los imprime.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/quote.ts:203-263
+src/views/direct_quote_view.ts:113-148
+src/views/assembly.ts:1168-1199
+src-tauri/src/commands.rs:532-544
+src-tauri/src/commands.rs:596-616
+src-tauri/src/commands.rs:1040-1062
+src-tauri/src/store.rs:1292-1337
+src-tauri/src/store.rs:1464-1494
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-055
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-057
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-072
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-125
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-136
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-128
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 2.6 Configuración
+
+[[CASO_DE_USO]]
+UID: CU-026
+TITLE: Ajustar la cotización
+STATEMENT: >>>
+<p>El vendedor configura cómo se calcula y cómo se ve la hoja: la comisión y los plazos de los meses sin intereses, el redondeo, la promoción y los módulos de la descripción, los datos de la empresa, el trato y quien atiende por defecto.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>El vendedor está en Ajustes → «Cotización».</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor enciende o apaga «Ofrecer meses sin intereses», marca los plazos y captura la comisión mensual.</li>
+<li>Marca el redondeo a la centena y elige a qué cotizaciones aplica.</li>
+<li>En «Módulos de la descripción», enciende o apaga la promoción de 2 años y cada módulo, edita sus títulos, su alcance, su formato y sus textos, agrega módulos propios y revisa «Así queda al final de la hoja».</li>
+<li>Captura la razón social, el RFC, el trato y quien atiende por defecto.</li>
+<li>Mientras teclea, la vista pide la vista previa del precio sobre $10,000.00 (<code>quote_preview</code>) y la de los módulos (<code>quote_modules_vista</code>), sin guardar nada.</li>
+<li>Pulsa «Guardar»; la vista guarda primero los módulos (<code>set_quote_modulos</code>) y después los pagos y los datos (<code>set_quote_settings</code>).</li>
+<li>El estado normaliza y valida; la vista repinta con lo guardado y confirma «Ajustes guardados».</li>
+</ol>
+<<<
+FLUJOS_ALTERNOS: >>>
+<ul>
+<li>Si los módulos no pasan su validación, no se guarda nada; si fallan los pagos, los módulos ya quedaron guardados.</li>
+</ul>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>Las hojas que se generen desde entonces usan estos ajustes.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/settings.ts:618-930
+src/views/quote_modules_ui.ts:61-330
+src-tauri/src/commands.rs:1157-1189
+src-tauri/src/commands.rs:1314-1334
+src-tauri/src/domain/quote.rs:244-288
+src-tauri/src/domain/quote_modules.rs:258-353
+src-tauri/src/store.rs:487-525
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-111
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-112
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-113
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-114
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-115
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-116
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-117
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-124
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-125
+  ROLE: realiza
+- TYPE: Parent
+  VALUE: RF-110
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-027
+TITLE: Ajustar el tipo de cambio
+STATEMENT: >>>
+<p>El vendedor captura el tipo de cambio pesos por dólar que quiere aplicar a los precios en dólares del catálogo.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>El vendedor está en Ajustes → «Tipo de cambio».</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>El vendedor ve el tipo de cambio de la lista, el capturado, el efectivo aplicado y su origen.</li>
+<li>Escribe otro valor y pulsa «Guardar T.C.»; la vista llama al comando <code>set_rate</code>.</li>
+<li>El comando rechaza un valor ilegible, o menor o igual que cero.</li>
+<li>El estado guarda el tipo de cambio capturado, lo aplica al catálogo y persiste el valor.</li>
+<li>La vista repinta los renglones y avisa al flujo para que recargue lo que depende del tipo de cambio.</li>
+</ol>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>Los precios en dólares se convierten con el efectivo (redondeado hacia arriba al entero) y el ajuste sobrevive a cerrar la aplicación.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/settings.ts:574-613
+src-tauri/src/commands.rs:418-464
+src-tauri/src/store.rs:467-485
+src-tauri/src/domain/money.rs:84-93
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-118
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[CASO_DE_USO]]
+UID: CU-028
+TITLE: Revisar el rendimiento
+STATEMENT: >>>
+<p>El vendedor revisa cuánto tardan las operaciones de la sesión y copia la tabla para pedirla cuando algo se siente lento.</p>
+<<<
+ACTORES: Vendedor
+PRECONDICIONES: >>>
+<ul>
+<li>El vendedor está en Ajustes → «Rendimiento».</li>
+</ul>
+<<<
+FLUJO_PRINCIPAL: >>>
+<ol>
+<li>La vista pide el resumen del catálogo (<code>catalog_overview</code>) y las mediciones de la aplicación (<code>perf_snapshot</code>), y junta las de la interfaz.</li>
+<li>Muestra el número de productos, el tamaño y la duración de la última carga de la lista de productos y la última recarga del catálogo.</li>
+<li>Lista hasta 30 operaciones de 20 ms o más, con hora, origen y duración; si no hay ninguna, lo dice.</li>
+<li>El vendedor pulsa «Copiar» y la tabla va al portapapeles.</li>
+</ol>
+<<<
+POSTCONDICIONES: >>>
+<ul>
+<li>Nada cambia; las mediciones viven en memoria y se reinician al cerrar la aplicación.</li>
+</ul>
+<<<
+FUENTE: >>>
+src/views/settings.ts:1099-1202
+src-tauri/src/commands.rs:216-233
+src-tauri/src/commands.rs:1455-1460
+src-tauri/src/store.rs:172-306
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-123
+  ROLE: realiza
+
+[[/CASO_DE_USO]]
+
+[[/SECTION]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 3. Flujos críticos
+
+[TEXT]
+STATEMENT: >>>
+<p>Los tres flujos que cruzan más capas, dibujados con los mismos participantes: la vista (el archivo de TypeScript que el vendedor acciona), <code>api.ts</code> (la capa de llamadas), el comando (la función registrada en <code>commands.rs</code>), el estado (<code>store.rs</code>) y, según el flujo, la base (<code>db.rs</code>) o el feed de CVA. Para no repetir cada escalón, las respuestas se dibujan directas hacia la vista.</p>
+<p>Cuando aparece, el candado es el que protege al estado: lo que tarda (leer un libro, descargar del feed, llamar a un servicio) se hace fuera de él.</p>
+<<<
+
+[[SECTION]]
+TITLE: 3.1 Armar y cotizar
+
+[TEXT]
+STATEMENT: >>>
+<p>La figura 2 muestra un cambio de pieza y la apertura de la hoja de un equipo armado. Un cambio son dos viajes: el que guarda la partida y el que devuelve, en una sola respuesta, la cotización con su validación, su costo y la lista. La hoja se pide completa en un viaje.</p>
+<pre class="mermaid">
+sequenceDiagram
+  participant V as Vista (assembly.ts y quote.ts)
+  participant A as api.ts
+  participant C as Comando (commands.rs)
+  participant E as Estado (store.rs)
+  participant B as Base (db.rs)
+  V->>A: setAssemblyItem(cotización, slot, pieza, cantidad, proveedor)
+  A->>C: set_assembly_item
+  C->>E: set_assembly_item
+  E->>B: guarda las partidas de la cotización
+  E-->>V: cotización guardada
+  V->>A: assemblyTick(cotización)
+  A->>C: assembly_tick
+  C->>E: tick
+  E->>E: valida compatibilidad y existencia, suma el costo
+  E-->>V: cotización, validación, costo y lista
+  Note over V,B: Con el ensamble confirmado, el vendedor abre el paso Cotización
+  V->>A: quoteData(cotización, porcentaje, objetivo)
+  A->>C: quote_data
+  C->>E: ganancias, ajustes y módulos
+  E-->>C: reporte, precio cargado y bloques de la descripción
+  C-->>V: datos de la hoja
+  V->>V: arma la hoja y la muestra
+</pre>
+<p><em>Figura 2. Armar y cotizar: cada cambio son dos viajes y la hoja se pide completa.</em></p>
+<<<
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 3.2 «Actualizar cotización»
+
+[TEXT]
+STATEMENT: >>>
+<p>La figura 3 muestra el asistente «Actualizar». El estado de la cotización se decide al pulsar, no al abrir el asistente. De los tres trabajos, el único que sale a la red es la consulta del feed, y corre sin el candado: antes y después hay un paso corto con el candado.</p>
+<pre class="mermaid">
+sequenceDiagram
+  participant V as Vista (assembly.ts)
+  participant A as api.ts
+  participant C as Comando (commands.rs)
+  participant E as Estado (store.rs)
+  participant X as Feed XML de CVA
+  V->>A: renewAssembly (solo si es una plantilla vencida)
+  A->>C: renew_assembly
+  C->>E: re-fecha la vigencia y quita la confirmación
+  V->>A: importCatalogXlsx (arroba, si no está la lista del día)
+  A->>C: import_catalog_xlsx
+  C->>C: lee el libro (sin candado)
+  C->>E: apply_xlsx_import (con candado)
+  E-->>V: resumen de la importación
+  V->>A: refreshAssemblyFeed
+  A->>C: refresh_assembly_feed
+  C->>E: refresh_plan (con candado)
+  E-->>C: SKU de CVA a consultar
+  C->>X: descarga de las publicaciones (sin candado)
+  X-->>C: publicaciones por SKU
+  C->>E: apply_refresh (con candado)
+  E-->>V: resultado por SKU y piezas agotadas
+  V->>V: recarga el catálogo y la cotización, muestra el resultado
+</pre>
+<p><em>Figura 3. «Actualizar cotización»: renovar, importar arroba y consultar el feed de CVA.</em></p>
+<<<
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 3.3 Venta individual de principio a fin
+
+[TEXT]
+STATEMENT: >>>
+<p>La figura 4 recorre los tres pasos de la venta individual: crear la cotización y llenar el carrito, pedir los datos de la hoja y emitir la nota. La nota y el vínculo con su cotización se escriben juntos: o quedan los dos o no queda ninguno.</p>
+<pre class="mermaid">
+sequenceDiagram
+  participant V as Vista (direct_cart.ts y direct_note.ts)
+  participant A as api.ts
+  participant C as Comando (commands.rs)
+  participant E as Estado (store.rs)
+  participant B as Base (db.rs)
+  V->>A: createDirectQuote(cliente, atiende)
+  A->>C: create_direct_quote
+  C->>E: crea y guarda la cotización individual
+  V->>A: setDirectQuoteItem(cotización, producto, cantidad)
+  A->>C: set_direct_quote_item
+  C->>E: revisa la existencia de venta y guarda el carrito
+  V->>A: cartProfit(carrito, porcentaje, objetivo)
+  A->>C: cart_profit
+  C-->>V: ganancia por producto
+  V->>A: directQuoteData(cotización, porcentaje, objetivo)
+  A->>C: direct_quote_data
+  C-->>V: ganancias, precio cargado y módulos
+  V->>A: nextSaleNoteNumber
+  A->>C: next_sale_note_number
+  C-->>V: número de nota (DDMMAAAA-N)
+  V->>A: recordSaleNote(número, folio, cotización, renglones)
+  A->>C: record_sale_note
+  C->>E: record_sale_note
+  E->>B: nota y vínculo con la cotización, en una transacción
+  E-->>V: nota emitida y ligada a la cotización
+</pre>
+<p><em>Figura 4. Venta individual de principio a fin: carrito, hoja y nota de venta.</em></p>
+<<<
+
+[[/SECTION]]
+
+[[/SECTION]]
