@@ -1,0 +1,218 @@
+[DOCUMENT]
+MID: hal
+TITLE: Deuda técnica, riesgos y pendientes
+UID: DOC-HAL
+OPTIONS:
+  MARKUP: HTML
+
+[GRAMMAR]
+IMPORT_FROM_FILE: @g
+
+[[SECTION]]
+TITLE: Cómo se lee
+
+[TEXT]
+STATEMENT: >>>
+<p>Cada hallazgo dice qué está mal o qué falta, de qué tipo es y cuánto pesa, y apunta con <code>afecta_a</code> a lo que perjudica: un requisito, una regla, un caso de uso o una decisión. Los tipos son cuatro: <em>deuda técnica</em> (algo que funciona pero está mal hecho o sobra), <em>riesgo</em> (algo que puede costar datos o dinero), <em>pendiente del usuario</em> (una decisión o comprobación que solo quien usa la aplicación puede hacer) y <em>discrepancia</em> (un documento que no casa con el código).</p>
+<p><strong>Nada de esto se corrige en esta documentación.</strong> La sugerencia dice qué convendría hacer, sin hacerlo.</p>
+<<<
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: Hallazgos de los requisitos no funcionales
+
+[TEXT]
+STATEMENT: >>>
+<p>Los 8 hallazgos de esta sección nacieron al escribir los requisitos no funcionales: los cuatro que hoy no se cumplen y los cuatro que quedaron sin verificar.</p>
+<table>
+<thead>
+<tr><th>Identificador</th><th>Tipo</th><th>Hallazgo</th></tr>
+</thead>
+<tbody>
+<tr><td>[LINK: HAL-001]</td><td>Deuda tecnica</td><td>Sin política de seguridad de contenido</td></tr>
+<tr><td>[LINK: HAL-002]</td><td>Deuda tecnica</td><td>La API de Tauri se publica en la ventana y nadie la usa</td></tr>
+<tr><td>[LINK: HAL-003]</td><td>Riesgo</td><td>Migrar no respalda la base</td></tr>
+<tr><td>[LINK: HAL-004]</td><td>Riesgo</td><td>La clave de Z.ai se guarda en claro</td></tr>
+<tr><td>[LINK: HAL-005]</td><td>Pendiente del usuario</td><td>Windows y Linux sin verificar</td></tr>
+<tr><td>[LINK: HAL-006]</td><td>Pendiente del usuario</td><td>El paquete de instalación no se compiló en la línea base</td></tr>
+<tr><td>[LINK: HAL-007]</td><td>Pendiente del usuario</td><td>La hoja exportada no se probó en otros visores</td></tr>
+<tr><td>[LINK: HAL-008]</td><td>Riesgo</td><td>Un número de cliente de CVA fijo en pruebas y en la interfaz</td></tr>
+</tbody>
+</table>
+<<<
+
+[[HALLAZGO]]
+UID: HAL-001
+TITLE: Sin política de seguridad de contenido
+TIPO: Deuda_tecnica
+IMPACTO: >>>
+<p><strong>Medio.</strong> La ventana no limita desde dónde se pueden cargar scripts, estilos o conexiones. Hoy el riesgo es bajo porque todo el contenido es el de la aplicación y las llamadas de red las hace Rust, no la ventana; pero si algún texto capturado llegara a interpretarse como HTML, nada lo frenaría.</p>
+<<<
+SUGERENCIA: >>>
+<p>Probar en desarrollo una política que permita solo los recursos de la propia aplicación y ninguna conexión desde la ventana, generar el paquete y revisar la consola. Es un cambio de código aparte: esta documentación no lo hace.</p>
+<<<
+FUENTE: >>>
+src-tauri/tauri.conf.json:23-25
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RNF-030
+  ROLE: afecta_a
+
+[[/HALLAZGO]]
+
+[[HALLAZGO]]
+UID: HAL-002
+TITLE: La API de Tauri se publica en la ventana y nadie la usa
+TIPO: Deuda_tecnica
+IMPACTO: >>>
+<p><strong>Bajo.</strong> La interfaz no usa <code>window.__TAURI__</code>. Publicarla amplía lo que cualquier script que llegara a correr en la ventana puede llamar sin pasar por <code>src/api.ts</code>.</p>
+<<<
+SUGERENCIA: >>>
+<p>Poner <code>withGlobalTauri</code> en <code>false</code>, correr la aplicación en desarrollo y repetir el humo de escritorio; si algo lo usaba, aparece de inmediato.</p>
+<<<
+FUENTE: >>>
+src-tauri/tauri.conf.json:13
+src/api.ts:3
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RNF-031
+  ROLE: afecta_a
+
+[[/HALLAZGO]]
+
+[[HALLAZGO]]
+UID: HAL-003
+TITLE: Migrar no respalda la base
+TIPO: Riesgo
+IMPACTO: >>>
+<p><strong>Alto.</strong> No hay camino de bajada: una migración que resulte equivocada no se puede deshacer. La aplicación no hace ninguna copia antes de migrar y la del mantenimiento del catálogo solo se crea al unir SKU o reclasificar. El README pide copiar a mano antes de abrir una versión que migra, pero nada obliga a hacerlo.</p>
+<<<
+SUGERENCIA: >>>
+<p>Antes de aplicar una migración, dejar una copia con el mismo <code>respaldo</code> del mantenimiento (<code>VACUUM INTO</code>, ya probado), solo cuando la versión de la base sea menor que la última; y avisar cuántas copias hay juntas.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/db.rs:38-54
+src-tauri/src/db.rs:115-177
+README.md:496-499
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RNF-048
+  ROLE: afecta_a
+
+[[/HALLAZGO]]
+
+[[HALLAZGO]]
+UID: HAL-004
+TITLE: La clave de Z.ai se guarda en claro
+TIPO: Riesgo
+IMPACTO: >>>
+<p><strong>Medio.</strong> Quien lea el archivo de la base, o cualquiera de sus respaldos, tiene la clave. La base vive en la carpeta del usuario y solo la protege el permiso de esa carpeta; los respaldos se dejan junto a ella.</p>
+<<<
+SUGERENCIA: >>>
+<p>Guardar la clave en el llavero del sistema o cifrada con una llave que viva allí. Mientras tanto, no compartir la base ni sus respaldos sin borrar antes la llave <code>zai_api_key</code> de la tabla de ajustes.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/commands.rs:783-786
+src-tauri/src/db.rs:2889
+src-tauri/src/db.rs:1844-1864
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RNF-032
+  ROLE: afecta_a
+- TYPE: Parent
+  VALUE: RF-122
+  ROLE: afecta_a
+
+[[/HALLAZGO]]
+
+[[HALLAZGO]]
+UID: HAL-005
+TITLE: Windows y Linux sin verificar
+TIPO: Pendiente_del_usuario
+IMPACTO: >>>
+<p><strong>Medio.</strong> El paquete se configura para todos los destinos y ni los Excel, ni la base, ni el PDF dependen de programas del sistema, así que no hay nada visible que lo impida; pero no hay ninguna compilación ni prueba registrada en esos sistemas.</p>
+<<<
+SUGERENCIA: >>>
+<p>Compilar en Windows (y en Linux si interesa), correr el humo de escritorio y decidir: o se declaran soportados, o queda documentado macOS como único sistema.</p>
+<<<
+FUENTE: >>>
+src-tauri/tauri.conf.json:27-29
+README.md:35-39
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RNF-038
+  ROLE: afecta_a
+
+[[/HALLAZGO]]
+
+[[HALLAZGO]]
+UID: HAL-006
+TITLE: El paquete de instalación no se compiló en la línea base
+TIPO: Pendiente_del_usuario
+IMPACTO: >>>
+<p><strong>Bajo.</strong> Los comandos están documentados y la configuración del paquete existe, pero el instalador no se generó al escribir esta documentación: un cambio de dependencia o de íconos podría romperlo sin que nadie lo note.</p>
+<<<
+SUGERENCIA: >>>
+<p>Correr <code>npm run tauri build</code> en la línea base y anotar el resultado, bueno o malo, en la guía de instalación.</p>
+<<<
+FUENTE: >>>
+src-tauri/tauri.conf.json:27-36
+README.md:35-39
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RNF-045
+  ROLE: afecta_a
+
+[[/HALLAZGO]]
+
+[[HALLAZGO]]
+UID: HAL-007
+TITLE: La hoja exportada no se probó en otros visores
+TIPO: Pendiente_del_usuario
+IMPACTO: >>>
+<p><strong>Bajo.</strong> El PDF lleva una imagen por página y no texto, así que no depende de fuentes del visor, y el PNG es un formato universal. Falta la comprobación en visores distintos del del sistema.</p>
+<<<
+SUGERENCIA: >>>
+<p>Abrir una hoja exportada en el visor del teléfono y en dos visores de escritorio; si alguno falla, anotarlo aquí.</p>
+<<<
+FUENTE: >>>
+src/views/hoja.ts:375-408
+src/views/hoja.ts:411-413
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RNF-041
+  ROLE: afecta_a
+
+[[/HALLAZGO]]
+
+[[HALLAZGO]]
+UID: HAL-008
+TITLE: Un número de cliente de CVA fijo en pruebas y en la interfaz
+TIPO: Riesgo
+IMPACTO: >>>
+<p><strong>Medio.</strong> El número <code>74247</code> está escrito en dos pruebas y como ejemplo en el campo de Ajustes. «No verificado»: si es el número de cliente real del negocio, queda en el repositorio. La autenticación del feed es por IP, así que el número solo no alcanza para consultar precios.</p>
+<<<
+SUGERENCIA: >>>
+<p>Confirmar con el usuario si es el número real. Si lo es, cambiarlo en las pruebas y en el texto de ejemplo por uno inventado, y valorar con CVA si conviene reemplazarlo.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/cva_feed.rs:1173-1189
+src-tauri/src/store.rs:3959-3963
+src/views/settings.ts:333
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RNF-026
+  ROLE: afecta_a
+
+[[/HALLAZGO]]
+
+[[/SECTION]]

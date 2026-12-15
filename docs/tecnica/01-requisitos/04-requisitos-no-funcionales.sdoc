@@ -1,0 +1,1732 @@
+[DOCUMENT]
+MID: rnf
+TITLE: Requisitos no funcionales
+UID: DOC-RNF
+OPTIONS:
+  MARKUP: HTML
+
+[GRAMMAR]
+IMPORT_FROM_FILE: @g
+
+[[SECTION]]
+TITLE: Cómo se leen
+
+[TEXT]
+STATEMENT: >>>
+<p>Este documento dice con número lo que la aplicación debe cumplir además de sus funciones: qué tan rápido responde, qué tan difícil es equivocarse, qué tan bien guarda la información, qué tan fácil es mantenerla, llevarla a otro equipo, instalarla y abrirla con datos viejos. Cada requisito no funcional tiene cuatro partes que lo hacen comprobable:</p>
+<ul>
+<li><strong>Métrica</strong>: qué se mide y en qué unidad (bytes por producto, viajes de comunicación con Rust, milisegundos, segundos, cantidad de comandos).</li>
+<li><strong>Objetivo</strong>: el número que debe cumplirse. Sale del código, de una prueba o de quien usa la aplicación; no es un deseo.</li>
+<li><strong>Verificación</strong>: cómo se comprueba: una prueba de Rust, un comando de búsqueda o una revisión en la interfaz.</li>
+<li><strong>Valor actual</strong>: lo medido en la línea base. Solo aparece cuando se pudo medir sin red y sin la base de datos del usuario; si falta, es que no se midió.</li>
+</ul>
+<p>El <strong>origen</strong> dice de dónde salió el número y el <strong>estado</strong>, cómo está hoy la aplicación:</p>
+<table>
+<thead>
+<tr><th>Valor</th><th>Significado</th></tr>
+</thead>
+<tbody>
+<tr><td><code>Del_codigo</code></td><td>Origen: el número se leyó del código o de una prueba de la línea base.</td></tr>
+<tr><td><code>Del_usuario</code></td><td>Origen: lo fijó quien usa la aplicación.</td></tr>
+<tr><td><code>Propuesto</code></td><td>Origen: lo fija este documento porque el código no trae ninguno. Suele ser lo que hoy no se cumple.</td></tr>
+<tr><td><code>Cumple</code></td><td>Estado: lo dice una prueba, un comando o el código, y se revisó.</td></tr>
+<tr><td><code>Cumple_parcial</code></td><td>Estado: se cumple en una parte y falta otra.</td></tr>
+<tr><td><code>No_cumple</code></td><td>Estado: hoy no se cumple.</td></tr>
+<tr><td><code>Sin_medir</code></td><td>Estado: no se pudo medir al escribir este documento, por ejemplo porque exige compilar o generar el instalador.</td></tr>
+</tbody>
+</table>
+<p><strong>Regla de honestidad.</strong> Un requisito en <code>Cumple_parcial</code> o <code>No_cumple</code> lleva su hallazgo en <em>Deuda técnica, riesgos y pendientes</em>, enlazado hacia el requisito; nada de eso se corrige en esta documentación. Lo que no se pudo comprobar va marcado «No verificado» dentro del requisito y también lleva hallazgo.</p>
+<<<
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: Resumen
+
+[TEXT]
+STATEMENT: >>>
+<p>La tabla resume los 49 requisitos: qué se mide, el número que debe cumplirse y cómo está hoy la aplicación. Rendimiento 9 · Usabilidad 8 · Confiabilidad 7 · Seguridad 8 · Mantenibilidad 5 · Portabilidad 4 · Instalabilidad 4 · Compatibilidad 4.</p>
+<table>
+<thead>
+<tr><th>Identificador</th><th>Categoría</th><th>Métrica</th><th>Objetivo</th><th>Estado</th></tr>
+</thead>
+<tbody>
+<tr><td>[LINK: RNF-001]</td><td>Rendimiento</td><td>bytes por producto en la lista</td><td>≤ 650</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-002]</td><td>Rendimiento</td><td>viajes por clic en una cotización</td><td>2</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-003]</td><td>Rendimiento</td><td>pausa al teclear</td><td>150 ms / 120 ms</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-004]</td><td>Rendimiento</td><td>renglones por página</td><td>50 / 20 / 50</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-005]</td><td>Rendimiento</td><td>segundos con el candado durante una descarga</td><td>0</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-006]</td><td>Rendimiento</td><td>tope por llamada de red</td><td>90 s / 120 s</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-007]</td><td>Rendimiento</td><td>comandos con async</td><td>77 de 77</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-008]</td><td>Rendimiento</td><td>muestras del registro de rendimiento</td><td>200</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-009]</td><td>Rendimiento</td><td>parámetros de SQLite al abrir</td><td>6 valores fijos</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-010]</td><td>Usabilidad</td><td>pasos por flujo</td><td>4 y 3</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-011]</td><td>Usabilidad</td><td>acciones destructivas con confirmación</td><td>3 de 3</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-012]</td><td>Usabilidad</td><td>botones deshabilitados con motivo</td><td>8 de 8</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-013]</td><td>Usabilidad</td><td>diálogos fuera del helper</td><td>0</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-014]</td><td>Usabilidad</td><td>rechazos no atendidos en pantalla</td><td>todos</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-015]</td><td>Usabilidad</td><td>buscadores de cotizaciones sin acentos</td><td>2 de 2</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-016]</td><td>Usabilidad</td><td>familias tipográficas en la hoja</td><td>≤ 2</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-017]</td><td>Usabilidad</td><td>tamaño de la ventana</td><td>1280 × 860, mín. 960 × 640</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-018]</td><td>Confiabilidad</td><td>escrituras a medias si falla la nota</td><td>0</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-019]</td><td>Confiabilidad</td><td>diferencia subtotal + IVA − total</td><td>0 centavos</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-020]</td><td>Confiabilidad</td><td>folios quemados por un rechazo</td><td>0</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-021]</td><td>Confiabilidad</td><td>respaldo antes del mantenimiento</td><td>1 copia junto a la base</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-022]</td><td>Confiabilidad</td><td>repetir las migraciones</td><td>mismo resultado</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-023]</td><td>Confiabilidad</td><td>llaves foráneas</td><td>ON</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-024]</td><td>Confiabilidad</td><td>filas a medias si falla una importación</td><td>0</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-025]</td><td>Seguridad</td><td>respuestas con la clave de IA</td><td>0</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-026]</td><td>Seguridad</td><td>comandos que devuelven el número de cliente</td><td>1</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-027]</td><td>Seguridad</td><td>permisos de la ventana principal</td><td>3</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-028]</td><td>Seguridad</td><td>listas de precios versionadas</td><td>0</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-029]</td><td>Seguridad</td><td>direcciones de red</td><td>2</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-030]</td><td>Seguridad</td><td>política de seguridad de contenido</td><td>definida</td><td>No_cumple</td></tr>
+<tr><td>[LINK: RNF-031]</td><td>Seguridad</td><td>API de Tauri en la ventana</td><td>no publicada</td><td>No_cumple</td></tr>
+<tr><td>[LINK: RNF-032]</td><td>Seguridad</td><td>secretos en claro en la base</td><td>0</td><td>No_cumple</td></tr>
+<tr><td>[LINK: RNF-033]</td><td>Mantenibilidad</td><td>archivos del dominio con infraestructura</td><td>0 de 14</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-034]</td><td>Mantenibilidad</td><td>archivos que llaman a Rust</td><td>1</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-035]</td><td>Mantenibilidad</td><td>pruebas de Rust</td><td>231 aprobadas, 1 ignorada</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-036]</td><td>Mantenibilidad</td><td>avisos del compilador</td><td>0</td><td>Sin_medir</td></tr>
+<tr><td>[LINK: RNF-037]</td><td>Mantenibilidad</td><td>errores del verificador</td><td>0</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-038]</td><td>Portabilidad</td><td>sistemas operativos</td><td>macOS</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-039]</td><td>Portabilidad</td><td>rutas fijas en el código</td><td>0</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-040]</td><td>Portabilidad</td><td>ajustes obligatorios para abrir una base vieja</td><td>0</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-041]</td><td>Portabilidad</td><td>formatos de exportación estándar</td><td>2</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-042]</td><td>Instalabilidad</td><td>programas previos</td><td>2</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-043]</td><td>Instalabilidad</td><td>comandos de instalación</td><td>3</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-044]</td><td>Instalabilidad</td><td>base creada en la primera corrida</td><td>1</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-045]</td><td>Instalabilidad</td><td>paquetes generados</td><td>los del sistema</td><td>Sin_medir</td></tr>
+<tr><td>[LINK: RNF-046]</td><td>Compatibilidad</td><td>versión del esquema</td><td>15</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-047]</td><td>Compatibilidad</td><td>versiones de origen</td><td>0 a 14</td><td>Cumple</td></tr>
+<tr><td>[LINK: RNF-048]</td><td>Compatibilidad</td><td>copias antes de migrar</td><td>1</td><td>No_cumple</td></tr>
+<tr><td>[LINK: RNF-049]</td><td>Compatibilidad</td><td>importaciones por archivo de estado anterior</td><td>1</td><td>Cumple</td></tr>
+</tbody>
+</table>
+<<<
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: Rendimiento
+
+[TEXT]
+STATEMENT: >>>
+<p>La aplicación se usa con un catálogo de miles de productos y debe responder al instante. Estos requisitos fijan lo que ya hace para lograrlo: renglones ligeros, listas paginadas, pausas al teclear, dos viajes por clic, nada de descargas con el candado del estado, topes de tiempo en la red y comandos fuera del hilo principal.</p>
+<<<
+
+[[RNF]]
+UID: RNF-001
+TITLE: La lista de productos pesa a lo sumo 650 bytes por producto
+STATEMENT: >>>
+<p>La tabla del Catálogo no carga el detalle de cada producto: recibe renglones ligeros (<code>ComponentRow</code>), sin código de barras, departamento ni existencias por almacén; las especificaciones viajan solo con valor y el desglose de ofertas solo cuando hay más de una. El detalle completo se pide al abrir el formulario de producto.</p>
+<<<
+CATEGORIA: Rendimiento
+METRICA: >>>
+<p>Bytes del JSON de la respuesta de <code>list_components</code> divididos entre el número de productos, con un catálogo sintético de 1,000 productos de tamaño realista (SKU de 12 caracteres, marca de 8, descripción de 80, una oferta, tres especificaciones).</p>
+<<<
+OBJETIVO: >>>
+<p>A lo sumo 650 bytes por producto.</p>
+<<<
+VERIFICACION: >>>
+<p><code>cd src-tauri &amp;&amp; cargo test list_components_payload_stays_small</code>. La prueba falla con el valor medido si el renglón engorda; aflojar el tope exige hacerlo a mano.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+FUENTE: >>>
+src-tauri/src/commands.rs:1643-1687
+README.md:452-458
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-015
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-002
+TITLE: Un clic en una cotización son dos viajes
+STATEMENT: >>>
+<p>Cada cambio de pieza o de cantidad en una cotización de ensamble hace dos viajes hacia Rust: el que guarda la partida y una consulta (<code>assembly_tick</code>) que devuelve en una sola respuesta la cotización, su validación, su costo y la lista. La cantidad se aplica en la interfaz antes de que responda el servidor, para que dos clics seguidos sumen y un «+» seguido de «−» no borre la partida; la respuesta que llega corrige. Si llegan varias respuestas, gana la última que se pidió.</p>
+<<<
+CATEGORIA: Rendimiento
+METRICA: >>>
+<p>Viajes de comunicación con Rust por cada clic que cambia una pieza o una cantidad en una cotización de ensamble.</p>
+<<<
+OBJETIVO: >>>
+<p>2 viajes por clic: la escritura y una consulta de <code>assembly_tick</code>.</p>
+<<<
+VERIFICACION: >>>
+<p>Revisar <code>mutate</code> en <code>src/views/assembly.ts</code>. En la aplicación, hacer clic en «+» y mirar las operaciones que aparecen en Ajustes → Rendimiento.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+FUENTE: >>>
+src/views/assembly.ts:94-146
+src-tauri/src/commands.rs:501-511
+README.md:466-469
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-038
+  ROLE: deriva
+- TYPE: Parent
+  VALUE: RF-047
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-003
+TITLE: El buscador espera antes de filtrar
+STATEMENT: >>>
+<p>Los buscadores no filtran en cada tecla: esperan a que el usuario deje de teclear.</p>
+<<<
+CATEGORIA: Rendimiento
+METRICA: >>>
+<p>Milisegundos entre la última tecla y el filtrado.</p>
+<<<
+OBJETIVO: >>>
+<p>150 ms en el Catálogo; 120 ms en el selector de pieza de la cotización de ensamble y en el buscador de producto del carrito individual.</p>
+<<<
+VERIFICACION: >>>
+<p>Leer el manejador de <code>input</code> de cada buscador en los archivos citados. En la aplicación, teclear seguido y comprobar que la lista se repinta una sola vez al parar.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>150 ms en el Catálogo; 120 ms en los otros dos.</p>
+<<<
+FUENTE: >>>
+src/views/catalog.ts:238-249
+src/views/assembly.ts:484-491
+src/views/direct_cart.ts:350-356
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-015
+  ROLE: deriva
+- TYPE: Parent
+  VALUE: RF-034
+  ROLE: deriva
+- TYPE: Parent
+  VALUE: RF-061
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-004
+TITLE: Listas paginadas
+STATEMENT: >>>
+<p>Las listas largas se muestran por páginas. La búsqueda y los filtros se aplican sobre todo el catálogo, no solo sobre la página visible.</p>
+<<<
+CATEGORIA: Rendimiento
+METRICA: >>>
+<p>Renglones por página.</p>
+<<<
+OBJETIVO: >>>
+<p>50 por página en el Catálogo; 20 por página en el selector de pieza; a lo sumo 50 resultados en el buscador de producto del carrito individual.</p>
+<<<
+VERIFICACION: >>>
+<p>Buscar <code>PAGE_SIZE</code> en <code>src/views/catalog.ts</code> y <code>src/views/assembly.ts</code>, y el corte <code>.slice(0, 50)</code> en <code>src/views/direct_cart.ts</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>50 y 20 por página; 50 resultados en el carrito individual.</p>
+<<<
+FUENTE: >>>
+src/views/catalog.ts:13
+src/views/assembly.ts:237-238
+src/views/direct_cart.ts:296
+README.md:470-472
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-015
+  ROLE: deriva
+- TYPE: Parent
+  VALUE: RF-034
+  ROLE: deriva
+- TYPE: Parent
+  VALUE: RF-061
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-005
+TITLE: Las descargas no sostienen el candado del estado
+STATEMENT: >>>
+<p>Leer un libro de Excel, descargar publicaciones del feed de CVA y llamar al servicio de IA se hacen sin el candado del estado. El candado solo se toma en los pasos cortos de antes (preparar) y de después (aplicar), así que la ventana sigue respondiendo mientras baja la información.</p>
+<<<
+CATEGORIA: Rendimiento
+METRICA: >>>
+<p>Segundos durante los que el candado del estado está tomado mientras hay una descarga o una llamada de red en curso.</p>
+<<<
+OBJETIVO: >>>
+<p>0 segundos: ninguna descarga ni llamada de red se hace con el candado tomado.</p>
+<<<
+VERIFICACION: >>>
+<p>Revisar los cuatro comandos citados: cada uno suelta el candado antes de leer, descargar o llamar. En la aplicación, cambiar de apartado durante una descarga del feed.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+FUENTE: >>>
+src-tauri/src/commands.rs:397-406
+src-tauri/src/commands.rs:749-752
+src-tauri/src/commands.rs:801-811
+src-tauri/src/commands.rs:1229-1237
+README.md:462-465
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-020
+  ROLE: deriva
+- TYPE: Parent
+  VALUE: RF-054
+  ROLE: deriva
+- TYPE: Parent
+  VALUE: RF-030
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-006
+TITLE: Toda llamada de red tiene tope de tiempo
+STATEMENT: >>>
+<p>Si un proveedor o el servicio de IA no responde, la llamada se cancela y se devuelve un error, en lugar de dejar la operación colgada hasta reiniciar.</p>
+<<<
+CATEGORIA: Rendimiento
+METRICA: >>>
+<p>Segundos de espera máxima por llamada de red.</p>
+<<<
+OBJETIVO: >>>
+<p>90 s por llamada a la IA; 120 s por consulta al feed de CVA.</p>
+<<<
+VERIFICACION: >>>
+<p>Buscar <code>.timeout(</code> en <code>src-tauri/src/ai.rs</code> y <code>src-tauri/src/cva_feed.rs</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>90 s (IA) y 120 s (feed de CVA).</p>
+<<<
+FUENTE: >>>
+src-tauri/src/ai.rs:35-41
+src-tauri/src/cva_feed.rs:255-258
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-021
+  ROLE: deriva
+- TYPE: Parent
+  VALUE: RF-030
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-007
+TITLE: Todos los comandos corren fuera del hilo principal
+STATEMENT: >>>
+<p>Los comandos sin el atributo <code>async</code> corren en el hilo principal y congelarían la ventana durante una importación, una consulta del feed o la serialización de un catálogo grande. Todos lo llevan.</p>
+<<<
+CATEGORIA: Rendimiento
+METRICA: >>>
+<p>Comandos registrados que llevan <code>#[tauri::command(async)]</code> sobre el total de registrados.</p>
+<<<
+OBJETIVO: >>>
+<p>77 de 77.</p>
+<<<
+VERIFICACION: >>>
+<p><code>grep -c "^#\[tauri::command(async)\]" src-tauri/src/commands.rs</code> devuelve 77 y la lista de <code>generate_handler!</code> en <code>src-tauri/src/lib.rs</code> tiene 77 entradas.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>77 de 77.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/commands.rs:1-8
+src-tauri/src/lib.rs:60-138
+<<<
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-008
+TITLE: Registro de rendimiento de 200 muestras
+STATEMENT: >>>
+<p>La aplicación conserva en memoria las últimas operaciones terminadas, de la app y de la interfaz, con su duración. El panel Ajustes → Rendimiento las muestra; como vive en memoria, se pierde al cerrar.</p>
+<<<
+CATEGORIA: Rendimiento
+METRICA: >>>
+<p>Muestras conservadas en el registro de rendimiento.</p>
+<<<
+OBJETIVO: >>>
+<p>Hasta 200, las más recientes: al llenarse se descarta la más antigua. Cada muestra lleva la operación, su duración en milisegundos, la hora y, cuando aplica, el tamaño de la respuesta.</p>
+<<<
+VERIFICACION: >>>
+<p>Leer <code>PerfLog</code> en <code>src-tauri/src/store.rs</code>; en la aplicación, abrir Ajustes → Rendimiento tras unas operaciones.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>200 muestras.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:277-308
+README.md:473-475
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-123
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-009
+TITLE: La base se abre con la configuración de rendimiento local
+STATEMENT: >>>
+<p>Cada vez que abre la base, la aplicación fija seis parámetros de SQLite: diario en WAL para leer mientras se escribe, sincronización normal para no frenar en cada escritura sin perder consistencia ante una caída, tablas temporales y una caché de páginas en memoria, y lectura de la base mapeada en memoria para el catálogo completo del arranque.</p>
+<<<
+CATEGORIA: Rendimiento
+METRICA: >>>
+<p>Valores de los seis parámetros <code>PRAGMA</code> que se fijan al abrir la base.</p>
+<<<
+OBJETIVO: >>>
+<p><code>journal_mode</code> WAL; <code>foreign_keys</code> ON; <code>synchronous</code> NORMAL; <code>temp_store</code> MEMORY; <code>cache_size</code> −8000 (8 MB); <code>mmap_size</code> 268,435,456 (256 MB).</p>
+<<<
+VERIFICACION: >>>
+<p>Leer <code>db::open</code> en <code>src-tauri/src/db.rs</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>WAL · ON · NORMAL · MEMORY · 8 MB · 256 MB.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/db.rs:38-54
+README.md:489-491
+<<<
+
+[[/RNF]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: Usabilidad
+
+[TEXT]
+STATEMENT: >>>
+<p>La aplicación la usa una sola persona, vendiendo. Estos requisitos fijan lo que la protege de equivocarse y de no saber qué pasa: pasos visibles, confirmaciones antes de borrar, el motivo cuando un botón no se puede usar, diálogos que se cierran solos y errores que no se pierden.</p>
+<<<
+
+[[RNF]]
+UID: RNF-010
+TITLE: Los dos flujos van por pasos
+STATEMENT: >>>
+<p>En los pasos de un flujo, la barra superior muestra «Paso N de M», el nombre del paso y los botones anterior y siguiente; en el primero y en el último, el botón que no tiene a dónde ir queda deshabilitado.</p>
+<<<
+CATEGORIA: Usabilidad
+METRICA: >>>
+<p>Pasos numerados, con botón anterior y siguiente, en cada flujo.</p>
+<<<
+OBJETIVO: >>>
+<p>4 pasos en la cotización de ensamble (Ensamble, Ganancias, Cotización, Nota de venta) y 3 en la venta individual (Carrito, Cotización, Nota de venta).</p>
+<<<
+VERIFICACION: >>>
+<p>Leer <code>renderStepBar</code> y la definición de <code>FLOW</code> y <code>VENTAS</code> en <code>src/main.ts</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>4 y 3 pasos.</p>
+<<<
+FUENTE: >>>
+src/main.ts:42-44
+src/main.ts:116-150
+<<<
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-011
+TITLE: Borrar pide confirmación
+STATEMENT: >>>
+<p>Las acciones que borran datos guardados —eliminar una cotización de ensamble y eliminar una cotización individual, desde la lista o desde el carrito— abren un diálogo con el título, el detalle, un aviso de que no se puede recuperar y la acción en rojo. «Archivar todas las vencidas» también se confirma, porque mueve muchas a la vez. Escape o el clic fuera del diálogo responden «no».</p>
+<<<
+CATEGORIA: Usabilidad
+METRICA: >>>
+<p>Acciones que borran datos guardados o mueven muchas cotizaciones, y piden confirmación, sobre el total de esas acciones.</p>
+<<<
+OBJETIVO: >>>
+<p>3 de 3: eliminar una cotización de ensamble, eliminar una cotización individual y archivar todas las vencidas.</p>
+<<<
+VERIFICACION: >>>
+<p>Buscar <code>confirmar(</code> en <code>src/views</code>: deben aparecer las cinco llamadas citadas.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>3 de 3.</p>
+<<<
+FUENTE: >>>
+src/ui.ts:142-160
+src/views/assembly.ts:785-795
+src/views/assembly.ts:815-828
+src/views/direct_cart.ts:173-183
+src/views/direct_cart.ts:252-260
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-015
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-005
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RF-134
+  ROLE: deriva
+- TYPE: Parent
+  VALUE: RF-071
+  ROLE: deriva
+- TYPE: Parent
+  VALUE: RF-130
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-012
+TITLE: Un botón deshabilitado explica el motivo
+STATEMENT: >>>
+<p>Cuando el estado de una cotización o la falta de un dato deshabilita un botón, el motivo queda en el texto emergente del botón: está archivada, está vencida o falta el cliente.</p>
+<<<
+CATEGORIA: Usabilidad
+METRICA: >>>
+<p>Controles deshabilitados por el estado de una cotización o por un dato faltante que llevan el motivo en su texto emergente (<code>title</code>).</p>
+<<<
+OBJETIVO: >>>
+<p>8 de 8: Confirmar; Asignar número (cotización de ensamble y venta individual); Exportar PDF y Exportar PNG (en los dos flujos); Eliminar en el carrito individual.</p>
+<<<
+VERIFICACION: >>>
+<p>Buscar <code>disabled = true</code> y <code>disabled:</code> en <code>src/views</code> y comprobar que los ocho controles citados llevan <code>title</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>8 de 8.</p>
+<<<
+FUENTE: >>>
+src/views/assembly.ts:1107-1112
+src/views/quote.ts:269-274
+src/views/quote.ts:312-318
+src/views/direct_quote_view.ts:154-157
+src/views/direct_quote_view.ts:170-191
+src/views/direct_cart.ts:244-250
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-135
+  ROLE: deriva
+- TYPE: Parent
+  VALUE: RF-071
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-013
+TITLE: Los diálogos toman el foco y se cierran con Escape
+STATEMENT: >>>
+<p>Todos los diálogos salen de dos funciones de un mismo archivo (<code>modal</code> y <code>confirmar</code>): al abrirse, el foco pasa a su primer campo o botón; Escape y el clic fuera lo cierran; y solo hay uno a la vez.</p>
+<<<
+CATEGORIA: Usabilidad
+METRICA: >>>
+<p>Diálogos construidos fuera de <code>src/ui.ts</code>.</p>
+<<<
+OBJETIVO: >>>
+<p>0.</p>
+<<<
+VERIFICACION: >>>
+<p><code>grep -rn "modal-box" src</code>: solo aparece en <code>src/ui.ts</code> y en la hoja de estilos.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>0.</p>
+<<<
+FUENTE: >>>
+src/ui.ts:106-140
+src/ui.ts:142-160
+<<<
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-014
+TITLE: Los errores se ven
+STATEMENT: >>>
+<p>Un error de una operación se muestra donde ocurrió, con un texto que desaparece a los 6 segundos. Un error que nadie atendió se muestra en un aviso flotante abajo a la derecha —hay uno a la vez— en lugar de perderse en silencio.</p>
+<<<
+CATEGORIA: Usabilidad
+METRICA: >>>
+<p>Rechazos de promesa no atendidos que llegan a pantalla.</p>
+<<<
+OBJETIVO: >>>
+<p>Todos: hay un manejador único de <code>unhandledrejection</code>, y el aviso dura 6 segundos.</p>
+<<<
+VERIFICACION: >>>
+<p>Leer el manejador de <code>unhandledrejection</code> en <code>src/main.ts</code> y <code>aviso</code> en <code>src/ui.ts</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>Aviso de 6 segundos.</p>
+<<<
+FUENTE: >>>
+src/main.ts:331-336
+src/ui.ts:200-216
+<<<
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-015
+TITLE: El buscador de cotizaciones no distingue acentos
+STATEMENT: >>>
+<p>El buscador de las listas de cotizaciones no distingue mayúsculas ni acentos: «jose» encuentra «José». Las listas de los dos flujos comparten el mismo componente y el mismo normalizador.</p>
+<<<
+CATEGORIA: Usabilidad
+METRICA: >>>
+<p>Buscadores que ignoran mayúsculas y acentos, sobre los buscadores de las listas de cotizaciones.</p>
+<<<
+OBJETIVO: >>>
+<p>2 de 2: la lista de la cotización de ensamble y la de la venta individual.</p>
+<<<
+VERIFICACION: >>>
+<p>En la aplicación, abrir cada lista y buscar un nombre de cliente sin su acento.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>2 de 2.</p>
+<<<
+FUENTE: >>>
+src/views/quote_list.ts:45-48
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-128
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-016
+TITLE: Fuentes de los documentos exportados
+STATEMENT: >>>
+<p>La hoja no descarga fuentes: usa las del sistema, así que se ve igual sin conexión. El cuerpo, las tablas y el pie del PDF van en Courier New; el título y el número de cotización en Georgia.</p>
+<<<
+CATEGORIA: Usabilidad
+METRICA: >>>
+<p>Familias tipográficas usadas en la hoja.</p>
+<<<
+OBJETIVO: >>>
+<p>A lo sumo 2, las dos del sistema: Courier New y Georgia.</p>
+<<<
+VERIFICACION: >>>
+<p>Buscar <code>font-family</code> en las reglas de la hoja (<code>.quote-sheet</code>, <code>.q-title</code> y <code>.q-number</code>) en <code>src/styles.css</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>2 familias.</p>
+<<<
+FUENTE: >>>
+src/styles.css:1010-1012
+src/styles.css:1034-1035
+src/views/hoja.ts:399
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-091
+  ROLE: deriva
+- TYPE: Parent
+  VALUE: RF-092
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-017
+TITLE: Tamaño de la ventana
+STATEMENT: >>>
+<p>La ventana abre a un tamaño cómodo para las dos columnas de la aplicación y no se puede encoger hasta romper el acomodo.</p>
+<<<
+CATEGORIA: Usabilidad
+METRICA: >>>
+<p>Ancho y alto de la ventana, en píxeles.</p>
+<<<
+OBJETIVO: >>>
+<p>Abre a 1280 × 860 y no baja de 960 × 640.</p>
+<<<
+VERIFICACION: >>>
+<p>Leer <code>app.windows</code> en <code>src-tauri/tauri.conf.json</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>1280 × 860; mínimo 960 × 640.</p>
+<<<
+FUENTE: >>>
+src-tauri/tauri.conf.json:16-20
+<<<
+
+[[/RNF]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: Confiabilidad
+
+[TEXT]
+STATEMENT: >>>
+<p>Lo que la aplicación guarda son cotizaciones y notas de venta que ya se le entregaron a un cliente. Estos requisitos fijan lo que impide que un fallo deje algo a medias: cada documento en una sola transacción, la aritmética cerrada al centavo, folios que no se queman, respaldos antes de los cambios masivos y migraciones que se pueden repetir.</p>
+<<<
+
+[[RNF]]
+UID: RNF-018
+TITLE: Una nota de venta individual se guarda en una sola transacción
+STATEMENT: >>>
+<p>La nota de una venta individual y el vínculo con su cotización se escriben juntos: o quedan los dos o no queda ninguno. La cotización va primero, porque la nota la referencia; si esa escritura falla —por ejemplo, por un folio repetido—, la nota nueva no se escribe y la anterior queda intacta con todos sus renglones.</p>
+<<<
+CATEGORIA: Confiabilidad
+METRICA: >>>
+<p>Escrituras de una nota con su cotización que quedan cuando falla la segunda escritura.</p>
+<<<
+OBJETIVO: >>>
+<p>0: ninguna escritura queda a medias.</p>
+<<<
+VERIFICACION: >>>
+<p><code>cd src-tauri &amp;&amp; cargo test insert_sale_note_with_quote_rolls_back_on_mid_write_failure</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+FUENTE: >>>
+src-tauri/src/db.rs:2769-2789
+src-tauri/src/db.rs:4083-4088
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-048
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RF-104
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-019
+TITLE: Subtotal más IVA es igual al total, al centavo
+STATEMENT: >>>
+<p>El desglose de un total con IVA reparte los centavos de modo que la suma cierre exacta. El navegador no calcula nada: muestra lo que calcula el dominio.</p>
+<<<
+CATEGORIA: Confiabilidad
+METRICA: >>>
+<p>Diferencia, en centavos, entre subtotal más IVA y el total del desglose.</p>
+<<<
+OBJETIVO: >>>
+<p>0 centavos en los 50,000 totales de $0.01 a $500.00, de centavo en centavo.</p>
+<<<
+VERIFICACION: >>>
+<p><code>cd src-tauri &amp;&amp; cargo test desglose_iva_invariant_holds_for_every_cent</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+FUENTE: >>>
+src-tauri/src/domain/profit.rs:42
+src-tauri/src/domain/profit.rs:446-458
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-032
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RF-081
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-020
+TITLE: Un rechazo no quema folio ni número de nota
+STATEMENT: >>>
+<p>Antes de confirmar una cotización de ensamble, asignarle folio o emitir su nota, la aplicación revisa su estado: una cotización archivada o vencida se rechaza antes de tomar el siguiente número, y el contador no avanza.</p>
+<<<
+CATEGORIA: Confiabilidad
+METRICA: >>>
+<p>Folios o números de nota consumidos por una operación que se rechaza por el estado de la cotización.</p>
+<<<
+OBJETIVO: >>>
+<p>0.</p>
+<<<
+VERIFICACION: >>>
+<p>Buscar <code>ensure_sellable</code> en <code>src-tauri/src/store.rs</code>: la revisión va antes de tomar el número en los tres llamadores.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>0.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:1251-1268
+src-tauri/src/store.rs:1277
+src-tauri/src/store.rs:1585
+src-tauri/src/store.rs:1666
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-010
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-047
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RF-052
+  ROLE: deriva
+- TYPE: Parent
+  VALUE: RF-095
+  ROLE: deriva
+- TYPE: Parent
+  VALUE: RF-103
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-021
+TITLE: Respaldo antes del mantenimiento
+STATEMENT: >>>
+<p>Las dos herramientas que reescriben el catálogo en lote —unir SKU repetidos y reclasificar— dejan primero una copia completa de la base, con el estado de antes del cambio, junto al archivo original.</p>
+<<<
+CATEGORIA: Confiabilidad
+METRICA: >>>
+<p>Copias de la base creadas antes de aplicar «Unir SKU repetidos» o «Reclasificar».</p>
+<<<
+OBJETIVO: >>>
+<p>1 por aplicación: <code>presupuestos.respaldo-&lt;AAAAMMDD-HHMMSS&gt;.db</code>, hecha con <code>VACUUM INTO</code> fuera de toda transacción; dos respaldos dentro del mismo segundo no se pisan (el segundo lleva un sufijo).</p>
+<<<
+VERIFICACION: >>>
+<p><code>cd src-tauri &amp;&amp; cargo test maintenance_backup_is_created_next_to_the_database</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+FUENTE: >>>
+src-tauri/src/db.rs:1844-1864
+src-tauri/src/db.rs:4756-4784
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-010
+  ROLE: deriva
+- TYPE: Parent
+  VALUE: RF-011
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-022
+TITLE: Migrar dos veces da el mismo resultado
+STATEMENT: >>>
+<p>Aplicar las migraciones sobre una base ya migrada no falla, no duplica ni borra nada, y deja la versión del esquema en el mismo número. Una base detenida en una versión intermedia retoma desde ahí.</p>
+<<<
+CATEGORIA: Confiabilidad
+METRICA: >>>
+<p>Errores, filas duplicadas o borradas y versión final del esquema al migrar dos veces una misma base.</p>
+<<<
+OBJETIVO: >>>
+<p>0 errores, 0 filas duplicadas o borradas y versión 15.</p>
+<<<
+VERIFICACION: >>>
+<p><code>cd src-tauri &amp;&amp; cargo test migration_v13_is_idempotent_and_creates_indexes</code> (migra dos veces una base detenida en la v12) y <code>cargo test migration_v14_adds_subcategory_and_supplier_key</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+FUENTE: >>>
+src-tauri/src/db.rs:115-177
+src-tauri/src/db.rs:3547-3593
+src-tauri/src/db.rs:3595-3598
+<<<
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-023
+TITLE: Llaves foráneas activas
+STATEMENT: >>>
+<p>Cada conexión enciende el revisor de llaves foráneas de SQLite, así que no se puede guardar una partida o una oferta que apunte a algo inexistente, y borrar una cotización se lleva sus partidas.</p>
+<<<
+CATEGORIA: Confiabilidad
+METRICA: >>>
+<p>Valor del parámetro <code>foreign_keys</code> en cada conexión.</p>
+<<<
+OBJETIVO: >>>
+<p>ON, siempre.</p>
+<<<
+VERIFICACION: >>>
+<p>Leer <code>db::open</code> en <code>src-tauri/src/db.rs</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>ON.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/db.rs:42-43
+src-tauri/src/db.rs:245
+<<<
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-024
+TITLE: Una importación se aplica entera o no se aplica
+STATEMENT: >>>
+<p>La actualización por SKU de una lista y su barrido de existencias van en una sola transacción: un libro truncado o un error a la mitad no dejan la base a medias.</p>
+<<<
+CATEGORIA: Confiabilidad
+METRICA: >>>
+<p>Filas escritas de una importación que falla a la mitad.</p>
+<<<
+OBJETIVO: >>>
+<p>0.</p>
+<<<
+VERIFICACION: >>>
+<p>Leer <code>apply_import</code> en <code>src-tauri/src/store.rs</code>: la transacción se abre antes del primer producto y se confirma al final.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>0.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:786-801
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-059
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RF-020
+  ROLE: deriva
+
+[[/RNF]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: Seguridad
+
+[TEXT]
+STATEMENT: >>>
+<p>La aplicación es local y de un solo usuario, sin inicio de sesión. Lo que hay que proteger son dos secretos del negocio —la clave del servicio de IA y el número de cliente de CVA—, las listas de precios de los proveedores y la puerta entre la ventana y Rust. Cuatro requisitos de esta categoría no se cumplen hoy; cada uno lleva su hallazgo.</p>
+<<<
+
+[[RNF]]
+UID: RNF-025
+TITLE: La clave de Z.ai nunca viaja a la interfaz
+STATEMENT: >>>
+<p>La clave del servicio de IA se guarda desde Ajustes y nunca se devuelve: la interfaz solo recibe un sí o un no (<code>zai_configured</code>). Se reemplaza guardando otra y se borra guardando la cadena vacía.</p>
+<<<
+CATEGORIA: Seguridad
+METRICA: >>>
+<p>Respuestas de comandos que contienen la clave.</p>
+<<<
+OBJETIVO: >>>
+<p>0.</p>
+<<<
+VERIFICACION: >>>
+<p><code>grep -n "zai_api_key" src-tauri/src</code>: solo el guardado, la lectura interna y una prueba.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>0.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/commands.rs:779-786
+src-tauri/src/commands.rs:418-446
+src-tauri/src/store.rs:464
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-122
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-026
+TITLE: El número de cliente de CVA sale por un solo comando
+STATEMENT: >>>
+<p>El número de cliente de CVA vive en la tabla de ajustes. Sale a la interfaz por un solo comando, el que llena el formulario de Ajustes; las consultas al feed lo leen de la base dentro del comando y no lo imprimen en la consola.</p>
+<<<
+CATEGORIA: Seguridad
+METRICA: >>>
+<p>Comandos cuya respuesta lleva el número de cliente, e impresiones del número en la consola.</p>
+<<<
+OBJETIVO: >>>
+<p>1 comando (<code>get_cva_feed_config</code>) y 0 impresiones.</p>
+<<<
+VERIFICACION: >>>
+<p>Buscar <code>cliente</code> en los valores que devuelven los comandos de <code>src-tauri/src/commands.rs</code>, y <code>println!</code> y <code>eprintln!</code> en <code>src-tauri/src</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>1 comando; 0 impresiones.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/commands.rs:344-353
+src-tauri/src/store.rs:601-612
+src-tauri/src/cva_feed.rs:204-210
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-119
+  ROLE: deriva
+- TYPE: Parent
+  VALUE: RF-021
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-027
+TITLE: Permisos de la puerta de Rust limitados a tres
+STATEMENT: >>>
+<p>La ventana principal solo tiene los permisos básicos del sistema, el de abrir archivos o direcciones con el programa del sistema y el de los diálogos de archivo.</p>
+<<<
+CATEGORIA: Seguridad
+METRICA: >>>
+<p>Permisos concedidos a la ventana principal.</p>
+<<<
+OBJETIVO: >>>
+<p>Exactamente 3: <code>core:default</code>, <code>opener:default</code> y <code>dialog:default</code>.</p>
+<<<
+VERIFICACION: >>>
+<p>Leer <code>permissions</code> en <code>src-tauri/capabilities/default.json</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>3.</p>
+<<<
+FUENTE: >>>
+src-tauri/capabilities/default.json:8-12
+<<<
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-028
+TITLE: Los datos de proveedores no entran al repositorio
+STATEMENT: >>>
+<p>Las listas de precios son datos del negocio y no se publican: el repositorio no trae ninguna, los libros de prueba son sintéticos y la semilla del catálogo se genera fuera.</p>
+<<<
+CATEGORIA: Seguridad
+METRICA: >>>
+<p>Archivos de listas de precios versionados en el repositorio.</p>
+<<<
+OBJETIVO: >>>
+<p>0.</p>
+<<<
+VERIFICACION: >>>
+<p><code>git ls-files data</code> no devuelve nada; <code>git ls-files src-tauri/tests/fixtures</code> devuelve los cinco libros sintéticos.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>0.</p>
+<<<
+FUENTE: >>>
+.gitignore:43-49
+README.md:69-72
+README.md:484-485
+<<<
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-029
+TITLE: Dos salidas de red
+STATEMENT: >>>
+<p>La aplicación solo hace peticiones a dos direcciones: el feed de CVA y la API de Z.ai. Todo lo demás ocurre sin red.</p>
+<<<
+CATEGORIA: Seguridad
+METRICA: >>>
+<p>Direcciones a las que la aplicación hace peticiones.</p>
+<<<
+OBJETIVO: >>>
+<p>2: <code>https://www.grupocva.com/catalogo_clientes_xml/lista_precios.xml</code> y <code>https://api.z.ai/api/paas/v4/chat/completions</code>.</p>
+<<<
+VERIFICACION: >>>
+<p><code>grep -rnoE "https?://[^\"]+" src-tauri/src src</code>: fuera de las pruebas, del simulador del navegador, del espacio de nombres de los íconos incrustados y de la licencia de la fuente, solo aparecen esas dos.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>2.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/cva_feed.rs:28-29
+src-tauri/src/ai.rs:35
+src-tauri/Cargo.toml:26
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-021
+  ROLE: deriva
+- TYPE: Parent
+  VALUE: RF-030
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-030
+TITLE: Política de seguridad de contenido
+STATEMENT: >>>
+<p>La ventana de la aplicación no declara una política de seguridad de contenido: el valor de <code>security.csp</code> es <code>null</code>, así que el sistema no limita desde dónde se pueden cargar scripts, estilos o conexiones. «No verificado»: cómo arranca la aplicación con una política definida.</p>
+<<<
+CATEGORIA: Seguridad
+METRICA: >>>
+<p>Valor de <code>app.security.csp</code> en la configuración de Tauri.</p>
+<<<
+OBJETIVO: >>>
+<p>Una política escrita, que limite el origen de los scripts y de las conexiones a la propia aplicación.</p>
+<<<
+VERIFICACION: >>>
+<p>Leer <code>security</code> en <code>src-tauri/tauri.conf.json</code>.</p>
+<<<
+ORIGEN: Propuesto
+ESTADO: No_cumple
+VALOR_ACTUAL: >>>
+<p><code>null</code>.</p>
+<<<
+FUENTE: >>>
+src-tauri/tauri.conf.json:23-25
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RNF-029
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-031
+TITLE: La API de Tauri no se publica en la ventana
+STATEMENT: >>>
+<p><code>withGlobalTauri</code> está en <code>true</code>, con lo que Tauri publica su API en <code>window.__TAURI__</code>. La interfaz no la usa: importa <code>@tauri-apps/api/core</code> y llama a Rust solo por <code>src/api.ts</code>. «No verificado»: que el paquete instalado arranque igual con el valor en <code>false</code>.</p>
+<<<
+CATEGORIA: Seguridad
+METRICA: >>>
+<p>Valor de <code>app.withGlobalTauri</code> en la configuración de Tauri.</p>
+<<<
+OBJETIVO: >>>
+<p><code>false</code>.</p>
+<<<
+VERIFICACION: >>>
+<p>Leer <code>withGlobalTauri</code> en <code>src-tauri/tauri.conf.json</code> y buscar <code>__TAURI__</code> en <code>src</code> (no aparece).</p>
+<<<
+ORIGEN: Propuesto
+ESTADO: No_cumple
+VALOR_ACTUAL: >>>
+<p><code>true</code>.</p>
+<<<
+FUENTE: >>>
+src-tauri/tauri.conf.json:13
+src/api.ts:3
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RNF-027
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-032
+TITLE: La clave de Z.ai se guarda sin protección
+STATEMENT: >>>
+<p>La clave del servicio de IA se guarda como texto en la tabla de ajustes de la base, sin cifrar ni usar el llavero del sistema; por tanto también va en claro en cada respaldo de la base. Lo único que la protege es el permiso de la carpeta del usuario.</p>
+<<<
+CATEGORIA: Seguridad
+METRICA: >>>
+<p>Secretos guardados en claro dentro de la base.</p>
+<<<
+OBJETIVO: >>>
+<p>0: la clave en el llavero del sistema o cifrada con un dato que no viva en la base.</p>
+<<<
+VERIFICACION: >>>
+<p>Leer <code>set_zai_key</code> y <code>set_setting</code>: el valor se escribe tal cual.</p>
+<<<
+ORIGEN: Propuesto
+ESTADO: No_cumple
+VALOR_ACTUAL: >>>
+<p>1: la clave de IA, en la llave <code>zai_api_key</code>.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/commands.rs:783-786
+src-tauri/src/db.rs:2889
+src-tauri/src/store.rs:464
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-122
+  ROLE: deriva
+
+[[/RNF]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: Mantenibilidad
+
+[TEXT]
+STATEMENT: >>>
+<p>Una sola persona mantiene la aplicación. Estos requisitos fijan las costumbres que hacen que cambiarla sea seguro: el dominio sin infraestructura, una sola puerta hacia Rust, pruebas en verde y una compuerta para la documentación.</p>
+<<<
+
+[[RNF]]
+UID: RNF-033
+TITLE: El dominio no importa infraestructura
+STATEMENT: >>>
+<p>Las reglas de negocio viven en <code>src-tauri/src/domain/</code> y no saben de Tauri, de SQLite ni de HTTP: no los importan, no leen archivos y no escriben en consola. Solo las pruebas del dominio leen un archivo de casos.</p>
+<<<
+CATEGORIA: Mantenibilidad
+METRICA: >>>
+<p>Archivos de <code>src-tauri/src/domain/</code> que importan <code>tauri</code>, <code>rusqlite</code> o <code>ureq</code>.</p>
+<<<
+OBJETIVO: >>>
+<p>0 de 14.</p>
+<<<
+VERIFICACION: >>>
+<p><code>grep -nE "^\s*use (tauri|rusqlite|ureq)" src-tauri/src/domain/*.rs</code> no devuelve nada.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>0 de 14.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/mod.rs
+<<<
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-034
+TITLE: La interfaz llama a Rust por una sola puerta
+STATEMENT: >>>
+<p>Los comandos se invocan desde una sola función (<code>call</code> en <code>src/api.ts</code>), que además registra la duración de cada llamada y, en el navegador, la despacha a un simulador. Los diálogos de archivo —abrir y guardar— son la excepción: usan el plugin de diálogos directamente desde las vistas que lo necesitan.</p>
+<<<
+CATEGORIA: Mantenibilidad
+METRICA: >>>
+<p>Archivos de la interfaz que llaman a un comando de Rust.</p>
+<<<
+OBJETIVO: >>>
+<p>1: <code>src/api.ts</code>.</p>
+<<<
+VERIFICACION: >>>
+<p><code>grep -rn "invoke" src | grep -v "^src/api.ts"</code> no devuelve nada.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>1.</p>
+<<<
+FUENTE: >>>
+src/api.ts:3
+src/api.ts:40-51
+src/views/hoja.ts:309
+<<<
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-035
+TITLE: Pruebas en verde en la línea base
+STATEMENT: >>>
+<p>Las pruebas de Rust son la red al cambiar cualquier regla: la línea base tiene 231 aprobadas y una ignorada.</p>
+<<<
+CATEGORIA: Mantenibilidad
+METRICA: >>>
+<p>Pruebas de Rust aprobadas, ignoradas y fallidas.</p>
+<<<
+OBJETIVO: >>>
+<p>231 aprobadas, 1 ignorada y 0 fallidas.</p>
+<<<
+VERIFICACION: >>>
+<p><code>cd src-tauri &amp;&amp; cargo test</code>.</p>
+<<<
+ORIGEN: Del_usuario
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>231 aprobadas, 1 ignorada, 0 fallidas.</p>
+<<<
+FUENTE: >>>
+commit:db55f5c
+README.md:477-485
+<<<
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-036
+TITLE: El compilador sin avisos
+STATEMENT: >>>
+<p>Un aviso del compilador que se deja pasar termina escondiendo el siguiente.</p>
+<<<
+CATEGORIA: Mantenibilidad
+METRICA: >>>
+<p>Avisos (<code>warning</code>) que imprime <code>cargo check</code>.</p>
+<<<
+OBJETIVO: >>>
+<p>0.</p>
+<<<
+VERIFICACION: >>>
+<p><code>cd src-tauri &amp;&amp; cargo check 2&gt;&amp;1 | grep -c "^warning"</code> devuelve 0.</p>
+<<<
+ORIGEN: Propuesto
+ESTADO: Sin_medir
+FUENTE: >>>
+README.md:477-485
+<<<
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-037
+TITLE: La compuerta de la documentación en verde
+STATEMENT: >>>
+<p>La documentación técnica se exporta y se revisa con un solo comando: reconstruye el inventario y la matriz de trazabilidad y comprueba identificadores, fuentes, relaciones y diagramas.</p>
+<<<
+CATEGORIA: Mantenibilidad
+METRICA: >>>
+<p>Errores que reporta el verificador de la documentación.</p>
+<<<
+OBJETIVO: >>>
+<p>0: <code>npm run docs:build</code> termina en «OK».</p>
+<<<
+VERIFICACION: >>>
+<p><code>npm run docs:build</code> desde la raíz del repositorio.</p>
+<<<
+ORIGEN: Propuesto
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>0.</p>
+<<<
+FUENTE: >>>
+package.json:12
+scripts/docs/verificar_docs.py:1-22
+<<<
+
+[[/RNF]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: Portabilidad
+
+[TEXT]
+STATEMENT: >>>
+<p>La aplicación se usa en macOS y sus datos tienen que poder llevarse a otro equipo del mismo sistema. Aquí se fija dónde viven, cómo abre datos viejos y en qué formato sale lo que se entrega al cliente.</p>
+<<<
+
+[[RNF]]
+UID: RNF-038
+TITLE: Plataforma objetivo: macOS
+STATEMENT: >>>
+<p>La aplicación se usa en macOS, que es el único sistema para el que está documentada la carpeta de datos. El paquete se configura para generar los formatos de cada sistema, pero no hay ninguna compilación ni prueba en Windows o Linux. «No verificado»: Windows y Linux.</p>
+<<<
+CATEGORIA: Portabilidad
+METRICA: >>>
+<p>Sistemas operativos en los que la aplicación está compilada y probada.</p>
+<<<
+OBJETIVO: >>>
+<p>macOS.</p>
+<<<
+VERIFICACION: >>>
+<p>Revisar <code>bundle.targets</code> en <code>src-tauri/tauri.conf.json</code> y la sección de persistencia del README.</p>
+<<<
+ORIGEN: Propuesto
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>macOS.</p>
+<<<
+FUENTE: >>>
+src-tauri/tauri.conf.json:27-29
+README.md:487-490
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-120
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-039
+TITLE: Los datos viven en la carpeta de datos de la aplicación
+STATEMENT: >>>
+<p>La aplicación no trae rutas fijas: el sistema le dice dónde guardar y ella crea la carpeta si no existe. La base es un solo archivo dentro de ella.</p>
+<<<
+CATEGORIA: Portabilidad
+METRICA: >>>
+<p>Rutas fijas al sistema de archivos escritas en el código de la aplicación.</p>
+<<<
+OBJETIVO: >>>
+<p>0: la carpeta la resuelve Tauri y la base es <code>presupuestos.db</code> dentro de ella.</p>
+<<<
+VERIFICACION: >>>
+<p>Leer <code>setup</code> en <code>src-tauri/src/lib.rs</code> y <code>DB_FILE</code> en <code>src-tauri/src/db.rs</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>0.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/lib.rs:49-57
+src-tauri/src/db.rs:36-41
+<<<
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-040
+TITLE: Los ajustes nuevos son opcionales
+STATEMENT: >>>
+<p>Los ajustes se guardan por llave en la tabla de ajustes y cada lectura usa el valor de fábrica si la llave no existe. Por eso una base vieja abre sin arreglos, y un ajuste agregado después de la instalación solo tiene valor desde que se guarda.</p>
+<<<
+CATEGORIA: Portabilidad
+METRICA: >>>
+<p>Llaves de ajustes que deben existir en una base vieja para que la aplicación abra.</p>
+<<<
+OBJETIVO: >>>
+<p>0.</p>
+<<<
+VERIFICACION: >>>
+<p>Leer <code>quote_settings</code> en <code>src-tauri/src/store.rs</code> y <code>QuoteSettings::load</code> en <code>src-tauri/src/domain/quote.rs</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>0.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:487-491
+src-tauri/src/domain/quote.rs:149
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RF-124
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-041
+TITLE: Exportación en formatos estándar
+STATEMENT: >>>
+<p>La hoja se exporta en dos formatos que no necesitan la aplicación para abrirse: PNG, con una imagen por página carta, y PDF, con una página carta por hoja y una imagen JPEG por página. «No verificado»: la apertura en visores distintos del del sistema.</p>
+<<<
+CATEGORIA: Portabilidad
+METRICA: >>>
+<p>Formatos de exportación, y su dependencia de la aplicación para abrirse.</p>
+<<<
+OBJETIVO: >>>
+<p>2 formatos estándar (PNG y PDF) y 0 dependencias de la aplicación.</p>
+<<<
+VERIFICACION: >>>
+<p>Exportar una hoja en cada formato y abrir los archivos con el visor del sistema.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>2 formatos.</p>
+<<<
+FUENTE: >>>
+src/views/hoja.ts:63
+src/views/hoja.ts:375-408
+src/views/hoja.ts:411-413
+src-tauri/src/store.rs:2115-2123
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-011
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RF-091
+  ROLE: deriva
+- TYPE: Parent
+  VALUE: RF-092
+  ROLE: deriva
+
+[[/RNF]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: Instalabilidad
+
+[TEXT]
+STATEMENT: >>>
+<p>Instalar es compilar: no hay un paquete publicado. Estos requisitos fijan qué hace falta antes, con qué comandos y qué encuentra el usuario la primera vez que abre la aplicación.</p>
+<<<
+
+[[RNF]]
+UID: RNF-042
+TITLE: Requisitos previos
+STATEMENT: >>>
+<p>Para compilar hacen falta Rust y Node.js. Para leer los Excel de los proveedores, ninguno: los lee una biblioteca dentro de la aplicación, sin LibreOffice ni otro programa.</p>
+<<<
+CATEGORIA: Instalabilidad
+METRICA: >>>
+<p>Programas que hay que instalar antes de compilar.</p>
+<<<
+OBJETIVO: >>>
+<p>2: Rust (canal estable) y Node.js 18 o mayor.</p>
+<<<
+VERIFICACION: >>>
+<p>Comparar la tabla de requisitos del README con la lista de dependencias de <code>src-tauri/Cargo.toml</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>2.</p>
+<<<
+FUENTE: >>>
+README.md:27-33
+src-tauri/Cargo.toml:28
+<<<
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-043
+TITLE: Comandos de instalación
+STATEMENT: >>>
+<p>Los tres comandos están documentados en el README y existen en el proyecto: instalar dependencias, correr en desarrollo y compilar para producción.</p>
+<<<
+CATEGORIA: Instalabilidad
+METRICA: >>>
+<p>Comandos documentados para instalar, correr y compilar.</p>
+<<<
+OBJETIVO: >>>
+<p>3: <code>npm install</code>, <code>npm run tauri dev</code> y <code>npm run tauri build</code>.</p>
+<<<
+VERIFICACION: >>>
+<p>Comparar la sección «Compilar y ejecutar» del README con <code>scripts</code> en <code>package.json</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>3.</p>
+<<<
+FUENTE: >>>
+README.md:35-39
+package.json:7-11
+<<<
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-044
+TITLE: La primera corrida crea la base y arranca sin catálogo
+STATEMENT: >>>
+<p>Al abrir por primera vez una instalación sin datos, la aplicación crea la carpeta de datos, crea la base y la deja en la última versión del esquema. El catálogo nace vacío: se llena importando una lista desde Ajustes o con la semilla opcional. Si la semilla no se puede leer, arranca igual con el catálogo vacío y lo avisa en la consola.</p>
+<<<
+CATEGORIA: Instalabilidad
+METRICA: >>>
+<p>Lo que existe tras la primera apertura de una instalación sin datos.</p>
+<<<
+OBJETIVO: >>>
+<p>1 base <code>presupuestos.db</code> ya migrada y 0 productos (salvo semilla válida).</p>
+<<<
+VERIFICACION: >>>
+<p>Leer <code>setup</code> en <code>src-tauri/src/lib.rs</code> y <code>AppState::load</code> en <code>src-tauri/src/store.rs</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>1 base migrada; 0 productos.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/lib.rs:49-57
+src-tauri/src/store.rs:315-341
+src-tauri/src/db.rs:38-54
+README.md:41-44
+<<<
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-045
+TITLE: Paquete de instalación
+STATEMENT: >>>
+<p>La configuración pide generar todos los paquetes del sistema operativo donde se compila, con los cinco íconos. «No verificado»: la generación del paquete en la línea base.</p>
+<<<
+CATEGORIA: Instalabilidad
+METRICA: >>>
+<p>Paquetes que genera <code>npm run tauri build</code>.</p>
+<<<
+OBJETIVO: >>>
+<p>Los del sistema operativo donde se compila (en macOS, <code>.app</code> y <code>.dmg</code>).</p>
+<<<
+VERIFICACION: >>>
+<p><code>npm run tauri build</code> desde la raíz del repositorio y revisar <code>src-tauri/target/release/bundle</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Sin_medir
+FUENTE: >>>
+src-tauri/tauri.conf.json:27-36
+README.md:35-39
+<<<
+
+[[/RNF]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: Compatibilidad
+
+[TEXT]
+STATEMENT: >>>
+<p>El esquema de la base ha cambiado quince veces y la base del usuario es la misma desde el principio. Estos requisitos fijan cómo se versiona, cómo se actualiza al arrancar y qué le falta a ese camino.</p>
+<<<
+
+[[RNF]]
+UID: RNF-046
+TITLE: Versión del esquema
+STATEMENT: >>>
+<p>El esquema se versiona con el contador de versión de SQLite: una base nueva o ya migrada queda siempre en el mismo número.</p>
+<<<
+CATEGORIA: Compatibilidad
+METRICA: >>>
+<p><code>PRAGMA user_version</code> de una base nueva o ya migrada.</p>
+<<<
+OBJETIVO: >>>
+<p>15.</p>
+<<<
+VERIFICACION: >>>
+<p>Leer <code>migrate_to</code> en <code>src-tauri/src/db.rs</code>, o abrir una copia de la base y consultar <code>PRAGMA user_version</code>.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>15.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/db.rs:119-177
+README.md:491-496
+<<<
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-047
+TITLE: Migrar al arrancar desde cualquier versión anterior
+STATEMENT: >>>
+<p>Al abrir la base se aplican, en orden, solo las migraciones que le faltan. Una base creada por cualquier versión anterior queda en la última sin intervención del usuario.</p>
+<<<
+CATEGORIA: Compatibilidad
+METRICA: >>>
+<p>Versiones de origen desde las que una base queda en la última.</p>
+<<<
+OBJETIVO: >>>
+<p>Todas, de la 0 a la 14.</p>
+<<<
+VERIFICACION: >>>
+<p>Leer <code>migrate_to</code> en <code>src-tauri/src/db.rs</code>; las pruebas <code>migration_v13_…</code>, <code>migration_v14_…</code> y <code>migracion_v15_agrega_atiende_y_archivado</code> parten de bases detenidas en la 12, la 13 y la 14.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+FUENTE: >>>
+src-tauri/src/db.rs:115-177
+src-tauri/src/db.rs:2920-2950
+<<<
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-048
+TITLE: Respaldo antes de migrar
+STATEMENT: >>>
+<p>No hay camino de bajada: una base migrada a una versión mayor no la abre una aplicación anterior. La aplicación no hace ninguna copia antes de migrar; el aviso para copiar a mano está en el README.</p>
+<<<
+CATEGORIA: Compatibilidad
+METRICA: >>>
+<p>Copias de la base que la aplicación hace por sí sola antes de aplicar una migración.</p>
+<<<
+OBJETIVO: >>>
+<p>1.</p>
+<<<
+VERIFICACION: >>>
+<p>Leer <code>db::open</code> y <code>migrate_to</code> en <code>src-tauri/src/db.rs</code>: no hay copia.</p>
+<<<
+ORIGEN: Propuesto
+ESTADO: No_cumple
+VALOR_ACTUAL: >>>
+<p>0.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/db.rs:38-54
+README.md:496-499
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RNF-047
+  ROLE: deriva
+
+[[/RNF]]
+
+[[RNF]]
+UID: RNF-049
+TITLE: El estado de las primeras versiones se importa una sola vez
+STATEMENT: >>>
+<p>Si en la carpeta de datos queda un <code>state.json</code> de las primeras versiones, al arrancar se importan sus productos manuales, cotizaciones, notas de venta, contadores y tipo de cambio, y el archivo se renombra para no importarlo dos veces. Un error en alguna de esas escrituras se pasa por alto.</p>
+<<<
+CATEGORIA: Compatibilidad
+METRICA: >>>
+<p>Veces que se importa un mismo archivo de estado anterior.</p>
+<<<
+OBJETIVO: >>>
+<p>1: al terminar, el archivo queda como <code>state.json.migrated</code>.</p>
+<<<
+VERIFICACION: >>>
+<p>Leer <code>AppState::load</code> en <code>src-tauri/src/store.rs</code>, del bloque de <code>state.json</code> al renombrado.</p>
+<<<
+ORIGEN: Del_codigo
+ESTADO: Cumple
+VALOR_ACTUAL: >>>
+<p>1.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:219-233
+src-tauri/src/store.rs:343-374
+<<<
+
+[[/RNF]]
+
+[[/SECTION]]

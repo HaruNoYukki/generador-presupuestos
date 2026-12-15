@@ -7,7 +7,7 @@ Fecha: 2026-12-15
 | Tipo | Total | Con regla | Con caso de uso | Con componente | Con contrato | Con prueba | Sin cubrir |
 |---|---|---|---|---|---|---|---|
 | RF | 137 | 73 | 133 | 0 | 0 | 0 | 137 |
-| RNF | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| RNF | 49 | 6 | 0 | 0 | 0 | 0 | 49 |
 
 «Sin cubrir» = sin ningún caso de prueba que lo verifique.
 
@@ -159,8 +159,65 @@ Fecha: 2026-12-15
 
 | Identificador | Título | Reglas | Casos de uso | Componentes | Contratos | Pruebas |
 |---|---|---|---|---|---|---|
+| RNF-001 | La lista de productos pesa a lo sumo 650 bytes por producto | — | — | — | — | — |
+| RNF-002 | Un clic en una cotización son dos viajes | — | — | — | — | — |
+| RNF-003 | El buscador espera antes de filtrar | — | — | — | — | — |
+| RNF-004 | Listas paginadas | — | — | — | — | — |
+| RNF-005 | Las descargas no sostienen el candado del estado | — | — | — | — | — |
+| RNF-006 | Toda llamada de red tiene tope de tiempo | — | — | — | — | — |
+| RNF-007 | Todos los comandos corren fuera del hilo principal | — | — | — | — | — |
+| RNF-008 | Registro de rendimiento de 200 muestras | — | — | — | — | — |
+| RNF-009 | La base se abre con la configuración de rendimiento local | — | — | — | — | — |
+| RNF-010 | Los dos flujos van por pasos | — | — | — | — | — |
+| RNF-011 | Borrar pide confirmación | RN-005, RN-015 | — | — | — | — |
+| RNF-012 | Un botón deshabilitado explica el motivo | — | — | — | — | — |
+| RNF-013 | Los diálogos toman el foco y se cierran con Escape | — | — | — | — | — |
+| RNF-014 | Los errores se ven | — | — | — | — | — |
+| RNF-015 | El buscador de cotizaciones no distingue acentos | — | — | — | — | — |
+| RNF-016 | Fuentes de los documentos exportados | — | — | — | — | — |
+| RNF-017 | Tamaño de la ventana | — | — | — | — | — |
+| RNF-018 | Una nota de venta individual se guarda en una sola transacción | RN-048 | — | — | — | — |
+| RNF-019 | Subtotal más IVA es igual al total, al centavo | RN-032 | — | — | — | — |
+| RNF-020 | Un rechazo no quema folio ni número de nota | RN-010, RN-047 | — | — | — | — |
+| RNF-021 | Respaldo antes del mantenimiento | — | — | — | — | — |
+| RNF-022 | Migrar dos veces da el mismo resultado | — | — | — | — | — |
+| RNF-023 | Llaves foráneas activas | — | — | — | — | — |
+| RNF-024 | Una importación se aplica entera o no se aplica | RN-059 | — | — | — | — |
+| RNF-025 | La clave de Z.ai nunca viaja a la interfaz | — | — | — | — | — |
+| RNF-026 | El número de cliente de CVA sale por un solo comando | — | — | — | — | — |
+| RNF-027 | Permisos de la puerta de Rust limitados a tres | — | — | — | — | — |
+| RNF-028 | Los datos de proveedores no entran al repositorio | — | — | — | — | — |
+| RNF-029 | Dos salidas de red | — | — | — | — | — |
+| RNF-030 | Política de seguridad de contenido | — | — | — | — | — |
+| RNF-031 | La API de Tauri no se publica en la ventana | — | — | — | — | — |
+| RNF-032 | La clave de Z.ai se guarda sin protección | — | — | — | — | — |
+| RNF-033 | El dominio no importa infraestructura | — | — | — | — | — |
+| RNF-034 | La interfaz llama a Rust por una sola puerta | — | — | — | — | — |
+| RNF-035 | Pruebas en verde en la línea base | — | — | — | — | — |
+| RNF-036 | El compilador sin avisos | — | — | — | — | — |
+| RNF-037 | La compuerta de la documentación en verde | — | — | — | — | — |
+| RNF-038 | Plataforma objetivo: macOS | — | — | — | — | — |
+| RNF-039 | Los datos viven en la carpeta de datos de la aplicación | — | — | — | — | — |
+| RNF-040 | Los ajustes nuevos son opcionales | — | — | — | — | — |
+| RNF-041 | Exportación en formatos estándar | RN-011 | — | — | — | — |
+| RNF-042 | Requisitos previos | — | — | — | — | — |
+| RNF-043 | Comandos de instalación | — | — | — | — | — |
+| RNF-044 | La primera corrida crea la base y arranca sin catálogo | — | — | — | — | — |
+| RNF-045 | Paquete de instalación | — | — | — | — | — |
+| RNF-046 | Versión del esquema | — | — | — | — | — |
+| RNF-047 | Migrar al arrancar desde cualquier versión anterior | — | — | — | — | — |
+| RNF-048 | Respaldo antes de migrar | — | — | — | — | — |
+| RNF-049 | El estado de las primeras versiones se importa una sola vez | — | — | — | — | — |
 
 ## Hallazgos
 
 | Identificador | Tipo | A qué afecta |
 |---|---|---|
+| HAL-001 | Deuda_tecnica | RNF-030 |
+| HAL-002 | Deuda_tecnica | RNF-031 |
+| HAL-003 | Riesgo | RNF-048 |
+| HAL-004 | Riesgo | RF-122, RNF-032 |
+| HAL-005 | Pendiente_del_usuario | RNF-038 |
+| HAL-006 | Pendiente_del_usuario | RNF-045 |
+| HAL-007 | Pendiente_del_usuario | RNF-041 |
+| HAL-008 | Riesgo | RNF-026 |

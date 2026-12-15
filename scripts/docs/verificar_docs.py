@@ -139,6 +139,16 @@ MINIMO_REQUISITOS = 95
 # entre 22 y 28 casos.
 MINIMO_CASOS_DE_USO = 22
 CAMPOS_CASO_DE_USO = ("ACTORES", "PRECONDICIONES", "FLUJO_PRINCIPAL", "POSTCONDICIONES")
+# Tarea 5: las ocho categorías de los requisitos no funcionales. El plan pide
+# al menos 32 en total y 3 por categoría, y por la regla de honestidad cada
+# requisito que hoy no se cumple tiene que estar en la mira de un hallazgo.
+CATEGORIAS_RNF = ("Rendimiento", "Usabilidad", "Confiabilidad", "Seguridad", "Mantenibilidad",
+                  "Portabilidad", "Instalabilidad", "Compatibilidad")
+ORIGENES_RNF = ("Del_codigo", "Del_usuario", "Propuesto")
+ESTADOS_RNF = ("Cumple", "Cumple_parcial", "No_cumple", "Sin_medir")
+RNF_INCUMPLIDOS = ("Cumple_parcial", "No_cumple")
+MINIMO_RNF = 32
+MINIMO_RNF_POR_CATEGORIA = 3
 
 
 class Verificador:
@@ -271,6 +281,13 @@ class Verificador:
             if not uid:
                 if n["tipo"] == "DOCUMENT":
                     self.checar(False, f"V2: un documento no tiene UID ({n['campos'].get('TITLE')})")
+                elif n["tipo"] == "SECTION":
+                    # Las secciones no tienen UID y StrictDoc las numera solo:
+                    # un título que empieza por número sale dos veces («1. 1. Propósito»).
+                    titulo = n["campos"].get("TITLE", "").strip()
+                    self.checar(not re.match(r"^\d", titulo),
+                                f"V2: {self.donde(n)}: el título «{titulo}» empieza por número "
+                                "y StrictDoc ya lo numera")
                 continue
             if uid in vistos:
                 self.checar(False, f"V2: UID repetido «{uid}»: {vistos[uid]} y {self.donde(n)}")
@@ -284,7 +301,7 @@ class Verificador:
                 self.checar(re.fullmatch(r"DOC-[A-Z]{2,4}", uid) is not None,
                             f"V2: el UID del documento «{uid}» no casa con DOC-…")
                 continue
-            if n["tipo"] in ("SECTION", "TEXT"):
+            if n["tipo"] == "TEXT":
                 continue
             if n["tipo"] == "CONTRATO":
                 prefijos = (PREFIJO_CONTRATO.get(n["campos"].get("TIPO", ""), "?"),)
@@ -643,6 +660,51 @@ class Verificador:
         """Lo que cada tarea vaya agregando al final del reporte."""
         self.requisitos_por_area()
         self.casos_de_uso()
+        self.requisitos_no_funcionales()
+
+    def requisitos_no_funcionales(self):
+        """Tarea 5 (V12): mínimos por categoría y, por la regla de honestidad,
+        un hallazgo que apunte a cada requisito que hoy no se cumple."""
+        requisitos = [n for n in self.nodos if n["tipo"] == "RNF"]
+        if not requisitos:
+            return
+        apuntados: set[str] = set()
+        for n in self.nodos:
+            if n["tipo"] == "HALLAZGO":
+                apuntados.update(r.get("VALUE") for r in n["relaciones"] if r.get("ROLE") == "afecta_a")
+        por_categoria: Counter = Counter()
+        por_estado: Counter = Counter()
+        for n in requisitos:
+            for campo in ("METRICA", "OBJETIVO", "VERIFICACION"):
+                self.checar(bool(n["campos"].get(campo, "").strip()),
+                            f"{self.donde(n)}: {campo} vacío")
+            categoria = n["campos"].get("CATEGORIA")
+            self.checar(categoria in CATEGORIAS_RNF,
+                        f"{self.donde(n)}: categoría «{categoria}» desconocida")
+            estado = n["campos"].get("ESTADO")
+            self.checar(estado in ESTADOS_RNF,
+                        f"{self.donde(n)}: estado «{estado}» desconocido")
+            self.checar(n["campos"].get("ORIGEN") in ORIGENES_RNF,
+                        f"{self.donde(n)}: origen «{n['campos'].get('ORIGEN')}» desconocido")
+            if estado == "Sin_medir":
+                self.checar(not n["campos"].get("VALOR_ACTUAL", "").strip(),
+                            f"{self.donde(n)}: Sin_medir no lleva VALOR_ACTUAL")
+            if estado in RNF_INCUMPLIDOS:
+                self.checar(n["uid"] in apuntados,
+                            f"V13: {self.donde(n)} está en {estado} y ningún hallazgo lo apunta con afecta_a")
+            por_categoria[categoria] += 1
+            por_estado[estado] += 1
+        print("Requisitos no funcionales: "
+              + f"{len(requisitos)} · "
+              + " · ".join(f"{c} {por_categoria[c]}" for c in CATEGORIAS_RNF)
+              + " · "
+              + " · ".join(f"{e} {por_estado[e]}" for e in ESTADOS_RNF))
+        self.checar(len(requisitos) >= MINIMO_RNF,
+                    f"hay {len(requisitos)} requisitos no funcionales y el mínimo del plan es {MINIMO_RNF}")
+        for categoria in CATEGORIAS_RNF:
+            self.checar(por_categoria[categoria] >= MINIMO_RNF_POR_CATEGORIA,
+                        f"la categoría «{categoria}» tiene {por_categoria[categoria]} requisitos no funcionales "
+                        f"y el mínimo del plan es {MINIMO_RNF_POR_CATEGORIA}")
 
     def casos_de_uso(self):
         """Tarea 4 (V12): cada caso de uso realiza al menos un requisito."""
