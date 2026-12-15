@@ -9,7 +9,7 @@ OPTIONS:
 IMPORT_FROM_FILE: @g
 
 [[SECTION]]
-TITLE: 1. Recorrido: de la lista del proveedor a la nota de venta
+TITLE: Recorrido: de la lista del proveedor a la nota de venta
 
 [TEXT]
 STATEMENT: >>>
@@ -33,7 +33,7 @@ flowchart LR
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 2. Términos
+TITLE: Términos
 
 [TEXT]
 STATEMENT: >>>

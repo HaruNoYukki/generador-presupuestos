@@ -9,7 +9,7 @@ OPTIONS:
 IMPORT_FROM_FILE: @g
 
 [[SECTION]]
-TITLE: 1. Propósito y alcance
+TITLE: Propósito y alcance
 
 [TEXT]
 STATEMENT: >>>
@@ -52,7 +52,7 @@ flowchart LR
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 2. Actores
+TITLE: Actores
 
 [TEXT]
 STATEMENT: >>>
@@ -74,7 +74,7 @@ STATEMENT: >>>
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 3. Restricciones y supuestos
+TITLE: Restricciones y supuestos
 
 [TEXT]
 STATEMENT: >>>
@@ -93,7 +93,7 @@ STATEMENT: >>>
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 4. Referencias
+TITLE: Referencias
 
 [TEXT]
 STATEMENT: >>>
@@ -109,7 +109,7 @@ STATEMENT: >>>
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 5. Requisitos del catálogo
+TITLE: Requisitos del catálogo
 
 [[REQUISITO]]
 UID: RF-001
@@ -810,7 +810,7 @@ src-tauri/src/commands.rs:706-741
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 6. Requisitos de la cotización de ensamble
+TITLE: Requisitos de la cotización de ensamble
 
 [[REQUISITO]]
 UID: RF-032
@@ -1428,7 +1428,7 @@ RELATIONS:
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 7. Requisitos de la venta individual
+TITLE: Requisitos de la venta individual
 
 [[REQUISITO]]
 UID: RF-058
@@ -1851,7 +1851,7 @@ RELATIONS:
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 8. Requisitos de la hoja y de la exportación
+TITLE: Requisitos de la hoja y de la exportación
 
 [[REQUISITO]]
 UID: RF-074
@@ -2416,7 +2416,7 @@ src/views/direct_quote_view.ts:194-206
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 9. Requisitos de las notas de venta
+TITLE: Requisitos de las notas de venta
 
 [[REQUISITO]]
 UID: RF-097
@@ -2735,7 +2735,7 @@ src/views/direct_note.ts:384-387
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 10. Requisitos de Ajustes
+TITLE: Requisitos de Ajustes
 
 [[REQUISITO]]
 UID: RF-110
@@ -3112,7 +3112,7 @@ RELATIONS:
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 11. Requisitos del ciclo de vida de la cotización
+TITLE: Requisitos del ciclo de vida de la cotización
 
 [[REQUISITO]]
 UID: RF-126
@@ -3398,7 +3398,7 @@ RELATIONS:
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 12. Requisitos conocidos, no implementados o parciales
+TITLE: Requisitos conocidos, no implementados o parciales
 
 [TEXT]
 STATEMENT: >>>

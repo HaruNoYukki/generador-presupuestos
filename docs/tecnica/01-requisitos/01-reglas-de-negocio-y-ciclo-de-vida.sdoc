@@ -9,7 +9,7 @@ OPTIONS:
 IMPORT_FROM_FILE: @g
 
 [[SECTION]]
-TITLE: 1. Qué contiene este documento
+TITLE: Qué contiene este documento
 
 [TEXT]
 STATEMENT: >>>
@@ -20,7 +20,7 @@ STATEMENT: >>>
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 2. Ciclo de vida de la cotización de ensamble
+TITLE: Ciclo de vida de la cotización de ensamble
 
 [TEXT]
 STATEMENT: >>>
@@ -81,7 +81,7 @@ stateDiagram-v2
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 3. Ciclo de vida de la cotización individual
+TITLE: Ciclo de vida de la cotización individual
 
 [TEXT]
 STATEMENT: >>>
@@ -124,7 +124,7 @@ stateDiagram-v2
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 4. Vigencias
+TITLE: Vigencias
 
 [[REGLA]]
 UID: RN-001
@@ -233,7 +233,7 @@ src/views/assembly.ts:1136-1153
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 5. Folios y exportación
+TITLE: Folios y exportación
 
 [[REGLA]]
 UID: RN-008
@@ -302,7 +302,7 @@ src-tauri/src/commands.rs:1408-1416
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 6. Alta, copia y borrado
+TITLE: Alta, copia y borrado
 
 [[REGLA]]
 UID: RN-012
@@ -375,7 +375,7 @@ src/views/direct_cart.ts:241-262
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 7. Ensamble: slots y mínimos
+TITLE: Ensamble: slots y mínimos
 
 [[REGLA]]
 UID: RN-016
@@ -460,7 +460,7 @@ src-tauri/src/domain/direct_quote.rs:152-175
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 8. Compatibilidad
+TITLE: Compatibilidad
 
 [[REGLA]]
 UID: RN-021
@@ -509,7 +509,7 @@ src-tauri/src/domain/assembly.rs:1173-1201
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 9. Fuente de poder y enfriamiento
+TITLE: Fuente de poder y enfriamiento
 
 [[REGLA]]
 UID: RN-024
@@ -543,7 +543,7 @@ src-tauri/src/domain/assembly.rs:1133-1162
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 10. Existencia
+TITLE: Existencia
 
 [[REGLA]]
 UID: RN-026
@@ -630,7 +630,7 @@ src-tauri/src/db.rs:3167-3199
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 11. Precios
+TITLE: Precios
 
 [[REGLA]]
 UID: RN-031
@@ -698,7 +698,7 @@ src-tauri/src/domain/profit.rs:359-423
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 12. Precio cargado y meses sin intereses
+TITLE: Precio cargado y meses sin intereses
 
 [[REGLA]]
 UID: RN-035
@@ -799,7 +799,7 @@ src-tauri/src/domain/quote.rs:953-970
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 13. Redondeo a la centena
+TITLE: Redondeo a la centena
 
 [[REGLA]]
 UID: RN-041
@@ -853,7 +853,7 @@ src-tauri/src/domain/quote.rs:887-898
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 14. Hoja: módulos y garantías
+TITLE: Hoja: módulos y garantías
 
 [[REGLA]]
 UID: RN-044
@@ -903,7 +903,7 @@ src-tauri/src/domain/quote_modules.rs:622-630
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 15. Notas de venta
+TITLE: Notas de venta
 
 [[REGLA]]
 UID: RN-047
@@ -986,7 +986,7 @@ src/views/direct_note.ts:317-336
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 16. Catálogo: SKU y códigos repetidos
+TITLE: Catálogo: SKU y códigos repetidos
 
 [[REGLA]]
 UID: RN-052
@@ -1035,7 +1035,7 @@ src-tauri/src/cva_feed.rs:1303-1320
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 17. Catálogo: quién manda y qué no se pisa
+TITLE: Catálogo: quién manda y qué no se pisa
 
 [[REGLA]]
 UID: RN-055
@@ -1097,7 +1097,7 @@ src-tauri/src/store.rs:3238-3308
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 18. Catálogo: importación
+TITLE: Catálogo: importación
 
 [[REGLA]]
 UID: RN-059

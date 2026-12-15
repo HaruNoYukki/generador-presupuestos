@@ -9,7 +9,7 @@ OPTIONS:
 IMPORT_FROM_FILE: @g
 
 [[SECTION]]
-TITLE: 1. Actores y contexto
+TITLE: Actores y contexto
 
 [TEXT]
 STATEMENT: >>>
@@ -60,7 +60,7 @@ flowchart LR
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 2. Casos de uso
+TITLE: Casos de uso
 
 [TEXT]
 STATEMENT: >>>
@@ -82,7 +82,7 @@ STATEMENT: >>>
 <<<
 
 [[SECTION]]
-TITLE: 2.1 Catálogo
+TITLE: Catálogo
 
 [[CASO_DE_USO]]
 UID: CU-001
@@ -711,7 +711,7 @@ RELATIONS:
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 2.2 Cotización de ensamble
+TITLE: Cotización de ensamble
 
 [[CASO_DE_USO]]
 UID: CU-012
@@ -1237,7 +1237,7 @@ RELATIONS:
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 2.3 Notas de venta de ensamble
+TITLE: Notas de venta de ensamble
 
 [[CASO_DE_USO]]
 UID: CU-020
@@ -1325,7 +1325,7 @@ RELATIONS:
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 2.4 Venta individual
+TITLE: Venta individual
 
 [[CASO_DE_USO]]
 UID: CU-021
@@ -1553,7 +1553,7 @@ RELATIONS:
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 2.5 Administración
+TITLE: Administración
 
 [[CASO_DE_USO]]
 UID: CU-024
@@ -1705,7 +1705,7 @@ RELATIONS:
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 2.6 Configuración
+TITLE: Configuración
 
 [[CASO_DE_USO]]
 UID: CU-026
@@ -1865,7 +1865,7 @@ RELATIONS:
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 3. Flujos críticos
+TITLE: Flujos críticos
 
 [TEXT]
 STATEMENT: >>>
@@ -1874,7 +1874,7 @@ STATEMENT: >>>
 <<<
 
 [[SECTION]]
-TITLE: 3.1 Armar y cotizar
+TITLE: Armar y cotizar
 
 [TEXT]
 STATEMENT: >>>
@@ -1910,7 +1910,7 @@ sequenceDiagram
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 3.2 «Actualizar cotización»
+TITLE: «Actualizar cotización»
 
 [TEXT]
 STATEMENT: >>>
@@ -1946,7 +1946,7 @@ sequenceDiagram
 [[/SECTION]]
 
 [[SECTION]]
-TITLE: 3.3 Venta individual de principio a fin
+TITLE: Venta individual de principio a fin
 
 [TEXT]
 STATEMENT: >>>
