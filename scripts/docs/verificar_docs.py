@@ -121,6 +121,21 @@ RE_SIMBOLO = re.compile(r"^(.+?)#([\w:]+)$")
 
 CAMPOS_TEXTO_CON_REFERENCIAS = ("COLABORADORES", "EVIDENCIA", "SUGERENCIA")
 
+# Tarea 3: los siete valores de AREA de la especificación de requisitos y los
+# mínimos que pide el plan para cada uno.
+AREAS = ("Catalogo", "Cotizacion_de_ensamble", "Venta_individual", "Hoja_y_exportacion",
+         "Notas_de_venta", "Ajustes", "Ciclo_de_vida")
+MINIMOS_POR_AREA = {
+    "Catalogo": 18,
+    "Cotizacion_de_ensamble": 25,
+    "Venta_individual": 12,
+    "Hoja_y_exportacion": 12,
+    "Notas_de_venta": 10,
+    "Ajustes": 12,
+    "Ciclo_de_vida": 10,
+}
+MINIMO_REQUISITOS = 95
+
 
 class Verificador:
     def __init__(self):
@@ -622,6 +637,27 @@ class Verificador:
 
     def resumen(self):
         """Lo que cada tarea vaya agregando al final del reporte."""
+        self.requisitos_por_area()
+
+    def requisitos_por_area(self):
+        """Tarea 3: conteo de requisitos por área contra los mínimos del plan."""
+        requisitos = [n for n in self.nodos if n["tipo"] == "REQUISITO"]
+        if not requisitos:
+            return
+        for n in requisitos:
+            self.checar(n["campos"].get("AREA") in AREAS,
+                        f"{self.donde(n)}: área «{n['campos'].get('AREA')}» desconocida")
+            self.checar(bool(n["campos"].get("CRITERIO", "").strip()),
+                        f"{self.donde(n)}: CRITERIO vacío")
+        por_area = Counter(n["campos"].get("AREA", "?") for n in requisitos)
+        print("Requisitos por área: "
+              + " · ".join(f"{area.replace('_', ' ')} {por_area[area]}" for area in AREAS)
+              + f" · total {len(requisitos)}")
+        for area, minimo in MINIMOS_POR_AREA.items():
+            self.checar(por_area[area] >= minimo,
+                        f"el área «{area}» tiene {por_area[area]} requisitos y el mínimo del plan es {minimo}")
+        self.checar(len(requisitos) >= MINIMO_REQUISITOS,
+                    f"hay {len(requisitos)} requisitos y el mínimo del plan es {MINIMO_REQUISITOS}")
 
 
 def main():

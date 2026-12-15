@@ -1,0 +1,3452 @@
+[DOCUMENT]
+MID: srs
+TITLE: Especificación de requisitos
+UID: DOC-SRS
+OPTIONS:
+  MARKUP: HTML
+
+[GRAMMAR]
+IMPORT_FROM_FILE: @g
+
+[[SECTION]]
+TITLE: 1. Propósito y alcance
+
+[TEXT]
+STATEMENT: >>>
+<p><strong>Generador de Presupuestos</strong> es una aplicación de escritorio para un negocio que arma equipos de cómputo y vende productos sueltos. Sirve para dos cosas: <strong>cotizar</strong> —tomar las listas de precios de los proveedores, armar un equipo o juntar productos sueltos, calcular su precio y entregar al cliente una cotización impresa— y <strong>vender</strong>, con una nota de venta por unidad. Todo corre en la máquina del usuario, sin servidor propio: los datos viven en una base SQLite local y la interfaz habla con el backend por los comandos de Tauri (77 registrados).</p>
+<p>La figura 1 muestra los dos flujos y los dos apartados de administración. El <strong>flujo de cotización</strong> tiene cuatro pasos —Ensamble, Ganancias, Cotización y Nota de venta— y el de <strong>ventas</strong> tiene tres —Carrito, Cotización y Nota de venta—. La barra lateral los enumera; Catálogo y Ajustes son apartados sueltos, sin pasos.</p>
+<pre class="mermaid">
+flowchart LR
+  K["Catálogo: mejor oferta por SKU"] --> E1["1. Ensamble"]
+  K --> V1["1. Carrito"]
+  subgraph FLUJO ["Flujo de cotización: 4 pasos"]
+    direction LR
+    E1 --> E2["2. Ganancias"] --> E3["3. Cotización"] --> E4["4. Nota de venta"]
+  end
+  subgraph VENTAS ["Ventas: 3 pasos"]
+    direction LR
+    V1 --> V2["2. Cotización"] --> V3["3. Nota de venta"]
+  end
+  A["Ajustes"] --> K
+  A --> E3
+  A --> V2
+</pre>
+<p><em>Figura 1. Los dos flujos de la aplicación y los apartados que los alimentan.</em></p>
+<p><strong>Lo que hace:</strong></p>
+<ul>
+<li>Recibe las listas de precios de los proveedores —un Excel de arroba, de CVA o de un proveedor genérico, el feed XML de CVA, y capturas manuales o de PCH— y mantiene con ellas un catálogo con la mejor oferta de cada SKU.</li>
+<li>Arma equipos por slots, valida que sus piezas sean compatibles y haya existencia, y calcula costo y ganancia.</li>
+<li>Junta productos sueltos en un carrito, sin mínimos.</li>
+<li>Calcula el precio de la cotización con meses sin intereses y la imprime en PDF o PNG.</li>
+<li>Registra cotizaciones con folio, cliente, estado y vigencia, y las notas de venta con números de serie.</li>
+</ul>
+<p><strong>Lo que queda fuera:</strong></p>
+<ul>
+<li><strong>Contabilidad y facturación.</strong> La hoja promete «Factura a tu nombre» como parte del servicio, pero la aplicación no timbra ni lleva cuentas: entre sus 77 comandos no hay ninguno de facturación.</li>
+<li><strong>Inventario transaccional.</strong> La existencia es la que publican las listas de los proveedores; vender no descuenta nada. Una nota de venta no modifica la existencia de ningún producto.</li>
+<li><strong>Trabajo en la nube, varios usuarios o sincronización entre equipos.</strong> La base es un archivo local y la aplicación no tiene concepto de usuario.</li>
+<li><strong>Decidir el SKU definitivo de PCH</strong> más allá de copiarlo de su página, y qué pasa si PCH y arroba comparten un SKU con descripciones distintas.</li>
+</ul>
+<<<
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 2. Actores
+
+[TEXT]
+STATEMENT: >>>
+<table>
+<thead>
+<tr><th>Actor</th><th>Qué hace en el sistema</th></tr>
+</thead>
+<tbody>
+<tr><td>Vendedor (usuario de la aplicación)</td><td>Importa listas, corrige productos, arma equipos, calcula precios, entrega cotizaciones, registra quién atiende y emite notas de venta con números de serie. Es el único actor que usa la aplicación: no hay inicio de sesión ni roles.</td></tr>
+<tr><td>Cliente</td><td>No usa el sistema. Recibe la hoja de la cotización; su nombre va en <code>Cliente</code> y se imprime bajo «Para:».</td></tr>
+<tr><td>Proveedor de listas (arroba, CVA, genérico)</td><td>Publica una lista de precios en Excel. La aplicación la lee cuando el usuario elige el archivo; el proveedor no es consultado en línea por esta vía.</td></tr>
+<tr><td>Feed XML de CVA</td><td>Servicio en línea al que la aplicación pide artículos por grupo, por código o por clave. Solo se usa con número de cliente configurado; el catálogo completo responde de 19:01 a 08:59.</td></tr>
+<tr><td>PCH (captura a mano)</td><td>No hay lista ni servicio: el usuario copia SKU, descripción y precio de su página y los captura.</td></tr>
+<tr><td>Servicio de Z.ai</td><td>Recibe lotes de títulos de productos y devuelve títulos normalizados. Es opcional: solo se usa si el usuario guardó una clave API.</td></tr>
+</tbody>
+</table>
+<<<
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 3. Restricciones y supuestos
+
+[TEXT]
+STATEMENT: >>>
+<ul>
+<li><strong>Un usuario por máquina.</strong> No hay autenticación. Todo lo que la aplicación guarda vive en el directorio de datos de la aplicación, en una base SQLite.</li>
+<li><strong>La base es local y se migra sola.</strong> El esquema va por la versión 15; al arrancar, la aplicación aplica las migraciones pendientes sobre la base del usuario.</li>
+<li><strong>Los proveedores publican cuando publican.</strong> Una lista es una foto: los precios y existencias son válidos hasta la siguiente importación. El horario de publicación manda: el catálogo completo del feed de CVA solo responde de noche.</li>
+<li><strong>Sin catálogo no hay cotización.</strong> La semilla del catálogo es opcional y no se distribuye; la aplicación arranca con el catálogo vacío y se llena importando un Excel desde Ajustes.</li>
+<li><strong>Las cantidades de dinero se manejan en decimal</strong>, sin punto flotante, y se redondean a centavos mitad hacia fuera de cero.</li>
+<li><strong>La autenticación del feed de CVA es por IP</strong>: además del número de cliente, el equipo tiene que estar dado de alta en el portal del proveedor.</li>
+<li><strong>Importar archivos solo funciona en la aplicación de escritorio</strong>, no en el navegador: los botones de importación lo avisan.</li>
+<li><strong>Red únicamente para dos destinos</strong>: el feed de CVA y el servicio de Z.ai. Todo lo demás ocurre sin conexión.</li>
+</ul>
+<<<
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 4. Referencias
+
+[TEXT]
+STATEMENT: >>>
+<ul>
+<li>Las reglas que obedecen los requisitos de este documento están dichas una sola vez en [LINK: DOC-RN]. Cada requisito que obedece una regla lo declara en su relación <code>obedece</code>.</li>
+<li>Los términos son los del [LINK: DOC-GLO].</li>
+<li>El origen de los requisitos del catálogo es <code>docs/auditoria/req-catalogo-unificado.md</code>: sus trece requisitos entran en el área <code>Catalogo</code> como requisitos propios, con ese archivo en su fuente.</li>
+<li>Las decisiones tomadas por el usuario para cada plan están en la sección 2 de los planes de <code>docs/auditoria/</code>; son requisitos decididos y se toman como fuente.</li>
+<li>Las reglas de negocio tal como las describe el proyecto están en <code>README.md</code>, en su sección «Reglas de negocio».</li>
+</ul>
+<<<
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 5. Requisitos del catálogo
+
+[[REQUISITO]]
+UID: RF-001
+TITLE: Identidad del SKU de CVA
+STATEMENT: >>>
+<p>El sistema debe tomar como SKU de un artículo de CVA el texto que va antes de la primera coma del código de fabricante, guardar como código de barras únicamente un trozo posterior de 12 a 14 dígitos, y no importar los artículos sin código utilizable. La misma regla se aplica al Excel y al feed.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un código con coma y un trozo posterior de 12 a 14 dígitos, cuando se importa, entonces el SKU queda sin coma y el código de barras es ese trozo; dado un código cuyo trozo posterior tiene 8 dígitos, entonces no se guarda código de barras; dado un artículo con código «N/A», entonces queda fuera del import y se cuenta entre los omitidos.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/suppliers.rs:234-258
+src-tauri/src/suppliers.rs:1289-1326
+src-tauri/src/cva_feed.rs:599-608
+docs/auditoria/req-catalogo-unificado.md:94-105
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-052
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-002
+TITLE: Códigos repetidos con la misma descripción
+STATEMENT: >>>
+<p>El sistema debe dejar una sola publicación cuando un código de fabricante llega repetido con la misma descripción: la más barata entre las que tienen existencia para venta individual y, si ninguna tiene, la más barata de todas.</p>
+<<<
+CRITERIO: >>>
+<p>Dadas dos publicaciones del mismo código con la misma descripción, una a 1000 sin existencia y otra a 1050 con 3, cuando se importa el feed, entonces queda un producto con la publicación de 1050; dado un empate de precio, entonces gana la clave menor.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/cva_feed.rs:572-667
+src-tauri/src/cva_feed.rs:1223-1283
+docs/auditoria/req-catalogo-unificado.md:107-120
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-053
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-003
+TITLE: Código repetido con varias descripciones
+STATEMENT: >>>
+<p>El sistema debe dar un producto por cada descripción distinta de un código repetido, con la clave de su publicación en el SKU, y guardar esa clave en la oferta.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un código publicado con dos descripciones distintas, cuando se importa el feed, entonces resultan dos productos cuyos SKU terminan en «[clave]»; dado un código repetido con una sola descripción, entonces el SKU no lleva clave.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/cva_feed.rs:616-665
+src-tauri/src/cva_feed.rs:1303-1320
+docs/auditoria/req-catalogo-unificado.md:113-120
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-054
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-004
+TITLE: Una sola regla de existencia de CVA
+STATEMENT: >>>
+<p>El sistema debe calcular la existencia de una oferta de CVA al cargar el catálogo, siempre de la misma manera: para ensamble, disponible más Retail CDMX más Centro de Distribución México; para venta individual, la suma de todos los almacenes. Una oferta sin existencia para ensamble pero sí para venta queda marcada «solo CD».</p>
+<<<
+CRITERIO: >>>
+<p>Dado un artículo del feed con disponible 5, CD México 856, Retail CDMX 0, Disp CD 2 y Guadalajara 7, cuando se carga el catálogo, entonces tiene 861 para ensamble y 870 para venta; dado un artículo que solo está en CD, entonces queda con 0 para ensamble, marcado «solo CD», y sirve para la venta individual.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/db.rs:1366-1400
+src-tauri/src/cva_feed.rs:116-134
+src-tauri/src/cva_feed.rs:1010-1023
+docs/auditoria/req-catalogo-unificado.md:122-137
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-028
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-005
+TITLE: Taxonomía única del catálogo
+STATEMENT: >>>
+<p>El sistema debe clasificar todo producto en una de 16 categorías y 123 subcategorías, con códigos únicos y estables. Veinticuatro subcategorías traen un tipo de ensamble, y cada tipo existente tiene una subcategoría propia. Si ninguna regla aplica, el producto queda «Sin clasificar» y la interfaz deja localizarlo.</p>
+<<<
+CRITERIO: >>>
+<p>Dada la tabla de taxonomía, cuando se consulta el comando que la expone, entonces trae 16 categorías y 123 subcategorías sin códigos repetidos; dado un producto que no cumple ninguna regla, entonces su subcategoría es «Sin clasificar».</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/domain/taxonomy.rs:49
+src-tauri/src/domain/taxonomy.rs:529
+src-tauri/src/domain/taxonomy.rs:996-1091
+src-tauri/src/domain/classification.rs:196
+docs/auditoria/req-catalogo-unificado.md:139-147
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-006
+TITLE: Motor de reglas de clasificación
+STATEMENT: >>>
+<p>El sistema debe clasificar por el texto de la descripción: el grupo o departamento solo delimita el conjunto de reglas que se aplican, el subgrupo y la solución solo desempatan, y dentro de cada conjunto gana la primera regla que cumple. Cuando un producto trae varios conjuntos a la vez, las reglas por defecto no se aplican.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una descripción y un grupo, cuando se clasifica, entonces se recorren en orden las reglas del grupo y se devuelve la subcategoría de la primera que cumple todas sus condiciones; dado un grupo sin reglas, entonces se clasifica solo por el texto.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/domain/classification.rs:141-197
+src-tauri/src/domain/classification.rs:257-274
+src-tauri/src/domain/classification_rules.rs:1-20
+docs/auditoria/req-catalogo-unificado.md:149-160
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-007
+TITLE: Cada lista clasifica con su propio dato
+STATEMENT: >>>
+<p>El sistema debe clasificar cada producto según de dónde viene: el feed de CVA por su grupo, con subgrupo y solución para desempatar; el Excel de CVA por su grupo; arroba por su departamento; un proveedor genérico solo por la descripción. En CVA, el departamento guardado es el grupo.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un artículo del feed de CVA, cuando se convierte en producto, entonces se clasifica por grupo, descripción, subgrupo y solución, y su departamento es el grupo; dado un renglón de arroba, entonces se clasifica por departamento y descripción.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/suppliers.rs:926-932
+src-tauri/src/cva_feed.rs:733-739
+src-tauri/src/cva_feed.rs:744-756
+src-tauri/src/domain/classification.rs:199-219
+docs/auditoria/req-catalogo-unificado.md:162-172
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-008
+TITLE: CVA manda en la clasificación de un SKU compartido
+STATEMENT: >>>
+<p>El sistema debe clasificar un SKU que está en arroba y en CVA siempre con los datos de CVA: arroba solo clasifica los SKU que no tienen oferta de CVA. Una corrección manual nunca se sobrescribe.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un SKU presente en las dos listas y clasificado por arroba, cuando se importa CVA y después arroba otra vez, entonces el tipo, la subcategoría y el departamento son los de CVA y el producto conserva sus dos ofertas.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/store.rs:812-816
+src-tauri/src/store.rs:2750-2842
+docs/auditoria/req-catalogo-unificado.md:175-183
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-055
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-009
+TITLE: Especificaciones a partir de la subcategoría y del texto
+STATEMENT: >>>
+<p>El sistema debe extraer las especificaciones del producto —socket, DDR, capacidad, factor de forma, vatiaje, disipador incluido, fuente incluida en el gabinete— de su subcategoría y del texto de la descripción. El socket se lee en el texto, por chipset en tarjetas madre y por generación en procesadores Intel; si el texto no lo dice, no se adivina.</p>
+<<<
+CRITERIO: >>>
+<p>Dada la descripción «GABINETE ATX SIN FUENTE DE PODER», cuando se extraen las especificaciones, entonces el gabinete no incluye fuente; dada «GABINETE ATX CON FUENTE DE PODER DE 500W», entonces incluye fuente de 500 W.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/suppliers.rs:511-608
+src-tauri/src/suppliers.rs:625-656
+src-tauri/src/suppliers.rs:701-789
+src-tauri/src/suppliers.rs:1433-1437
+docs/auditoria/req-catalogo-unificado.md:186-198
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-010
+TITLE: Fusionar SKU duplicados, con simulación y respaldo
+STATEMENT: >>>
+<p>El sistema debe ofrecer en Ajustes una herramienta que fusiona los SKU que se importaron con coma: si ya existe el SKU limpio, lo conserva, le pasa las ofertas que le faltan y hace que las cotizaciones y notas apunten al conservado; si no existe, solo le quita la coma. Debe funcionar primero en simulación, sin escribir nada, y al aplicar debe hacer un respaldo de la base.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un catálogo con SKU que llevan coma, cuando se pulsa «Simular», entonces se muestra cuántas fusiones y cuántos cambios de SKU habría y nada cambia; cuando se pulsa «Aplicar» y se confirma, entonces se aplica el cambio, el informe trae la ruta del respaldo y una cotización que usaba el SKU con coma sigue abierta con el producto conservado.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/store.rs:2032-2040
+src-tauri/src/db.rs:2162-2165
+src-tauri/src/store.rs:3043-3098
+src/views/settings.ts:167-250
+src/views/settings.ts:499-534
+docs/auditoria/req-catalogo-unificado.md:200-212
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-011
+TITLE: Reclasificar el catálogo, con simulación y respaldo
+STATEMENT: >>>
+<p>El sistema debe ofrecer en Ajustes una herramienta que vuelve a clasificar los productos que vienen de lista con la taxonomía vigente, respetando las correcciones manuales. Al igual que la fusión, primero simula y al aplicar hace un respaldo de la base en una sola transacción.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un catálogo con productos clasificados con reglas viejas, cuando se pulsa «Simular», entonces el informe dice cuántos cambian de tipo y de subcategoría y cuántos quedan sin clasificar, sin escribir nada; cuando se aplica, entonces el informe trae la ruta del respaldo.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/store.rs:2044-2051
+src-tauri/src/db.rs:2337-2347
+src/views/settings.ts:535-562
+docs/auditoria/req-catalogo-unificado.md:208-212
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-012
+TITLE: Sugerencia de clasificación al capturar
+STATEMENT: >>>
+<p>Mientras el usuario escribe la descripción de un producto nuevo, el sistema debe sugerirle subcategoría, tipo y especificaciones con las mismas reglas de texto que una lista sin departamento, sin quitarle la posibilidad de cambiarlas antes de guardar. En un formulario con el tipo fijado (alta desde un slot del ensamble) la sugerencia solo se aplica si su tipo está entre los admitidos.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una descripción de 6 caracteres o más, cuando pasan 300 ms sin que el usuario siga escribiendo, entonces el formulario toma la subcategoría y el tipo sugeridos y rellena solo las especificaciones vacías; dado un formulario con tipos fijos y una sugerencia de otro tipo, entonces el tipo no cambia.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/product_form.ts:449-484
+src-tauri/src/commands.rs:188-201
+docs/auditoria/req-catalogo-unificado.md:214-223
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-013
+TITLE: Captura PCH sobre un SKU existente
+STATEMENT: >>>
+<p>El sistema debe permitir capturar por PCH un SKU que ya existe: registra o actualiza solo su oferta PCH —precio y existencia—, hereda los datos del producto y hace que la oferta aparezca en el catálogo de inmediato, sin esperar otra importación.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un SKU importado por lista, cuando se captura por PCH con un precio nuevo, entonces el producto conserva su descripción, su oferta PCH queda con ese precio y esa existencia, y la lista del catálogo la muestra sin reiniciar.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/store.rs:1803-1812
+src-tauri/src/store.rs:3276-3307
+src-tauri/src/store.rs:3476-3520
+docs/auditoria/req-catalogo-unificado.md:218-223
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-058
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-014
+TITLE: La subcategoría se corrige a mano y queda protegida
+STATEMENT: >>>
+<p>El sistema debe dejar cambiar la subcategoría de un producto en su edición, y proteger esa corrección de las importaciones igual que el tipo. Si la edición no envía subcategoría, el producto conserva la que tiene.</p>
+<<<
+CRITERIO: >>>
+<p>Dada la edición de un producto con la subcategoría corregida a mano, cuando se importan arroba y CVA, entonces el producto sigue con la subcategoría corregida; dada una edición que no envía subcategoría, entonces no cambia.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/product_form.ts:247-257
+src-tauri/src/store.rs:1882-1990
+src-tauri/src/store.rs:2933-2990
+docs/auditoria/req-catalogo-unificado.md:220-223
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-056
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-015
+TITLE: Catálogo con filtros de categoría y subcategoría
+STATEMENT: >>>
+<p>La vista del catálogo debe ofrecer filtros de categoría, de subcategoría, de tipo y de texto, y mantener el filtro por tipo para las piezas de ensamble. Sin ningún filtro debe mostrar solo los productos armables; los de tipo «otro» aparecen al filtrar o con el filtro «Otros», para que se puedan localizar y corregir.</p>
+<<<
+CRITERIO: >>>
+<p>Dado el catálogo sin filtros, cuando se pinta, entonces ningún renglón es de tipo «otro»; dada la categoría «Impresión» elegida, entonces se listan sus productos aunque no sean de ensamble; dada una categoría elegida, entonces la lista de subcategorías trae las de esa categoría, y sin categoría trae todas.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/catalog.ts:104-124
+src/views/catalog.ts:251-264
+src/views/catalog.ts:266-286
+src/taxonomy.ts:74-117
+docs/auditoria/req-catalogo-unificado.md:225-235
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-016
+TITLE: La subcategoría elegida fija el tipo de ensamble
+STATEMENT: >>>
+<p>El formulario de producto debe ofrecer las subcategorías agrupadas por categoría y, al elegir una que trae tipo de ensamble, fijar ese tipo. Al cambiar el tipo por otro que contradice la subcategoría, debe devolver al producto la subcategoría propia del nuevo tipo. Los dos no pueden contradecirse.</p>
+<<<
+CRITERIO: >>>
+<p>Dado el formulario de alta, cuando se elige una subcategoría con tipo de ensamble admitido, entonces el tipo cambia al de esa subcategoría y se pintan sus especificaciones; dado un cambio de tipo incompatible con la subcategoría elegida, entonces la subcategoría vuelve a la propia del tipo.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/product_form.ts:244-257
+src/views/product_form.ts:427-446
+src/taxonomy.ts:31-72
+docs/auditoria/req-catalogo-unificado.md:230-235
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-017
+TITLE: Actualizar una cotización localiza la publicación de CVA por su clave
+STATEMENT: >>>
+<p>Cuando se actualiza una cotización con datos del feed de CVA, el sistema debe localizar cada publicación por la clave guardada en su oferta; si el producto no tiene clave (dato anterior a la taxonomía), por su código sin coma. Una publicación que ya no existe debe reportarse como no encontrada, sin sustituirla por otra.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un producto con clave guardada, cuando se consulta el feed por su SKU, entonces se toma la publicación de esa clave; dada una clave que ya no viene en el feed, entonces la publicación se reporta como no encontrada.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/cva_feed.rs:669-697
+src-tauri/src/cva_feed.rs:1367-1406
+src-tauri/src/store.rs:1140-1177
+docs/auditoria/req-catalogo-unificado.md:237-240
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-018
+TITLE: Los productos tipo «otro» llegan al carrito y a los extras
+STATEMENT: >>>
+<p>La lista compartida de productos que usa la interfaz debe incluir los productos de tipo «otro», para que se puedan vender sueltos y agregar como extras también en la aplicación de escritorio.</p>
+<<<
+CRITERIO: >>>
+<p>Dada la carga inicial de la interfaz, cuando se pide la lista de productos, entonces se pide con los de tipo «otro» incluidos y el argumento viaja con el nombre que espera el backend.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/api.ts:148-155
+src/main.ts:285-289
+src/main.ts:322-326
+src-tauri/src/commands.rs:234-260
+docs/auditoria/req-catalogo-unificado.md:232-235
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-019
+TITLE: El README describe las reglas del catálogo
+STATEMENT: >>>
+<p>El proyecto debe documentar en su README la taxonomía, la regla del SKU, la regla de existencia de CVA y las herramientas de mantenimiento del catálogo, y mantener al día la versión del esquema.</p>
+<<<
+CRITERIO: >>>
+<p>Dado el README del repositorio, cuando se busca cada tema, entonces hay una sección de taxonomía con el conteo de categorías y subcategorías, la regla del SKU antes de la coma, la regla de existencia por flujo y las dos herramientas de mantenimiento.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Baja
+ESTADO: Implementado
+FUENTE: >>>
+README.md:86-86
+README.md:112-112
+README.md:134-199
+README.md:492-498
+docs/auditoria/req-catalogo-unificado.md:242-244
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-020
+TITLE: Importar el Excel de un proveedor
+STATEMENT: >>>
+<p>El sistema debe importar el Excel de precios de un proveedor desde Ajustes, reconociendo el proveedor por los encabezados del libro (.xlsx o .xls), y aplicar la lista al catálogo actualizando por SKU. Al terminar debe informar cuántos productos se actualizaron, cuántos se insertaron y cuántos quedaron agotados por no venir.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un Excel de arroba, cuando se importa, entonces el informe nombra al proveedor y da los tres conteos; dado un libro que ningún proveedor reconoce, entonces el import falla con un mensaje y el catálogo no cambia.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/settings.ts:277-310
+src-tauri/src/suppliers.rs:210-216
+src-tauri/src/suppliers.rs:792-890
+src-tauri/src/commands.rs:743-770
+src-tauri/src/store.rs:2558-2592
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-021
+TITLE: Importar del feed XML de CVA por grupos
+STATEMENT: >>>
+<p>El sistema debe importar del feed de CVA solo los grupos de ensamble que el usuario marque y, si lo pide, una marca. Debe exigir el número de cliente de CVA, que se guarda en Ajustes; sin él, el import avisa y no corre. La importación por grupos es parcial por diseño: no da por agotado lo que no vino.</p>
+<<<
+CRITERIO: >>>
+<p>Dado el número de cliente sin guardar, cuando se pulsa «Importar de CVA», entonces el aviso dice que se configure el número de cliente; sin ningún grupo marcado, entonces pide seleccionar al menos uno; con grupos marcados, entonces el informe trae el conteo por grupo y el import no barre existencias.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/settings.ts:322-424
+src-tauri/src/store.rs:601-624
+src-tauri/src/store.rs:626-704
+src-tauri/src/cva_feed.rs:206-211
+src-tauri/src/commands.rs:345-363
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-022
+TITLE: El catálogo completo del feed de CVA depende del horario
+STATEMENT: >>>
+<p>El sistema debe consultar el feed de CVA con un tiempo de espera de 120 segundos y, solo cuando pide el catálogo completo, avisar si recibe cero artículos fuera del horario de 19:01 a 08:59, hora local. Las consultas por grupo, por código o por clave funcionan todo el día y devuelven el vacío tal cual.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una consulta del catálogo completo a las 15:00 que devuelve cero artículos, entonces el error explica el horario; dada una consulta por SKU que devuelve cero artículos, entonces no hay error y se cuenta como no encontrado.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/cva_feed.rs:213-218
+src-tauri/src/cva_feed.rs:246-279
+src-tauri/src/cva_feed.rs:28-30
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-023
+TITLE: Informe de piezas agotadas tras importar
+STATEMENT: >>>
+<p>Después de cada importación de lista, el sistema debe informar qué piezas de cotizaciones vivas —ni caducadas ni archivadas— quedaron sin existencia suficiente, distinguiendo las que se acaban de agotar de las que ya estaban cortas, con las cotizaciones afectadas y lo que pide cada una.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un ensamble vigente que pide 2 unidades de una pieza, cuando se importa una lista que la deja en 0, entonces el informe trae esa pieza con existencia 0, marcada como recién agotada, y el nombre del ensamble con la cantidad que pide; dada una pieza que ya estaba corta antes de importar, entonces se marca como que ya estaba corta.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/store.rs:706-790
+src/views/settings.ts:71-110
+src-tauri/src/store.rs:3904-3934
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-024
+TITLE: El catálogo muestra la mejor oferta y el inventario por proveedor
+STATEMENT: >>>
+<p>La vista del catálogo debe mostrar de cada producto su mejor precio con el proveedor que lo ofrece, su equivalente en pesos, y un desglose del inventario por proveedor con la existencia que rige para ensamble y para venta, además del total de cada flujo.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un producto con ofertas de arroba y de CVA, cuando se pinta su renglón, entonces hay una línea por proveedor y al pie el total para ensamble y el total para venta.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/catalog.ts:74-102
+src/views/catalog.ts:186-191
+src-tauri/src/db.rs:1430-1458
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-030
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-025
+TITLE: Alta manual o PCH desde el catálogo
+STATEMENT: >>>
+<p>El sistema debe permitir dar de alta un producto desde el catálogo como captura manual o como PCH, con descripción, tipo, subcategoría, marca, precio, moneda, existencia y condición de nuevo o usado. La descripción y el precio son obligatorios; si el SKU se deja vacío, se genera uno con el prefijo del proveedor y la hora.</p>
+<<<
+CRITERIO: >>>
+<p>Dado el formulario con la descripción o el precio vacíos, cuando se pulsa «Agregar al catálogo», entonces avisa que son obligatorios y no guarda; dado un alta con SKU vacío, entonces el producto queda con un SKU que empieza por «MANUAL-» o «PCH-».</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/catalog.ts:301-309
+src/views/product_form.ts:328-333
+src/views/product_form.ts:489-526
+src-tauri/src/store.rs:1788-1801
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-026
+TITLE: Editar un producto con sus correcciones protegidas
+STATEMENT: >>>
+<p>El sistema debe permitir editar un producto: descripción, marca, tipo, subcategoría, condición y especificaciones. En un producto que viene de lista, el SKU no se modifica, y el tipo, la subcategoría y las especificaciones corregidos a mano se muestran con candado y con un botón para volver al valor que trajo la lista.</p>
+<<<
+CRITERIO: >>>
+<p>Dada la edición de un producto de lista con el tipo corregido, cuando se abre el formulario, entonces el tipo lleva candado, dice cuál es el de la lista y cada especificación corregida ofrece «usar lista»; dado el campo de SKU, entonces es de solo lectura.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/product_form.ts:86-106
+src/views/product_form.ts:214-232
+src/views/product_form.ts:247-257
+src/views/product_form.ts:328-333
+src/views/product_form.ts:497-510
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-056
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-027
+TITLE: Corregir a mano el precio o la existencia de una oferta de lista
+STATEMENT: >>>
+<p>En la edición de un producto, el sistema debe permitir corregir el precio o la existencia de una oferta de lista. La corrección queda protegida de las importaciones y, mientras esté activa, el formulario ofrece «usar lista» con el precio y la existencia originales. Las ofertas de captura manual y de PCH se escriben directo, sin protección.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una oferta de lista corregida, cuando se abre su edición, entonces se ve el candado y el botón «usar lista» con los valores de la lista; cuando se pulsa, entonces la oferta vuelve a los valores de la lista y el botón desaparece.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/product_form.ts:357-395
+src-tauri/src/commands.rs:322-343
+src-tauri/src/store.rs:1992-2030
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-057
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-028
+TITLE: Borrar un producto manual usado en cotizaciones se rechaza
+STATEMENT: >>>
+<p>El sistema debe rechazar la baja de un producto que todavía usa alguna cotización, y borrarlo en caso contrario.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un producto capturado a mano que está en una cotización, cuando se intenta borrar, entonces el error dice en cuántas cotizaciones está y el producto sigue en el catálogo; si no está en ninguna, entonces se borra.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Baja
+ESTADO: Parcial
+RATIONALE: >>>
+<p>El backend lo implementa y tiene prueba, pero la interfaz no tiene ningún botón que lo invoque: el método existe en la capa de llamadas y nadie lo usa.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:2090-2102
+src-tauri/src/store.rs:3173-3237
+src/api.ts:192-193
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-029
+TITLE: Catálogos de valores normalizados
+STATEMENT: >>>
+<p>El sistema debe mantener, en Ajustes, los catálogos de valores permitidos en los formularios de alta —marca, socket, DDR, factor de forma y formato de memoria RAM—: listar sus valores, filtrarlos al escribir y agregar uno nuevo. Si el valor ya existe, el botón lo dice y no lo agrega otra vez.</p>
+<<<
+CRITERIO: >>>
+<p>Dada la sección de atributos, cuando se escribe un valor que ya existe en el catálogo elegido, entonces el botón dice «Ya existe» y queda deshabilitado; cuando no existe y se agrega, entonces aparece en la lista y se recarga la lista compartida.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Baja
+ESTADO: Implementado
+FUENTE: >>>
+src/views/settings.ts:935-1023
+src-tauri/src/commands.rs:833-868
+README.md:124-132
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-030
+TITLE: Normalizar títulos con IA, sin tocar la clasificación
+STATEMENT: >>>
+<p>El sistema debe poder normalizar los títulos del catálogo con el servicio de Z.ai, en lotes de 100 y solo de los títulos pendientes: los ya normalizados y los editados a mano quedan fuera. Debe exigir una clave API guardada en Ajustes, que la interfaz puede reemplazar o borrar sin volver a mostrarla. Un título normalizado solo cambia la descripción: tipo, especificaciones, departamento y subcategoría se quedan como están.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una clave sin guardar, cuando se intenta normalizar, entonces el aviso pide configurarla; dado un lote normalizado, cuando se vuelve a ejecutar, entonces esos títulos ya no se reenvían; dado un producto con corrección manual de tipo, cuando su título se normaliza, entonces la corrección sigue distinguiéndose de la lista.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Baja
+ESTADO: Implementado
+FUENTE: >>>
+src/views/settings.ts:1028-1097
+src-tauri/src/store.rs:883-962
+src-tauri/src/ai.rs:9-41
+src-tauri/src/store.rs:2687-2716
+src-tauri/src/store.rs:2847-2888
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-031
+TITLE: Importar un catálogo en JSON
+STATEMENT: >>>
+<p>El sistema debe importar un catálogo en JSON con el formato de la semilla, plegado en «Avanzado», aplicando la actualización por SKU e insertando los productos nuevos.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un archivo JSON válido con un SKU existente y uno nuevo, cuando se importa, entonces el existente se actualiza conservando su identificador, el nuevo se inserta y el informe da los dos conteos; dado un JSON inválido, entonces falla con un mensaje y el catálogo no cambia.</p>
+<<<
+AREA: Catalogo
+PRIORIDAD: Baja
+ESTADO: Implementado
+FUENTE: >>>
+src/views/settings.ts:426-455
+src-tauri/src/store.rs:535-548
+src-tauri/src/store.rs:2476-2525
+src-tauri/src/commands.rs:706-741
+<<<
+
+[[/REQUISITO]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 6. Requisitos de la cotización de ensamble
+
+[[REQUISITO]]
+UID: RF-032
+TITLE: Crear una cotización de ensamble con su tipo
+STATEMENT: >>>
+<p>El sistema debe crear una cotización de ensamble pidiendo primero su tipo. Un <strong>preensamble</strong> necesita el nombre de la plantilla y no lleva cliente. Un <strong>personalizado</strong> necesita el cliente; su referencia es opcional. En ambos, el campo «Atiende» viene rellenado con el valor de Ajustes y se puede cambiar.</p>
+<<<
+CRITERIO: >>>
+<p>Dado el alta de un personalizado sin cliente, cuando se intenta crear, entonces el botón pide el nombre del cliente y no crea nada; dado un preensamble sin nombre, entonces pide el nombre de la plantilla; con los datos, cuando se crea, entonces la cotización nueva queda seleccionada en la lista.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:1229-1361
+src-tauri/src/store.rs:990-1007
+src-tauri/src/store.rs:4011-4039
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-012
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-013
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-033
+TITLE: Elegir una cotización de la lista
+STATEMENT: >>>
+<p>El sistema debe mostrar la lista de cotizaciones y dejar elegir una para trabajarla. Si no se indica cuál, debe seleccionar la primera que no esté archivada. Si ya no quedan cotizaciones, las vistas del flujo deben dejar de mostrar la que se borró.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una lista con archivadas, cuando se abre el paso Ensamble sin cotización indicada, entonces queda seleccionada la primera no archivada; dada una lista vacía, cuando se pinta, entonces se ve el aviso de que no hay cotizaciones y no queda ninguna seleccionada.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:57-92
+src/views/assembly.ts:1387-1398
+src-tauri/src/commands.rs:466-480
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-034
+TITLE: Selector de componentes por slot
+STATEMENT: >>>
+<p>Para cada slot, el sistema debe abrir un selector con los productos del catálogo cuyo tipo corresponde al slot, ordenados de menor a mayor precio en pesos, con búsqueda por texto y filtros de marca y de subcategoría (solo las del tipo del slot), en páginas de 20 renglones. La memoria SODIMM queda fuera de los slots de equipo.</p>
+<<<
+CRITERIO: >>>
+<p>Dado el selector del slot de procesador, cuando se pinta, entonces solo lista procesadores y el más barato en pesos va primero; dada la memoria SODIMM, cuando se abre el selector de memoria RAM, entonces no aparece.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:171-209
+src/views/assembly.ts:228-239
+src/views/assembly.ts:295-334
+src/views/assembly.ts:360-379
+src/views/assembly.ts:471-492
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-016
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-023
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-035
+TITLE: El selector solo ofrece productos utilizables
+STATEMENT: >>>
+<p>El selector debe ocultar los productos que no se pueden usar en ese slot. En un slot de equipo: los que se quedaron sin existencia para ensamble y los cuya mejor oferta es «solo CD». En extras: solo cuenta la existencia de venta.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un producto sin existencia para ensamble, cuando se abre el selector de un slot de equipo, entonces no aparece en la lista; dado un producto con existencia de venta pero no de ensamble, cuando se abre el selector de extras, entonces sí aparece.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:241-251
+src/views/assembly.ts:307-309
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-026
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-027
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-036
+TITLE: Fijar el proveedor de una partida desde el selector
+STATEMENT: >>>
+<p>En un slot de equipo, el sistema debe dejar elegir con qué oferta de proveedor se compra un producto: la mejor oferta por defecto, u otra con «Usar este». Una oferta sin existencia para ensamble o «solo CD» no se puede elegir.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un producto con ofertas de dos proveedores, cuando se despliegan los otros proveedores, entonces cada oferta con existencia tiene su botón para usarla y las que no tienen muestran «sin existencia» o «solo CD»; dada la oferta en uso, entonces el botón dice «Usando».</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:383-411
+src-tauri/src/store.rs:1677-1730
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-026
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-037
+TITLE: Reemplazar una pieza que ya no sirve
+STATEMENT: >>>
+<p>Cuando un slot de equipo tiene una partida que ya no se puede usar —se agotó o quedó «solo CD»—, el selector debe entrar en modo reemplazo: avisa cuál es la pieza a reemplazar, muestra arriba esa pieza como referencia y ordena los candidatos por cercanía de precio. Al elegir uno, lo pone con la cantidad de la pieza vieja (limitada a la existencia del sustituto) y quita la vieja solo después, así un fallo deja el ensamble intacto.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un slot con una pieza sin existencia para ensamble, cuando se abre su selector, entonces se ve el aviso de reemplazo y la lista ordenada por cercanía de precio; cuando se elige un sustituto, entonces la pieza vieja sale y la nueva queda con la misma cantidad o con el máximo disponible.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:253-293
+src/views/assembly.ts:311-320
+src/views/assembly.ts:336-358
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-038
+TITLE: Cantidades, quitar partidas y vaciar slots
+STATEMENT: >>>
+<p>En los slots que admiten varias unidades, el sistema debe ofrecer botones para subir y bajar la cantidad de una partida en una unidad, y deshabilitar el de subir cuando ya se llegó a la existencia. En cualquier slot debe permitir quitar una partida y vaciar el slot completo.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una partida cuya cantidad iguala la existencia disponible, cuando se pinta, entonces el botón de subir está deshabilitado y avisa que no hay más existencia; dado el botón de quitar, cuando se pulsa, entonces la partida desaparece del slot.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:537-579
+src/views/assembly.ts:648-657
+src-tauri/src/store.rs:1752-1761
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-029
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-039
+TITLE: Marcar una partida como usada o reacondicionada
+STATEMENT: >>>
+<p>El sistema debe permitir marcar y desmarcar cada partida como usada o reacondicionada, porque la hoja imprime esa marca con su garantía de 6 meses.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una partida sin marca, cuando se pulsa su botón «USADO», entonces queda marcada y el renglón lo muestra; cuando se vuelve a pulsar, entonces la marca se quita.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:604-614
+src-tauri/src/store.rs:1733-1750
+src-tauri/src/domain/assembly.rs:329-345
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-020
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-040
+TITLE: Avisar de una partida por encima de la existencia
+STATEMENT: >>>
+<p>El sistema debe señalar en el slot cada partida cuya cantidad supera la existencia que le rige: «SIN EXISTENCIA» si ya no queda nada o «SOLO N DISPONIBLES» si queda menos de lo pedido.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una partida de 3 unidades con existencia 0, cuando se pinta el slot, entonces se ve «SIN EXISTENCIA»; dada la misma partida con existencia 2, entonces se ve «SOLO 2 DISPONIBLES».</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:148-166
+src/views/assembly.ts:545-546
+src/views/assembly.ts:582-589
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-029
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-041
+TITLE: Agregar un producto nuevo desde el selector
+STATEMENT: >>>
+<p>El selector debe permitir dar de alta un producto nuevo sin salir de él. En un slot de equipo el formulario limita el tipo a los del slot y ofrece PCH como proveedor; en extras el tipo inicial es «otro». Al guardar, el producto queda seleccionado en el slot: en un slot de equipo con su proveedor, y en extras con la mejor oferta.</p>
+<<<
+CRITERIO: >>>
+<p>Dado el selector de un slot de equipo, cuando se agrega un producto nuevo y se guarda, entonces la lista compartida se recarga con él y queda en el ensamble con cantidad 1.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:494-512
+src/views/product_form.ts:22-35
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-042
+TITLE: Validación del ensamble en vivo
+STATEMENT: >>>
+<p>Después de cada cambio en el ensamble, el sistema debe recalcular su validación y mostrar si el equipo está completo o incompleto, cómo quedan cubiertos la fuente de poder y el enfriamiento, y la lista de problemas con su severidad. El aviso de que el gabinete cubre la fuente se muestra en el slot y no se repite en la lista.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un ensamble vacío, cuando se crea, entonces la validación dice «Incompleto» y lista los faltantes; dado un ensamble que cumple los mínimos, entonces dice «Equipo completo».</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:685-723
+src/views/assembly.ts:94-129
+src-tauri/src/domain/assembly.rs:496-593
+src-tauri/src/store.rs:1772-1786
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-017
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-024
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-025
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-043
+TITLE: Compatibilidad entre piezas en la validación
+STATEMENT: >>>
+<p>La validación debe marcar como error un socket o un DDR que no coincidan entre procesador, tarjeta madre y memoria, y como aviso de revisión manual la falta de datos de factor de forma del gabinete o de la tarjeta madre.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un procesador AM5 con una tarjeta madre AM4, cuando se valida, entonces hay un error de socket incompatible; dado un gabinete sin factor de forma declarado, entonces hay una advertencia y el ensamble sigue pudiendo ser válido.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/domain/assembly.rs:598-677
+src-tauri/src/domain/assembly.rs:1321-1354
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-021
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-022
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-044
+TITLE: Costo del ensamble en vivo
+STATEMENT: >>>
+<p>El sistema debe mostrar en el paso Ensamble el costo del equipo: subtotal, IVA del 16 % y total, con los precios convertidos a pesos usando el tipo de cambio efectivo.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un ensamble con un precio en dólares y un tipo de cambio de 18.52, cuando se pinta el costo, entonces ese precio se cuenta a 19 pesos por dólar y el total es subtotal más IVA.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:1363-1385
+src-tauri/src/commands.rs:664-677
+src-tauri/src/domain/cost.rs:36-55
+src-tauri/src/domain/cost.rs:123-137
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-031
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-032
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-045
+TITLE: Los slots muestran su obligatoriedad y la cobertura de la fuente
+STATEMENT: >>>
+<p>Cada slot debe indicar si es obligatorio u opcional y, cuando es obligatorio y está cubierto, decirlo. El slot de la fuente de poder debe llevar una nota cuando el gabinete la cubre y un aviso cuando falta.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un slot obligatorio vacío, cuando se pinta, entonces dice «Obligatorio»; dado un gabinete con fuente incluida y ninguna fuente dedicada, entonces el slot de la fuente aparece cubierto y con la nota de que la cubre el gabinete.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:625-682
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-024
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-046
+TITLE: Selector de extras
+STATEMENT: >>>
+<p>El selector de extras debe abarcar todo el catálogo, con búsqueda por texto y filtros de marca, categoría y subcategoría. No ofrece elegir proveedor: el extra siempre usa la mejor oferta.</p>
+<<<
+CRITERIO: >>>
+<p>Dado el selector de extras, cuando se elige una categoría, entonces la lista se reduce a los productos de esa categoría; dado un producto con varias ofertas, entonces no aparece el despliegue de otros proveedores.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:211-226
+src/views/assembly.ts:381-391
+src/views/assembly.ts:515-531
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-019
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-047
+TITLE: Las partidas se guardan al cambiarlas
+STATEMENT: >>>
+<p>El sistema debe guardar cada cambio de partidas en la base en el momento en que ocurre, de modo que la cotización sobrevive cerrar la aplicación.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un ensamble con seis partidas, cuando se cierra y se vuelve a abrir la aplicación, entonces el ensamble sigue ahí con su nombre y sus cantidades.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/store.rs:434-439
+src-tauri/src/store.rs:1720-1729
+src-tauri/src/store.rs:2227-2287
+src-tauri/src/db.rs:2450-2508
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-048
+TITLE: Ganancias solo con un ensamble confirmado
+STATEMENT: >>>
+<p>El sistema debe calcular ganancias únicamente de una cotización de ensamble confirmada; sin una, el paso Ganancias debe pedir que se confirme un ensamble completo en el paso 1.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una cotización sin confirmar, cuando se abre Ganancias, entonces se ve el aviso de que hay que confirmar el ensamble; dada una confirmada, entonces se calcula su reporte.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/profit.ts:32-57
+src/views/profit.ts:204-212
+src-tauri/src/commands.rs:1243-1314
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-049
+TITLE: Ganancia por porcentaje
+STATEMENT: >>>
+<p>El sistema debe calcular la ganancia de cada partida con un porcentaje: los botones de 10, 20 y 30 % o uno libre no negativo. La tabla debe mostrar por partida el costo sin IVA, la ganancia, el IVA y el precio, y al pie las sumas.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un ensamble confirmado, cuando se pulsa «10%», entonces cada renglón muestra su ganancia al 10 % y el total es la suma de los precios; dada una cifra negativa en el porcentaje libre, entonces se ignora.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/profit.ts:16-16
+src/views/profit.ts:68-95
+src/views/profit.ts:135-187
+src-tauri/src/domain/profit.rs:95-149
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-033
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-050
+TITLE: Precio objetivo
+STATEMENT: >>>
+<p>El sistema debe permitir capturar un precio objetivo (total con IVA), aplicarlo y quitarlo. Con un objetivo, la tabla debe mostrar el ajuste por partida y un resumen con la diferencia y lo que se suma o se resta por componente, y avisar cuando la ganancia queda negativa.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un objetivo mayor que el total, cuando se aplica, entonces aparece la columna de ajuste y el resumen dice cuánto se añade por componente; dado un objetivo por debajo del costo, entonces el resumen avisa que la ganancia se redujo; cuando se quita el objetivo, entonces la tabla vuelve a la ganancia base.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/profit.ts:97-122
+src/views/profit.ts:189-202
+src-tauri/src/domain/profit.rs:178-231
+src-tauri/src/domain/profit.rs:359-423
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-034
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-051
+TITLE: Ganancias y hoja comparten el porcentaje y el objetivo
+STATEMENT: >>>
+<p>El porcentaje de ganancia y el precio objetivo capturados deben ser los mismos para el paso Ganancias y para la hoja del paso Cotización.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un porcentaje elegido en Ganancias, cuando se abre la Cotización, entonces la hoja sale calculada con ese porcentaje y con ese objetivo.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/main.ts:60-62
+src/views/profit.ts:9-14
+src/views/quote.ts:20-26
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-052
+TITLE: Confirmar un ensamble
+STATEMENT: >>>
+<p>El sistema debe permitir confirmar una cotización de ensamble solo cuando su validación no tiene errores y la cotización se puede vender. Al confirmar guarda la fecha y lleva al usuario a Ganancias.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un ensamble vacío, cuando se intenta confirmar, entonces falla con el mensaje de que está incompleto y lista los errores; dado un ensamble completo y vigente, cuando se confirma, entonces la fecha de confirmación queda guardada y se abre Ganancias.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:1100-1122
+src-tauri/src/store.rs:1648-1675
+src-tauri/src/store.rs:2292-2334
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-053
+TITLE: Aviso para verificar la existencia de PCH en fabricación
+STATEMENT: >>>
+<p>Cuando una cotización está marcada en fabricación y tiene productos de PCH, el sistema debe mostrar una advertencia que los liste y pida verificar su existencia a mano, porque esa existencia no la valida el sistema.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una cotización en fabricación con un producto de PCH, cuando se pinta, entonces aparece la advertencia con la descripción y el SKU del producto; sin productos de PCH o sin la marca de fabricación, entonces no aparece.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:838-866
+src/views/assembly.ts:1220-1222
+src-tauri/src/db.rs:1386-1395
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-054
+TITLE: Actualizar una cotización
+STATEMENT: >>>
+<p>El sistema debe actualizar los precios y las existencias de una cotización con un asistente que cuenta sus partidas por proveedor. Las de CVA se consultan por SKU en el feed XML. Las de arroba se actualizan con el Excel solo si la lista del día no está cargada. Las de PCH o captura manual exigen que el usuario apruebe que verificó su existencia a mano. Si es un preensamble caducado, además lo renueva; un personalizado caducado se actualiza pero no se renueva. Al final muestra el resultado por SKU y qué ensambles vigentes quedaron afectados.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una cotización con partidas de PCH, cuando se abre el asistente, entonces el botón de actualizar está deshabilitado hasta marcar la aprobación; dada una cotización sin partidas de CVA, cuando se actualiza, entonces no se consulta el feed y no hay error; dado un preensamble caducado, cuando se actualiza, entonces queda vigente y sin confirmar.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:904-1096
+src-tauri/src/store.rs:1144-1268
+src-tauri/src/commands.rs:1224-1241
+src-tauri/src/store.rs:3940-3978
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-006
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-060
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-055
+TITLE: Cambiar la referencia de una cotización
+STATEMENT: >>>
+<p>El sistema debe permitir cambiar la referencia de una cotización desde su barra de acciones, con un diálogo propio. En una plantilla el nombre es obligatorio; en un personalizado puede quedar vacío. Los errores del backend se muestran en el diálogo.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una plantilla, cuando se intenta guardar una referencia vacía, entonces el diálogo muestra el error y no se cierra; dado un personalizado con espacios de más, cuando se guarda, entonces la referencia queda recortada.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:1168-1199
+src-tauri/src/store.rs:1292-1305
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-012
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-056
+TITLE: La barra de la cotización muestra su situación
+STATEMENT: >>>
+<p>La barra de la cotización elegida debe mostrar su tipo (preensamble o personalizado), su nombre o cliente, su estado, la fecha de vencimiento, el folio si lo tiene, la fecha de archivado si aplica y, si salió de otra cotización, de cuál.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una cotización con folio generada desde una plantilla, cuando se pinta la barra, entonces se ven el folio y el texto «basada en» con el origen.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Baja
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:868-899
+src-tauri/src/store.rs:1009-1048
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-057
+TITLE: Cambiar el cliente de una cotización
+STATEMENT: >>>
+<p>El sistema debe permitir capturar y cambiar el cliente de una cotización de ensamble. El texto se recorta y un texto vacío lo quita.</p>
+<<<
+CRITERIO: >>>
+<p>Dado el campo de cliente con «  María López », cuando se guarda, entonces queda «María López»; dado el campo vacío, cuando se guarda, entonces la cotización queda sin cliente.</p>
+<<<
+AREA: Cotizacion_de_ensamble
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/commands.rs:532-544
+src-tauri/src/store.rs:1324-1337
+src-tauri/src/store.rs:4295-4298
+src-tauri/src/domain/assembly.rs:346-354
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-013
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 7. Requisitos de la venta individual
+
+[[REQUISITO]]
+UID: RF-058
+TITLE: Crear una cotización individual
+STATEMENT: >>>
+<p>El sistema debe permitir crear una cotización individual desde el paso «Carrito» del flujo de ventas. En la interfaz hace falta escribir el nombre del cliente para poder crearla; el campo «Atiende» viene prellenado con el valor de Ajustes → Cotización y se puede cambiar en el mismo diálogo. La cotización nace sin folio, sin partidas y sin nota de venta, y queda seleccionada.</p>
+<p>El comando que da de alta la cotización acepta por sí solo un cliente vacío y, si «Atiende» no trae texto, usa el valor de Ajustes.</p>
+<<<
+CRITERIO: >>>
+<p>Dado el diálogo «Nueva cotización individual» recién abierto, cuando el campo Cliente está vacío, entonces el botón está deshabilitado y dice «Escribe el nombre del cliente…»; dado el cliente «  María López », cuando se pulsa «Crear cotización», entonces la cotización queda creada con el cliente «María López», seleccionada, sin folio y con «Atiende» igual al valor guardado en Ajustes.</p>
+<<<
+AREA: Venta_individual
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/direct_cart.ts:196-239
+src-tauri/src/store.rs:1385-1403
+src-tauri/src/domain/direct_quote.rs:58-71
+src-tauri/src/commands.rs:971-979
+src-tauri/src/store.rs:4348-4356
+src-tauri/src/store.rs:4430-4441
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-013
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-059
+TITLE: Una cotización individual no vence ni se confirma
+STATEMENT: >>>
+<p>A diferencia de una cotización de ensamble, la individual no se confirma y no tiene fecha de vencimiento: no pasa por «en fabricación», no vence y no se archiva por antigüedad. Sus únicas situaciones en la lista son vigente y archivada, y archivar es solo una marca.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una cotización individual creada tres meses antes y nunca archivada, cuando se abre el paso «Carrito», entonces aparece en la pestaña «Vigentes» y se puede seguir editando.</p>
+<<<
+AREA: Venta_individual
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/domain/direct_quote.rs:1-7
+src-tauri/src/domain/direct_quote.rs:44-47
+src/views/direct_cart.ts:148-158
+src/views/direct_cart.ts:161-168
+src-tauri/src/store.rs:1086-1114
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-003
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-060
+TITLE: Lista de cotizaciones individuales
+STATEMENT: >>>
+<p>El sistema debe listar las cotizaciones individuales de la más reciente a la más antigua por su fecha de actualización, en dos pestañas: «Vigentes» y «Archivadas». Cada fila muestra el folio, el cliente o «Sin cliente», la nota de venta si ya se emitió y el número de productos y de unidades. Al abrir el paso se elige la cotización que se venía atendiendo; si no la hay, la primera no archivada; si todas están archivadas, la primera de la lista.</p>
+<<<
+CRITERIO: >>>
+<p>Dadas tres cotizaciones actualizadas los días 3, 1 y 2 del mes, con la del día 1 archivada, cuando se abre el paso «Carrito» sin una cotización atendida, entonces la lista va en el orden 3, 2, 1 y queda seleccionada la del día 3.</p>
+<<<
+AREA: Venta_individual
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/store.rs:1364-1383
+src-tauri/src/commands.rs:981-989
+src/views/direct_cart.ts:36-51
+src/views/direct_cart.ts:152-187
+src/views/quote_list.ts:32-43
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-004
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-061
+TITLE: Buscar productos para el carrito
+STATEMENT: >>>
+<p>El sistema debe buscar productos para el carrito sobre todo el catálogo, por SKU, descripción o marca, sin distinguir mayúsculas de minúsculas, con un filtro opcional de marca. La búsqueda corre 120 ms después de la última tecla y muestra hasta 50 resultados; sin texto y sin marca no muestra ninguno. Cada resultado trae descripción, SKU, marca, inventario vendible y precio.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un catálogo con más de 50 productos de una misma marca, cuando se elige esa marca sin escribir texto, entonces se listan 50 resultados; dado el texto «LoGiTeCh», cuando se escribe en el buscador, entonces los resultados son los mismos que con «logitech».</p>
+<<<
+AREA: Venta_individual
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/direct_cart.ts:281-297
+src/views/direct_cart.ts:299-361
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-062
+TITLE: Cantidad limitada por la existencia de venta
+STATEMENT: >>>
+<p>El sistema debe rechazar subir la cantidad pedida de un producto por encima de su existencia para la venta individual. Bajar la cantidad o quitar el producto siempre se permite, para poder corregir un carrito cuyo producto se agotó después.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un producto con existencia de venta 5 y cantidad 2 en el carrito, cuando se pide cantidad 6, entonces se rechaza con «Sin inventario suficiente: &lt;SKU&gt; (pedido 6, disponible 5).»; dado ese producto con la existencia agotada, cuando se pide cantidad 0, entonces se quita del carrito.</p>
+<<<
+AREA: Venta_individual
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/store.rs:1405-1430
+src-tauri/src/commands.rs:1012-1024
+src-tauri/src/store.rs:4357-4361
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-027
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-029
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-063
+TITLE: Operaciones del carrito
+STATEMENT: >>>
+<p>El sistema debe permitir agregar un producto desde los resultados de la búsqueda y, en cada partida, subir o bajar la cantidad de uno en uno y quitarla del carrito. La cantidad se aplica en pantalla antes de que responda el servidor, de modo que dos clics rápidos no se pisen y un «+» seguido de «−» no borre la partida. Cada partida muestra su tipo, descripción, SKU, inventario vendible, cantidad, costo unitario sin IVA y, si la tiene, la marca «USADO».</p>
+<<<
+CRITERIO: >>>
+<p>Dada una partida con cantidad 1, cuando se pulsa «+» y enseguida «−» sin esperar la respuesta, entonces la partida sigue en el carrito con cantidad 1; cuando se pulsa «−» hasta llegar a cero, entonces desaparece del carrito.</p>
+<<<
+AREA: Venta_individual
+PRIORIDAD: Alta
+ESTADO: Implementado
+RATIONALE: <p>La conducta con dos clics rápidos no tiene prueba automatizada: solo se sostiene en el código de la vista.</p>
+FUENTE: >>>
+src/views/direct_cart.ts:128-141
+src/views/direct_cart.ts:335-342
+src/views/direct_cart.ts:363-425
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-064
+TITLE: Orden de las partidas del carrito
+STATEMENT: >>>
+<p>Las partidas del carrito deben conservar el orden en que se agregaron: cambiar una cantidad la actualiza en su lugar y no la mueve al final. La hoja de la cotización individual se imprime en ese mismo orden.</p>
+<<<
+CRITERIO: >>>
+<p>Dadas las partidas A, B y C agregadas en ese orden, cuando se cambia la cantidad de A, entonces el orden sigue siendo A, B, C después de guardar y de volver a cargar la cotización.</p>
+<<<
+AREA: Venta_individual
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/domain/direct_quote.rs:87-114
+src-tauri/src/domain/direct_quote.rs:177-188
+src/views/direct_quote_view.ts:63-71
+src-tauri/src/store.rs:4390-4399
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-020
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-065
+TITLE: Marca de usado en el carrito
+STATEMENT: >>>
+<p>Una partida nueva de un producto dado de alta como usado o reacondicionado debe nacer marcada como usada, para que la hoja imprima su marca y su garantía de 6 meses. La marca se conserva al cambiar la cantidad y se pierde al quitar el producto y volverlo a agregar. El sistema debe además permitir marcar o desmarcar una partida a mano.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un producto dado de alta como USADO, cuando se agrega al carrito, entonces la partida queda marcada y lo sigue estando después de recargar la aplicación; dado el comando de marca sobre un producto que no está en el carrito, entonces se rechaza con «El producto no está en este carrito.».</p>
+<<<
+AREA: Venta_individual
+PRIORIDAD: Media
+ESTADO: Parcial
+RATIONALE: <p>La marca automática está completa. La marca a mano existe como comando registrado, pero ninguna vista lo llama: en la interfaz no hay un control para marcar o desmarcar una partida.</p>
+FUENTE: >>>
+src-tauri/src/store.rs:1431-1439
+src-tauri/src/store.rs:1445-1462
+src-tauri/src/domain/direct_quote.rs:116-129
+src-tauri/src/domain/direct_quote.rs:152-175
+src-tauri/src/commands.rs:1026-1038
+src-tauri/src/lib.rs:112
+src/api.ts:408-409
+src-tauri/src/store.rs:4371-4388
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-020
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-066
+TITLE: Ganancia del carrito por porcentaje
+STATEMENT: >>>
+<p>El sistema debe calcular la ganancia del carrito renglón por renglón, con las mismas reglas que las ganancias del ensamble: costo en pesos, ganancia igual al costo por el porcentaje, IVA del 16 % sobre costo más ganancia y precio igual a la suma de los tres. La vista ofrece los botones 10 %, 20 % y 30 % y un campo para otro porcentaje; un porcentaje negativo o ilegible se rechaza. Los productos que ya no están en el catálogo se ignoran.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un producto con costo unitario de $100.00 y cantidad 2, cuando se calcula al 20 %, entonces el renglón da costo $200.00, ganancia $40.00, IVA $38.40 y precio $278.40; dado el porcentaje «-5», cuando se calcula, entonces se rechaza con «El porcentaje de ganancia no puede ser negativo».</p>
+<<<
+AREA: Venta_individual
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/commands.rs:921-963
+src-tauri/src/domain/profit.rs:97-121
+src-tauri/src/domain/profit.rs:151-176
+src-tauri/src/domain/cart.rs:24-39
+src-tauri/src/domain/cart.rs:91-105
+src/views/direct_cart.ts:430-474
+src/views/direct_cart.ts:476-519
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-033
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-067
+TITLE: Precio objetivo del carrito
+STATEMENT: >>>
+<p>El sistema debe permitir fijar un precio objetivo (total con IVA) para el carrito. La diferencia contra el total actual se reparte por igual entre los renglones ajustando la ganancia, el IVA de cada renglón se recalcula sobre su nueva base y el último renglón absorbe los residuos, de modo que el total cierra exacto en el objetivo. Un objetivo negativo o ilegible se rechaza y el objetivo se puede quitar.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un carrito con total $278.40, cuando se aplica el objetivo $300.00, entonces el total queda en $300.00 y la suma de costos más la ganancia final más el IVA da el precio; dado el objetivo «-1», cuando se aplica, entonces se rechaza con «El precio objetivo no puede ser negativo».</p>
+<<<
+AREA: Venta_individual
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/commands.rs:942-949
+src-tauri/src/domain/profit.rs:184-231
+src-tauri/src/domain/cart.rs:107-113
+src/views/direct_cart.ts:453-469
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-034
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-068
+TITLE: Recálculo del carrito con los parámetros vigentes
+STATEMENT: >>>
+<p>El sistema debe volver a calcular la ganancia del carrito cada vez que cambia su contenido, el porcentaje o el precio objetivo, con los mismos parámetros que usan las ganancias del ensamble (RF-051). Si el cálculo falla, la vista muestra el error. Si un cambio es rechazado, se avisa y la lista, la cotización y la ganancia se recargan igual. Si dos lecturas se pisan, gana la última que se pidió.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un carrito con productos calculado al 20 %, cuando se pulsa «30%», entonces la tabla se vuelve a pedir y su columna de ganancia dice «Ganancia (30%)»; dada una subida de cantidad que el servidor rechaza, cuando responde, entonces aparece un aviso con el mensaje del servidor y el carrito se vuelve a cargar del servidor.</p>
+<<<
+AREA: Venta_individual
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/direct_cart.ts:53-65
+src/views/direct_cart.ts:67-89
+src/views/direct_cart.ts:91-126
+src/views/direct_cart.ts:430-474
+src/views/direct_cart.ts:499-500
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-069
+TITLE: Folio de la cotización individual
+STATEMENT: >>>
+<p>El sistema debe asignar a la cotización individual el folio del día, con formato DDMMAA-N, tomado del mismo contador que usan las cotizaciones de ensamble, de modo que no se repita entre los dos flujos. Una cotización archivada no puede tomar folio y ese rechazo no quema un número. El botón de la hoja permite asignar otro.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un día en que una cotización de ensamble ya tomó el folio terminado en 1, cuando una cotización individual pide folio, entonces recibe el terminado en 2; dada una cotización individual archivada, cuando pide folio, entonces se rechaza con un mensaje que dice que está archivada.</p>
+<<<
+AREA: Venta_individual
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/store.rs:1496-1519
+src-tauri/src/store.rs:1554-1562
+src-tauri/src/commands.rs:1064-1071
+src/views/direct_quote_view.ts:150-168
+src-tauri/src/store.rs:4363-4369
+src-tauri/src/store.rs:4858-4859
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-008
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-010
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-070
+TITLE: Archivar y restaurar una cotización individual
+STATEMENT: >>>
+<p>El sistema debe archivar y restaurar una cotización individual. Archivar solo pone la fecha de archivado: no borra nada y no toca la fecha de actualización, para que al restaurar no cambie de lugar en la lista. Una archivada sale de la lista de vigentes y no puede tomar folio ni recibir nota de venta; al restaurarla conserva su carrito.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una cotización archivada, cuando se restaura, entonces vuelve a la lista de vigentes con su contenido; dada una archivada, cuando se abre su hoja, entonces el botón del número está deshabilitado con el aviso «Está archivada: restáurala para usarla».</p>
+<<<
+AREA: Venta_individual
+PRIORIDAD: Media
+ESTADO: Parcial
+RATIONALE: <p>El servidor tiene las dos operaciones. En la interfaz solo existe la acción «Restaurar» sobre una archivada: no hay ningún control para archivar una cotización individual, aunque el aviso de borrado lo sugiere.</p>
+FUENTE: >>>
+src-tauri/src/store.rs:1521-1536
+src-tauri/src/commands.rs:991-1001
+src/views/direct_cart.ts:161-187
+src/views/direct_quote_view.ts:150-157
+src-tauri/src/store.rs:4846-4879
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-004
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-071
+TITLE: Eliminar una cotización individual
+STATEMENT: >>>
+<p>El sistema debe permitir eliminar una cotización individual junto con su carrito, después de una confirmación que avisa que no se puede recuperar y que sugiere archivar en su lugar. Una cotización con nota de venta emitida no se puede eliminar.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una cotización sin nota, cuando se pulsa «Eliminar» y se confirma, entonces desaparece de la lista; dada una con nota emitida, cuando se confirma su eliminación, entonces el servidor rechaza con «Esta cotización ya tiene nota de venta emitida y no se puede borrar.» y la cotización sigue en la lista.</p>
+<<<
+AREA: Venta_individual
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/store.rs:1538-1552
+src-tauri/src/commands.rs:1073-1079
+src/views/direct_cart.ts:173-183
+src/views/direct_cart.ts:241-268
+src-tauri/src/store.rs:4406-4428
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-015
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-072
+TITLE: Cliente y atiende de la cotización individual
+STATEMENT: >>>
+<p>El sistema debe permitir capturar y cambiar el cliente y quien atiende desde la hoja de la cotización individual. El texto se recorta y un texto vacío lo quita. El cliente hace falta para exportar la hoja. Cada campo se guarda al salir de él.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una cotización sin cliente, cuando se captura «  María López » y se sale del campo, entonces el cliente queda «María López» y los botones de exportar se habilitan; dado el campo de cliente vaciado, cuando se sale del campo, entonces la cotización queda sin cliente y los botones de exportar se deshabilitan.</p>
+<<<
+AREA: Venta_individual
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/direct_quote_view.ts:115-148
+src/views/direct_quote_view.ts:170-192
+src-tauri/src/store.rs:1464-1494
+src-tauri/src/domain/direct_quote.rs:131-141
+src-tauri/src/domain/direct_quote.rs:190-199
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-013
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-011
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-073
+TITLE: Cambios después de la nota de venta
+STATEMENT: >>>
+<p>Cuando una cotización individual ya tiene una nota de venta emitida, el sistema debe avisar que los cambios posteriores no alteran esa nota. La cotización sigue aceptando cambios en su carrito y en su cliente; lo único bloqueado es eliminarla. El botón «Eliminar» sigue a la vista, pero el servidor rechaza el borrado.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una cotización con la nota 01122026-1 emitida, cuando se abre su carrito, entonces se lee «Esta cotización ya tiene la nota #01122026-1 emitida: los cambios ya no alteran esa nota.»; cuando se agrega un producto al carrito, entonces lo acepta.</p>
+<<<
+AREA: Venta_individual
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/direct_cart.ts:241-275
+src-tauri/src/store.rs:1405-1443
+src-tauri/src/store.rs:1538-1552
+src-tauri/src/store.rs:1603-1635
+src-tauri/src/store.rs:4422-4423
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-048
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-015
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 8. Requisitos de la hoja y de la exportación
+
+[[REQUISITO]]
+UID: RF-074
+TITLE: Condiciones para generar la hoja
+STATEMENT: >>>
+<p>El sistema debe generar la hoja de una cotización de ensamble solo si está confirmada y la de una cotización individual solo si su carrito tiene productos. Fuera de esos casos la vista lo explica y no muestra hoja. La hoja se arma con una sola petición que entrega el reporte de ganancias, los ajustes de cotización, el precio cargado y los bloques de la descripción final.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un ensamble sin confirmar, cuando se abre el paso «Cotización», entonces se lee «Confirma un ensamble en Ensamble (paso 1) para generar su cotización.»; dada una cotización individual con el carrito vacío, cuando se abre su hoja, entonces se lee «El carrito está vacío: agrega productos en Carrito (paso 1).».</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Alta
+ESTADO: Implementado
+RATIONALE: <p>Las dos condiciones viven solo en la vista: el comando que arma la hoja no revisa la confirmación, el cliente ni el estado de la cotización.</p>
+FUENTE: >>>
+src/views/quote.ts:61-64
+src/views/quote.ts:182-198
+src/views/direct_quote_view.ts:28-35
+src/views/direct_quote_view.ts:90-111
+src-tauri/src/commands.rs:1087-1125
+src-tauri/src/commands.rs:1336-1346
+src-tauri/src/commands.rs:1363-1405
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-075
+TITLE: Encabezado de la hoja
+STATEMENT: >>>
+<p>La hoja debe ir encabezada por la marca «NYKNIU», el título «Cotización #» seguido del folio o de una raya si la cotización no lo tiene, «Para:» con el cliente o «—», la fecha de emisión en formato largo, «Vence:», «Atiende:» con quien atiende o «—», el correo de ventas, el contacto por Messenger e Instagram y la línea «Facturamos a tu nombre:» seguida de la razón social y el RFC capturados en Ajustes. La fecha de emisión es el día en que se genera la hoja.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una cotización sin folio, sin cliente y sin quien atiende, cuando se genera la hoja, entonces el título dice «Cotización #——————» y «Para:» y «Atiende:» muestran «—»; dada una generada el 30 de noviembre de 2026, entonces «Fecha:» dice «30 de noviembre de 2026».</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/hoja.ts:266-281
+src/views/quote_text.ts:8-12
+src/views/quote_text.ts:32-37
+src/views/quote_text.ts:88
+src/views/quote_text.ts:110-113
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-076
+TITLE: Vencimiento impreso
+STATEMENT: >>>
+<p>La hoja debe imprimir en «Vence:» la fecha de emisión más 15 días naturales. Esa fecha se calcula al generar la hoja y es la misma para cualquier tipo de cotización: no depende de la vigencia propia de la cotización ni de su estado.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una hoja generada el 30 de noviembre de 2026, cuando se imprime, entonces «Vence:» dice «15 de diciembre de 2026»; dada una plantilla cuya vigencia termina el día 1 del mes siguiente, cuando se genera su hoja el 30 de noviembre, entonces «Vence:» también dice «15 de diciembre de 2026».</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Media
+ESTADO: Implementado
+RATIONALE: <p>Es una diferencia conocida entre lo que la hoja imprime y la vigencia que la aplicación hace valer. Se documenta el comportamiento del código; no se tomó ninguna decisión nueva.</p>
+FUENTE: >>>
+src/views/quote_text.ts:14-15
+src/views/quote_text.ts:115-120
+src/views/hoja.ts:139-140
+src/views/hoja.ts:275-277
+src-tauri/src/domain/assembly.rs:164-188
+docs/auditoria/auditoria-2026-12-11.md:21
+docs/auditoria/plan-msi-y-modulos.md:456
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-077
+TITLE: Tabla de componentes
+STATEMENT: >>>
+<p>La hoja debe llevar una tabla con las columnas «Tipo», «Componente», «Ud.» y «Costo con IVA». En la hoja del ensamble los renglones van en el orden del flujo del ensamble (procesador, motherboard, RAM, almacenamiento, fuente, gabinete, enfriamiento, GPU, monitor, teclado, mouse, tarjeta de expansión, software y otros) y los extras al final, cada uno con el tipo de su producto. En la hoja de una cotización individual cada renglón lleva el tipo que el producto tiene en el catálogo vigente, y los tipificados como «otro» se imprimen «Producto». La columna de costo trae el precio cargado de cada renglón.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un ensamble con procesador y GPU, cuando se genera la hoja, entonces el procesador aparece antes que la GPU; dado un producto tipo «otro» agregado como extra, cuando se genera la hoja, entonces su renglón dice «Producto».</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/hoja.ts:142-173
+src/views/quote.ts:27-49
+src/views/quote.ts:113-158
+src/views/direct_quote_view.ts:56-71
+src/views/quote_text.ts:38-41
+src/views/quote_text.ts:62-80
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-078
+TITLE: Fila del sistema operativo
+STATEMENT: >>>
+<p>La hoja de un equipo completo (un ensamble con al menos una partida de procesador) debe llevar, al final de la tabla, la fila fija «Sistema operativo» con la descripción «Windows 11 Pro (licencia original, instalado y activado)», una unidad y el costo «Incluido». La fila se omite cuando el ensamble ya trae un Windows como pieza de software o como extra. La hoja de una cotización individual nunca la lleva.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un ensamble con procesador y sin Windows, cuando se genera la hoja, entonces la última fila es la del sistema operativo; dado un ensamble con una partida de software «Windows 11 Home», cuando se genera la hoja, entonces no aparece la fila fija.</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/quote.ts:51-53
+src/views/quote.ts:117
+src/views/quote.ts:159-175
+src/views/hoja.ts:165
+src/views/quote_text.ts:57-59
+src/views/direct_quote_view.ts:82-83
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-079
+TITLE: Renglones sin costo
+STATEMENT: >>>
+<p>Un renglón cuyo precio cargado es cero debe imprimir la palabra «Incluido» en lugar del importe.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un renglón con precio cargado «0.00», cuando se genera la hoja, entonces su columna de costo dice «Incluido».</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Baja
+ESTADO: Implementado
+FUENTE: >>>
+src/views/hoja.ts:131
+src/views/hoja.ts:157-163
+src/views/quote_text.ts:57
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-080
+TITLE: Marca de piezas usadas
+STATEMENT: >>>
+<p>Un renglón de una partida marcada como usada o reacondicionada debe llevar, junto a la descripción, la marca «[USADO / REACONDICIONADO]» y debajo la nota «6 meses de garantía en esta pieza», tanto en la hoja del ensamble como en la de la venta individual.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una partida marcada como usada, cuando se genera la hoja, entonces su renglón lleva la marca y la nota de garantía.</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/hoja.ts:145-161
+src/views/quote_text.ts:55-56
+src/views/quote.ts:119-141
+src/views/direct_quote_view.ts:64-71
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-020
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-081
+TITLE: Totales y nota del IVA
+STATEMENT: >>>
+<p>Después de la tabla, la hoja debe mostrar «Subtotal sin IVA», «IVA (16%)» y «Total con IVA», tomados del desglose que calcula el servidor sobre el total de la hoja; la columna de costo ya incluye el IVA, así que la suma de los renglones coincide con el total. Debajo va la nota del IVA: con meses sin intereses dice que los precios de la lista ya incluyen IVA y el descuento por pago de contado; sin meses, solo que los precios ya incluyen IVA.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una hoja sin meses sin intereses, cuando se genera, entonces la nota dice «Los precios ya incluyen IVA.»; dada una con comisión del 6 %, entonces la nota menciona «un descuento del 6%» y la suma del subtotal más el IVA es igual al total.</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/hoja.ts:175-194
+src/views/quote_text.ts:42-44
+src/views/quote_text.ts:89-92
+src-tauri/src/domain/quote.rs:483-502
+src-tauri/src/domain/profit.rs:42
+src-tauri/src/domain/quote.rs:678-679
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-032
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-082
+TITLE: Precio cargado con la comisión
+STATEMENT: >>>
+<p>El sistema debe calcular el precio de la hoja cargando a cada renglón la comisión de los meses sin intereses: con una comisión c, igual a la tasa mensual por el plazo más largo activo, cada renglón se carga dividiendo su precio base entre (1 − c) y redondeando a centavos. El total de la hoja es la suma de los renglones cargados y el descuento por pago de contado es la diferencia con el precio base, así que el total de contado regresa al centavo a lo que sale de Ganancias. Una comisión de 100 % o más se rechaza.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un precio base de $16,472.10 con la configuración de fábrica (tasa de 1 % mensual y plazos de 3 y 6 meses), cuando se calcula el precio de la hoja, entonces la comisión es 6 %, el total cargado es $17,523.51 y el descuento de contado $1,051.41.</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/domain/quote.rs:92-105
+src-tauri/src/domain/quote.rs:295-306
+src-tauri/src/domain/quote.rs:405-467
+src-tauri/src/domain/quote.rs:514-522
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-035
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-036
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-083
+TITLE: Plan de pagos
+STATEMENT: >>>
+<p>El sistema debe entregar un plan de pagos por cada plazo activo, de menor a mayor: el pago mensual es el total de la hoja entre el número de meses, redondeado a centavos, y el último pago absorbe el residuo cuando difiere; la suma de los pagos siempre es el total de la hoja. En la hoja, la tabla de «Cómo pagar» muestra, con meses activos, «De contado» con el total de la lista, el descuento por pago de contado, el total a pagar de contado en un pago y un renglón por plazo en la forma «N × pago», con un asterisco cuando el último pago es distinto, explicado en una nota.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un total de hoja de $17,523.51 con los plazos de 3 y 6 meses, cuando se genera la hoja, entonces el plan de 3 meses es de $5,841.17 y el de 6 meses es de $2,920.59 con último pago de $2,920.56; dado un renglón en $0.00, cuando se calcula el precio, entonces sigue en $0.00.</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/domain/quote.rs:469-481
+src-tauri/src/domain/quote.rs:524-533
+src-tauri/src/domain/quote.rs:697-718
+src/views/hoja.ts:196-237
+src/views/hoja.ts:248-257
+src/views/quote_text.ts:47-53
+src/views/quote_text.ts:93-95
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-037
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-084
+TITLE: Hoja sin meses sin intereses
+STATEMENT: >>>
+<p>Cuando no hay plazos activos, la hoja debe ir al precio base: comisión de 0 %, renglones iguales a los de Ganancias, sin descuento por pago de contado y sin planes de pagos. La tabla de «Cómo pagar» trae una sola fila: el total a pagar de contado en un pago.</p>
+<<<
+CRITERIO: >>>
+<p>Dada la configuración con la lista de plazos vacía y un precio base de $150.50, cuando se calcula el precio de la hoja, entonces el total es $150.50, el descuento $0.00 y no hay planes de pagos; cuando se genera la hoja, entonces la tabla de pagos tiene una fila.</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/domain/quote.rs:420-432
+src-tauri/src/domain/quote.rs:463-467
+src-tauri/src/domain/quote.rs:862-883
+src/views/hoja.ts:199-230
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-038
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-085
+TITLE: Redondeo a la centena superior
+STATEMENT: >>>
+<p>Con el redondeo a la centena encendido y con meses activos, el sistema debe subir el total cargado de la hoja al múltiplo de $100 siguiente, prorratear el ajuste entre los renglones (los renglones en $0.00 se quedan en cero y el último con precio absorbe el residuo) y calcular el descuento de contado al porcentaje exacto sobre el total redondeado. Un total que ya es múltiplo de $100 no cambia. Sin redondeo, o sin meses, el ajuste es $0.00.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un precio base de $8,512.64 con la configuración de fábrica y el redondeo encendido, cuando se calcula el precio de la hoja, entonces el total es $9,100.00, el ajuste $44.00, el descuento de contado $546.00 y el total de contado $8,554.00; dada la lista de plazos vacía, cuando se calcula, entonces el ajuste es $0.00.</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/domain/quote.rs:113-122
+src-tauri/src/domain/quote.rs:365-393
+src-tauri/src/domain/quote.rs:432-467
+src-tauri/src/domain/quote.rs:665-718
+src-tauri/src/domain/quote.rs:885-898
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-041
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-086
+TITLE: Alcance del redondeo
+STATEMENT: >>>
+<p>El sistema debe aplicar el redondeo a la centena según el tipo de la cotización de ensamble, con el alcance elegido en Ajustes: preensambles, personalizados o ambos. Con el redondeo apagado no se redondea nunca. Una venta individual no se redondea con ningún alcance.</p>
+<<<
+CRITERIO: >>>
+<p>Dado el redondeo encendido con alcance «personalizados», cuando se genera la hoja de una plantilla, entonces no se redondea; dado el redondeo encendido, cuando se genera la hoja de una cotización individual, entonces el ajuste de redondeo es $0.00.</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/domain/quote.rs:36-47
+src-tauri/src/domain/quote.rs:229-243
+src-tauri/src/domain/quote.rs:771-830
+src-tauri/src/commands.rs:1107-1109
+src-tauri/src/commands.rs:1373-1378
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-042
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-043
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-087
+TITLE: Descripción final por módulos
+STATEMENT: >>>
+<p>Después de los totales, la hoja debe imprimir los bloques que resuelven los módulos de Ajustes → Cotización para la variante de la cotización (equipo armado si tiene al menos una partida de procesador; productos sueltos en caso contrario), el trato elegido y si hay meses activos. Por cada módulo activo y dentro del alcance se imprime su título y sus líneas, como lista o como párrafos; el bloque que lleva la tabla de pagos la imprime entre su introducción y su cierre.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una cotización individual, cuando se genera la hoja, entonces no se imprime «Qué incluye»; dada una hoja sin meses activos, cuando se genera, entonces las líneas marcadas para meses no aparecen.</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/hoja.ts:239-264
+src-tauri/src/domain/quote_modules.rs:355-468
+src-tauri/src/domain/quote_modules.rs:581-606
+src-tauri/src/commands.rs:1351-1359
+src-tauri/src/commands.rs:1379-1398
+src-tauri/src/commands.rs:1110-1118
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-044
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-088
+TITLE: Garantía impresa
+STATEMENT: >>>
+<p>La garantía impresa en la descripción final debe depender de la variante y de la promoción: en un equipo armado, «2 años (730 días naturales)» con la promoción encendida y «1 año (365 días naturales)» apagada; en productos sueltos, «365 días naturales». Si hay piezas usadas, cada bloque que tenga el aviso de piezas usadas lo agrega al final.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un equipo armado con la promoción encendida, cuando se genera la hoja, entonces la garantía dice «2 años (730 días naturales)»; dada una hoja de productos sueltos, entonces dice «365 días naturales».</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/domain/quote_modules.rs:378-387
+src-tauri/src/domain/quote_modules.rs:450-457
+src-tauri/src/domain/quote_modules.rs:553-579
+src-tauri/src/domain/quote_modules.rs:624-632
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-046
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-089
+TITLE: Despedida y trato
+STATEMENT: >>>
+<p>La hoja debe cerrar con una despedida, la palabra «Atentamente» y la línea de firma «Nykniu». Los textos de la hoja que no vienen de los módulos (la línea de facturación, la nota del IVA, la tabla de pagos y la despedida) se escriben en el trato elegido en Ajustes: de «tú» o de «usted».</p>
+<<<
+CRITERIO: >>>
+<p>Dado el trato «usted», cuando se genera la hoja, entonces la línea de facturación empieza por «Facturamos a su nombre: » y la despedida usa «su preferencia»; dado el trato «tú», entonces usan «tu».</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/hoja.ts:138
+src/views/hoja.ts:285-288
+src/views/quote_text.ts:85-100
+src/views/quote_text.ts:45-46
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-090
+TITLE: Vista compacta
+STATEMENT: >>>
+<p>Una hoja que no cabe en una página con el espaciado normal pero sí con el espaciado compacto debe mostrarse en modo compacto, para que la firma no quede sola en una segunda página. La hoja se mide ya montada en pantalla.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una hoja de productos cuyo alto pasa del alto de una página por menos de 145 px, cuando se muestra, entonces lleva la clase de modo compacto; dada una hoja que cabe en una página, entonces no la lleva.</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Baja
+ESTADO: Implementado
+FUENTE: >>>
+src/views/hoja.ts:55-58
+src/views/hoja.ts:115-129
+src/views/quote.ts:335-336
+src/views/direct_quote_view.ts:209-210
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-091
+TITLE: Exportar a PDF
+STATEMENT: >>>
+<p>El sistema debe exportar la hoja a PDF con páginas tamaño carta y margen de 36 pt. La hoja capturada se parte en páginas por límites de bloque (cada renglón de la tabla desde el segundo, los totales, cada bloque de la descripción y la firma), sin cortar nunca dentro de un bloque; el encabezado de la tabla va pegado al primer renglón. Cada página lleva un pie con una línea y el texto «Nykniu · &lt;ciudad&gt; · &lt;correo&gt; · RFC &lt;RFC&gt; · Página N de M». La imagen de cada página va en JPEG con calidad 0.97, capturada a escala 2.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una hoja que no cabe en una página, cuando se exporta a PDF, entonces el documento tiene más de una página, ningún renglón queda partido y cada página dice «Página N de M» con su número.</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Alta
+ESTADO: Implementado
+RATIONALE: <p>No hay prueba automatizada de la exportación: lo descrito se sostiene en el código.</p>
+FUENTE: >>>
+src/views/hoja.ts:45-63
+src/views/hoja.ts:70-113
+src/views/hoja.ts:295-302
+src/views/hoja.ts:336-409
+src/views/quote_text.ts:102-108
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-092
+TITLE: Exportar a PNG
+STATEMENT: >>>
+<p>El sistema debe exportar la hoja a PNG con una imagen por página carta, sin pie de página, cortada con los mismos límites que el PDF. Si la hoja cabe en una página se genera un solo archivo con el nombre pedido; si necesita varias, se guardan como «…-pagina1.png», «…-pagina2.png» y siguientes en la carpeta elegida con un solo diálogo.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una hoja de una página, cuando se exporta a PNG, entonces se genera un solo archivo con el nombre pedido; dada una de dos páginas, entonces se generan dos archivos numerados.</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Media
+ESTADO: Implementado
+RATIONALE: <p>No hay prueba automatizada de la exportación: lo descrito se sostiene en el código y en el commit que lo introdujo.</p>
+FUENTE: >>>
+src/views/hoja.ts:411-451
+commit:12c5237
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-093
+TITLE: Guardado del archivo exportado
+STATEMENT: >>>
+<p>El sistema debe pedir la ruta con el diálogo de guardado de escritorio y escribir ahí el archivo, creando la carpeta si hace falta; en el navegador lo descarga. Si el usuario cancela el diálogo no se escribe nada ni se muestra aviso. El nombre sugerido es «Cotizacion-» seguido del folio y de la extensión, o de «borrador» cuando la cotización no tiene folio.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una cotización con folio «141226-1», cuando se exporta a PDF y se elige la carpeta, entonces el archivo se llama «Cotizacion-141226-1.pdf» y se ve el aviso «Guardado en » seguido de la ruta; cuando se cancela el diálogo, entonces no hay aviso.</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/hoja.ts:304-322
+src/views/quote.ts:301-311
+src/views/direct_quote_view.ts:175-186
+src-tauri/src/commands.rs:686-701
+src-tauri/src/store.rs:2117-2123
+src-tauri/capabilities/default.json:8-12
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-094
+TITLE: Reglas para exportar
+STATEMENT: >>>
+<p>El sistema debe impedir exportar la hoja de una cotización sin cliente capturado, en los dos flujos, y también la de una cotización de ensamble vencida; una archivada sí se exporta. Los botones de exportar se deshabilitan y explican el motivo.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una cotización sin cliente, cuando se abre su hoja, entonces «Exportar PDF» y «Exportar PNG» están deshabilitados con el aviso «Captura el cliente para exportar»; dada una vencida con cliente, entonces están deshabilitados con «Está vencida: genera una nueva desde aquí para venderla».</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Alta
+ESTADO: Implementado
+RATIONALE: <p>La restricción vive solo en la interfaz: el comando que arma la hoja no revisa el cliente ni el estado de la cotización.</p>
+FUENTE: >>>
+src/views/quote.ts:66-77
+src/views/quote.ts:289-318
+src/views/direct_quote_view.ts:170-192
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-011
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-095
+TITLE: Asignar folio desde la hoja
+STATEMENT: >>>
+<p>El sistema debe permitir asignar su folio a una cotización de ensamble desde su hoja. Solo lo toma una cotización que se puede vender (no archivada ni vencida) y el rechazo no quema folio. El folio se imprime en el título de la hoja y en el nombre del archivo exportado.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una cotización vigente sin folio, cuando se pulsa «# Asignar número de cotización», entonces la hoja se vuelve a generar con el folio en su título; dada una vencida o una archivada, entonces el botón está deshabilitado y el contador de folios no avanza.</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/store.rs:1253-1287
+src-tauri/src/store.rs:1554-1562
+src-tauri/src/lib.rs:80
+src/views/quote.ts:265-287
+src-tauri/src/store.rs:2340-2361
+src-tauri/src/store.rs:4771-4812
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-008
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-010
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-096
+TITLE: Resumen del precio en la vista
+STATEMENT: >>>
+<p>Debajo de la barra de la hoja, el sistema debe resumir el precio. Con meses sin intereses muestra el precio de contado y, si hay ajuste, la base de Ganancias y el redondeo a la centena; después, el total que va en la cotización y el plazo que fija la comisión. Sin meses muestra el precio de la cotización y que no hay meses ni descuento de contado. En una cotización individual añade el número de la nota de venta si ya se emitió.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una hoja sin meses sin intereses, cuando se genera, entonces el resumen dice «Precio en la cotización: » seguido del total y «sin meses ni descuento de contado»; dada una cotización individual con nota emitida, entonces el resumen termina con «Nota de venta emitida: #» seguido del número.</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Baja
+ESTADO: Implementado
+FUENTE: >>>
+src/views/quote.ts:320-334
+src/views/direct_quote_view.ts:194-206
+<<<
+
+[[/REQUISITO]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 9. Requisitos de las notas de venta
+
+[[REQUISITO]]
+UID: RF-097
+TITLE: Condiciones para generar la nota
+STATEMENT: >>>
+<p>La nota de venta de un ensamble solo se genera si está confirmado y la de una cotización individual solo si su carrito tiene productos. Fuera de esos casos la vista lo explica y no muestra nota.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un ensamble sin confirmar, cuando se abre el paso «Nota de venta», entonces se lee «Confirma un ensamble en Ensamble (paso 1) para generar su nota de venta.»; dada una cotización individual con el carrito vacío, cuando se abre su nota, entonces se lee «El carrito está vacío: agrega productos en Carrito (paso 1).».</p>
+<<<
+AREA: Notas_de_venta
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/sale.ts:74-77
+src/views/sale.ts:450-466
+src/views/direct_note.ts:104-112
+src/views/direct_note.ts:298-315
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-098
+TITLE: Un renglón por unidad
+STATEMENT: >>>
+<p>La nota debe listar una fila por cada unidad vendida, con tipo, componente, número de serie y costo. El precio de cada unidad reparte el precio del renglón de la cotización entre sus unidades y la última absorbe el residuo de centavos, de modo que la suma de la nota es igual al total de la cotización para el importe elegido. En la nota de un ensamble cada renglón lleva la etiqueta de su tipo y los extras el tipo de su producto; en la de una venta individual, el tipo del catálogo o «Producto».</p>
+<<<
+CRITERIO: >>>
+<p>Dado un renglón de 3 unidades con precio $100.00, cuando se genera la nota, entonces aparecen tres filas de $33.33, $33.33 y $33.34.</p>
+<<<
+AREA: Notas_de_venta
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/sale.ts:79-114
+src/views/sale.ts:130-139
+src/views/direct_note.ts:58-93
+src/views/direct_note.ts:136-138
+src-tauri/src/domain/sale.rs:9-23
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-049
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-099
+TITLE: Números de serie del equipo obligatorios
+STATEMENT: >>>
+<p>En la nota de un ensamble, el sistema debe exigir el número de serie de cada unidad de las piezas del equipo para poder emitirla; en los extras es opcional. Los números se capturan por unidad y la vista dice cuántos faltan.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un ensamble de 5 piezas con 2 números de serie capturados, cuando se pulsa «Emitir nota de venta», entonces no se emite y se lee «Faltan 3 números de serie por capturar.»; cuando están todos, entonces la vista lo confirma y la nota se puede emitir.</p>
+<<<
+AREA: Notas_de_venta
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/sale.ts:261-305
+src/views/sale.ts:403-419
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-050
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-100
+TITLE: Números de serie opcionales en la venta individual
+STATEMENT: >>>
+<p>En la nota de una venta individual el número de serie es opcional en todas las unidades.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una cotización individual con productos, sin ningún número de serie y con número de nota asignado, cuando se pulsa «Emitir nota de venta», entonces la nota se emite.</p>
+<<<
+AREA: Notas_de_venta
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/direct_note.ts:258-293
+src/views/direct_note.ts:357-378
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-050
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-101
+TITLE: Importe de la nota: de contado o a meses
+STATEMENT: >>>
+<p>El sistema debe dejar elegir el importe de la nota al emitirla: «De contado», con el total a pagar de contado de la hoja, o «A meses (como en la hoja)», con el precio cargado. Sin meses sin intereses activos solo existe el de contado. Al cambiar de importe se conservan los números de serie ya capturados. El subtotal y el IVA de la nota son los del desglose del importe elegido, calculados por el servidor.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una cotización con meses activos, cuando se elige «A meses (como en la hoja)», entonces los costos unitarios cambian al precio cargado y los números de serie siguen capturados; dada una cotización sin meses activos, cuando se abre su nota, entonces solo aparece la opción «De contado».</p>
+<<<
+AREA: Notas_de_venta
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/sale.ts:116-148
+src/views/sale.ts:482-511
+src/views/direct_note.ts:77-102
+src/views/direct_note.ts:317-336
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-051
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-102
+TITLE: Número de la nota de venta
+STATEMENT: >>>
+<p>El sistema debe asignar a la nota un número del día con formato DDMMAAAA-N, tomado de un contador propio, independiente del de cotizaciones. El número se pide desde la vista y hace falta para emitir. Cada petición avanza el contador, se emita o no la nota.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un día sin notas, cuando se piden dos números y se vuelve a abrir la aplicación, entonces los números son los terminados en 1 y 2 y el siguiente es el terminado en 3; dada una nota sin número, cuando se pulsa «Emitir nota de venta», entonces no se emite y se lee «Asigna el número de nota de venta antes de emitirla.».</p>
+<<<
+AREA: Notas_de_venta
+PRIORIDAD: Alta
+ESTADO: Implementado
+RATIONALE: <p>El número vive en la vista hasta que se emite la nota: pedir otro número con «asignar otro» deja el anterior sin usar.</p>
+FUENTE: >>>
+src-tauri/src/store.rs:1564-1572
+src-tauri/src/commands.rs:877-882
+src/views/sale.ts:408-412
+src/views/sale.ts:468-480
+src/views/direct_note.ts:266-270
+src/views/direct_note.ts:338-348
+src-tauri/src/store.rs:2360-2393
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-009
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-051
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-103
+TITLE: Emitir la nota de un ensamble
+STATEMENT: >>>
+<p>El sistema debe registrar la nota emitida con su número, el folio de la cotización, el ensamble de origen, la fecha y un renglón por unidad con su número de serie y su precio. El servidor debe rechazarla si la cotización está archivada o vencida, o si tiene piezas sin existencia. Emitir la nota no modifica la existencia de ningún producto.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una cotización vencida, cuando se intenta emitir su nota, entonces se rechaza con un mensaje que dice que está vencida; dada una archivada, entonces con uno que dice que está archivada; dada una vigente con todos los números de serie, entonces se emite y se lee «Nota de venta &lt;número&gt; emitida y guardada (cotización: #&lt;folio&gt;).».</p>
+<<<
+AREA: Notas_de_venta
+PRIORIDAD: Alta
+ESTADO: Implementado
+RATIONALE: <p>La vista no deshabilita el botón de emitir según el estado de la cotización: el bloqueo lo pone el servidor.</p>
+FUENTE: >>>
+src/views/sale.ts:403-441
+src-tauri/src/commands.rs:892-919
+src-tauri/src/store.rs:1253-1268
+src-tauri/src/store.rs:1574-1638
+src-tauri/src/store.rs:4768-4809
+src-tauri/src/domain/sale.rs:25-38
+src-tauri/src/db.rs:2729-2774
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-047
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-104
+TITLE: Emitir la nota de una venta individual
+STATEMENT: >>>
+<p>El sistema debe registrar la nota de una venta individual ligada a su cotización: toma el folio de la cotización si la nota no lo trae y la cotización recuerda el número de su última nota; los dos se escriben en una sola transacción. Una cotización individual archivada no recibe nota. Después de emitirla, la vista muestra cuál fue la última nota.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una cotización individual vigente con carrito y número de nota asignado, cuando se emite la nota, entonces queda ligada al folio de la cotización y, después de recargar la aplicación, la cotización recuerda el número de la nota; dada una archivada, entonces se rechaza con un mensaje que dice que está archivada.</p>
+<<<
+AREA: Notas_de_venta
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/direct_note.ts:258-293
+src/views/direct_note.ts:384-387
+src-tauri/src/store.rs:1603-1635
+src-tauri/src/db.rs:2776-2789
+src-tauri/src/store.rs:2395-2441
+src-tauri/src/store.rs:4860-4871
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-048
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-105
+TITLE: Contenido de la nota
+STATEMENT: >>>
+<p>La nota debe ir encabezada por «NYKNIU», el título «NOTA DE VENTA» con su número o una raya si aún no lo tiene, y el correo de ventas. Después lleva la tabla de unidades (Tipo, Componente, N/S, Costo), los totales (Subtotal, IVA, Total), cuatro leyendas fijas sobre garantía y reclamaciones y la firma «Atentamente» con el nombre «Nykniu».</p>
+<<<
+CRITERIO: >>>
+<p>Dada una nota sin número asignado, cuando se muestra, entonces el encabezado dice «NOTA DE VENTA» y «#——————».</p>
+<<<
+AREA: Notas_de_venta
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/sale.ts:193-256
+src/views/direct_note.ts:143-190
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-106
+TITLE: Leyendas de garantía de la nota
+STATEMENT: >>>
+<p>Las cuatro leyendas de la nota de venta deben ser textos fijos: agradecimiento, garantía de un año (365 días naturales) limitada a defectos de fabricación, condiciones de reclamación y cierre de atención a clientes. No dependen de la promoción, del trato ni de si hay piezas usadas.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un equipo armado con la promoción de 2 años encendida, cuando se genera su nota, entonces la leyenda dice «garantía de un año» y «365 días naturales».</p>
+<<<
+AREA: Notas_de_venta
+PRIORIDAD: Baja
+ESTADO: Implementado
+RATIONALE: <p>La hoja promete 2 años en un equipo armado con la promoción encendida y la nota imprime un año. Es una diferencia conocida y declarada fuera de alcance por el usuario; se documenta el código.</p>
+FUENTE: >>>
+src/views/sale.ts:37-43
+src/views/direct_note.ts:36-42
+docs/auditoria/auditoria-2026-12-11.md:22
+docs/auditoria/plan-msi-y-modulos.md:454
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-107
+TITLE: Exportar la nota
+STATEMENT: >>>
+<p>El sistema debe exportar la nota a PDF y a PNG con el nombre «NotaVenta-» seguido del número o de «borrador». El PDF es de páginas tamaño carta con la nota como imagen en JPEG con calidad 0.97 a escala 2; si la nota no cabe en una página se parte en franjas del alto de una página, sin pie. El PNG es una sola imagen, sin partir. Se puede exportar sin haber emitido la nota.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una nota de más de una página de alto, cuando se exporta a PDF, entonces sale un PDF de varias páginas sin pie; cuando se exporta a PNG, entonces sale una sola imagen.</p>
+<<<
+AREA: Notas_de_venta
+PRIORIDAD: Media
+ESTADO: Implementado
+RATIONALE: <p>No hay prueba automatizada de la exportación: lo descrito se sostiene en el código.</p>
+FUENTE: >>>
+src/views/sale.ts:307-401
+src/views/sale.ts:513-516
+src/views/direct_note.ts:192-253
+src/views/direct_note.ts:352-355
+src/views/hoja.ts:304-322
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-108
+TITLE: Consultar las notas emitidas
+STATEMENT: >>>
+<p>El sistema debe conservar las notas emitidas con sus renglones y números de serie, recargarlas al arrancar y permitir consultarlas.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una nota emitida, cuando se vuelve a abrir la aplicación, entonces la nota sigue registrada con su folio y sus renglones.</p>
+<<<
+AREA: Notas_de_venta
+PRIORIDAD: Media
+ESTADO: Parcial
+RATIONALE: <p>La conservación está completa. La consulta existe como comando registrado y hay una función cliente para llamarlo, pero ninguna vista lo usa: en la interfaz no hay un listado de notas emitidas.</p>
+FUENTE: >>>
+src-tauri/src/db.rs:2791-2835
+src-tauri/src/commands.rs:1191-1196
+src-tauri/src/store.rs:2387-2391
+src-tauri/src/store.rs:2427-2439
+src/api.ts:380
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-109
+TITLE: La nota usa los parámetros de ganancia de la hoja
+STATEMENT: >>>
+<p>La nota debe calcularse con el mismo porcentaje y precio objetivo que la hoja, para que totalice lo mismo. La vista dice a qué cotización está ligada; en un ensamble muestra además la suma de las unidades.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un porcentaje de ganancia elegido en Ganancias, cuando se abre la nota, entonces sus costos unitarios corresponden a ese porcentaje y a ese precio objetivo.</p>
+<<<
+AREA: Notas_de_venta
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/sale.ts:150-181
+src/views/sale.ts:520-530
+src/views/direct_note.ts:113-126
+src/views/direct_note.ts:384-387
+<<<
+
+[[/REQUISITO]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 10. Requisitos de Ajustes
+
+[[REQUISITO]]
+UID: RF-110
+TITLE: Apartados de Ajustes
+STATEMENT: >>>
+<p>Ajustes debe organizarse en seis apartados internos, uno visible a la vez: «Listas de precios», «Tipo de cambio», «Cotización», «Atributos», «Títulos con IA» y «Rendimiento». El apartado abierto se recuerda al salir y volver, y los demás paneles se conservan construidos para no perder lo tecleado.</p>
+<<<
+CRITERIO: >>>
+<p>Dado que el usuario abre «Cotización» y teclea un valor, cuando sale de Ajustes y vuelve, entonces sigue en «Cotización» con el valor tecleado.</p>
+<<<
+AREA: Ajustes
+PRIORIDAD: Baja
+ESTADO: Implementado
+FUENTE: >>>
+src/views/settings.ts:32-43
+src/views/settings.ts:112-157
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-111
+TITLE: Guardar los ajustes de cotización con validación
+STATEMENT: >>>
+<p>El sistema debe guardar los ajustes de cotización (comisión mensual, plazos activos, trato, razón social, RFC, quien atiende por defecto, redondeo y su alcance) después de normalizarlos (plazos ordenados y sin repetir, textos recortados, RFC en mayúsculas) y validarlos: comisión entre 0 y 20 % con hasta 2 decimales, plazos de 1 a 48 meses, comisión cargada menor al 100 %, razón social no vacía y RFC de 12 o 13 letras y números. Lo guardado vuelve a la vista ya normalizado.</p>
+<<<
+CRITERIO: >>>
+<p>Dada la comisión «20.01», cuando se guarda, entonces se rechaza con «La comisión mensual debe estar entre 0 y 20%.»; dado el RFC «DCF260», entonces se rechaza con «El RFC debe tener 12 o 13 letras y números.»; dado el RFC «dfc260701tr0», entonces queda guardado en mayúsculas.</p>
+<<<
+AREA: Ajustes
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/domain/quote.rs:244-288
+src-tauri/src/domain/quote.rs:832-860
+src-tauri/src/domain/quote.rs:950-970
+src-tauri/src/store.rs:493-502
+src-tauri/src/commands.rs:1326-1334
+src/views/settings.ts:737-754
+src/views/settings.ts:836-865
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-040
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-112
+TITLE: Interruptor de meses sin intereses
+STATEMENT: >>>
+<p>Ajustes debe permitir apagar los meses sin intereses con un interruptor: sin plazos activos están apagados y no existe una bandera aparte. Al apagar se destildan los plazos y se deshabilitan, conservando su valor, la comisión, el redondeo y su alcance; al encender se restauran los plazos que había, o 3 y 6 si no había ninguno. Los plazos que se ofrecen son 3, 6, 9, 12 y 18 meses.</p>
+<<<
+CRITERIO: >>>
+<p>Dada la configuración con los plazos 6 y 12 activos, cuando se apaga el interruptor y se guarda, entonces los plazos guardados son una lista vacía; cuando se vuelve a encender antes de guardar, entonces los plazos 6 y 12 vuelven a quedar activos; dada una base sin plazos guardados, cuando se carga la configuración, entonces los plazos activos son 3 y 6.</p>
+<<<
+AREA: Ajustes
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/settings.ts:619-674
+src/views/settings.ts:737-747
+src-tauri/src/domain/quote.rs:51
+src-tauri/src/domain/quote.rs:924-948
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-039
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-113
+TITLE: Vista previa de la cotización en Ajustes
+STATEMENT: >>>
+<p>Ajustes debe mostrar, antes de guardar, una vista previa de lo que imprimiría la hoja con un precio base de ejemplo de $10,000.00: comisión cargada y su plazo, recargo sobre el precio base, precio en la cotización, redondeo si lo hay, descuento de contado y un renglón por plazo. Se recalcula al teclear, con el cálculo del servidor (la misma regla que la hoja). Sin meses activos muestra que están apagados y el precio en la cotización.</p>
+<<<
+CRITERIO: >>>
+<p>Dado el redondeo encendido con la configuración de fábrica, cuando se calcula la vista previa, entonces el precio en la cotización es $10,700.00, el ajuste $61.70 y el total de contado $10,058.00; dada la lista de plazos vacía, entonces la vista previa dice «Meses sin intereses» con «apagados».</p>
+<<<
+AREA: Ajustes
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/settings.ts:756-826
+src/views/settings.ts:899-905
+src-tauri/src/commands.rs:1286-1324
+src-tauri/src/domain/quote.rs:688-693
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-114
+TITLE: Un solo botón Guardar: módulos y después pagos
+STATEMENT: >>>
+<p>El apartado «Cotización» debe tener un solo botón «Guardar» que guarde primero los módulos de la descripción y después los pagos y los datos de la hoja. Si los módulos no pasan su validación, no se guarda nada de ninguno de los dos.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un módulo propio sin texto, cuando se pulsa «Guardar», entonces se rechaza con un mensaje que pide escribir al menos un texto o quitar el módulo, y los pagos no se guardan; dada una comisión inválida con módulos válidos, cuando se pulsa «Guardar», entonces los módulos quedan guardados y los pagos no.</p>
+<<<
+AREA: Ajustes
+PRIORIDAD: Alta
+ESTADO: Implementado
+RATIONALE: <p>El segundo caso deja guardada la mitad de los ajustes: es lo que hace el código al mandar primero los módulos y después los pagos.</p>
+FUENTE: >>>
+src/views/settings.ts:836-865
+src-tauri/src/domain/quote_modules.rs:293-353
+src-tauri/src/store.rs:510-525
+src-tauri/src/commands.rs:1163-1170
+src-tauri/src/commands.rs:1326-1334
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-115
+TITLE: Editor de módulos
+STATEMENT: >>>
+<p>Ajustes debe permitir editar los módulos de la descripción final: apagar o encender cada uno, editar su título (hasta 60 caracteres), elegir en qué cotizaciones sale y si va en párrafos o viñetas, y capturar su texto por combinación de variante y trato. Los cinco módulos fijos no se pueden quitar y conservan su alcance y su formato; a ellos se les puede restaurar el texto de fábrica. Se pueden agregar hasta diez módulos propios, que no se pueden dejar sin texto.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un módulo fijo, cuando se ve su fila, entonces no tiene botón «Quitar» y sus opciones de alcance y formato están deshabilitadas; dado un módulo propio con el texto «{tabla}», cuando se guarda, entonces se rechaza con «La tabla de pagos ({tabla}) solo puede ir en «Cómo pagar».».</p>
+<<<
+AREA: Ajustes
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/quote_modules_ui.ts:10-59
+src/views/quote_modules_ui.ts:86-252
+src-tauri/src/domain/quote_modules.rs:15-19
+src-tauri/src/domain/quote_modules.rs:258-291
+src-tauri/src/domain/quote_modules.rs:293-353
+src-tauri/src/domain/quote_modules.rs:634-689
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-044
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-045
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-116
+TITLE: Vista previa de los módulos
+STATEMENT: >>>
+<p>Ajustes debe mostrar cómo queda la descripción final al final de la hoja para la variante elegida (equipos armados o productos sueltos), el trato y si hay meses activos. La calcula el servidor sin guardar nada, y el lugar de la tabla de pagos se indica con un aviso.</p>
+<<<
+CRITERIO: >>>
+<p>Dada la variante «Productos sueltos», cuando se elige, entonces la vista previa se vuelve a pedir para esa variante y no incluye «Qué incluye».</p>
+<<<
+AREA: Ajustes
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/quote_modules_ui.ts:254-301
+src-tauri/src/commands.rs:1172-1189
+src-tauri/src/domain/quote_modules.rs:595-606
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-117
+TITLE: Promoción de 2 años de garantía
+STATEMENT: >>>
+<p>Ajustes debe permitir apagar y encender la promoción de 2 años de garantía en equipos armados. Apagada, la hoja de un equipo armado imprime «1 año (365 días naturales)»; los productos sueltos siempre dicen 365 días.</p>
+<<<
+CRITERIO: >>>
+<p>Dada la promoción apagada, cuando se guarda y se genera la hoja de un equipo armado, entonces la garantía dice «1 año (365 días naturales)».</p>
+<<<
+AREA: Ajustes
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/quote_modules_ui.ts:76-84
+src/views/quote_modules_ui.ts:310-320
+src-tauri/src/domain/quote_modules.rs:52-58
+src-tauri/src/domain/quote_modules.rs:378-387
+src-tauri/src/domain/quote_modules.rs:553-579
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-046
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-118
+TITLE: Tipo de cambio capturado
+STATEMENT: >>>
+<p>Ajustes debe permitir capturar otro tipo de cambio pesos por dólar, mayor que cero; se guarda, se aplica a todo el catálogo desde entonces y sobrevive a cerrar la aplicación. La vista muestra el tipo de cambio de la lista, el capturado, el efectivo aplicado (redondeado hacia arriba al entero) y de dónde sale.</p>
+<<<
+CRITERIO: >>>
+<p>Dado el tipo de cambio «20.5», cuando se guarda y se vuelve a abrir la aplicación, entonces el origen es «Capturado por el usuario» y el efectivo es 21; dado «0», cuando se guarda, entonces se rechaza con «El tipo de cambio debe ser mayor que cero».</p>
+<<<
+AREA: Ajustes
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/settings.ts:574-613
+src-tauri/src/commands.rs:454-464
+src-tauri/src/store.rs:476-485
+src-tauri/src/domain/money.rs:84-93
+src-tauri/src/store.rs:2443-2459
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-031
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-119
+TITLE: Número de cliente del feed de CVA
+STATEMENT: >>>
+<p>Ajustes debe permitir guardar el número de cliente del feed de CVA; una vez guardado se muestra resumido con la opción «Cambiar». La vista avisa de que la autenticación del feed es por IP y de que hay que dar de alta la IP del equipo en el portal de CVA.</p>
+<<<
+CRITERIO: >>>
+<p>Dado el número «74247» guardado, cuando se vuelve a abrir Ajustes, entonces se lee «Cliente 74247» con el botón «Cambiar».</p>
+<<<
+AREA: Ajustes
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/settings.ts:54-66
+src/views/settings.ts:322-347
+src/views/settings.ts:468-478
+src-tauri/src/commands.rs:338-362
+src-tauri/src/cva_feed.rs:32
+src-tauri/src/cva_feed.rs:204-209
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-120
+TITLE: Importar solo desde la aplicación de escritorio
+STATEMENT: >>>
+<p>Las importaciones que se ofrecen en Ajustes (Excel del proveedor, feed XML de CVA y catálogo JSON) solo deben funcionar en la aplicación de escritorio, porque usan el diálogo de archivos del sistema. Fuera de ella la vista lo dice y no importa nada.</p>
+<<<
+CRITERIO: >>>
+<p>Dada la aplicación abierta en un navegador, cuando se pulsa «Importar Excel del proveedor (.xlsx)», entonces se lee «Importar solo está disponible en la aplicación de escritorio.» y el catálogo no cambia.</p>
+<<<
+AREA: Ajustes
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/settings.ts:283-296
+src/views/settings.ts:384-395
+src/views/settings.ts:431-444
+src-tauri/capabilities/default.json:8-12
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-121
+TITLE: Herramientas de mantenimiento con simulación
+STATEMENT: >>>
+<p>Ajustes debe ofrecer las herramientas de mantenimiento del catálogo («Fusionar SKU duplicados» y «Reclasificar catálogo») en un bloque plegado, cada una con «Simular» y «Aplicar». «Aplicar» está deshabilitado hasta que haya una simulación en la sesión; al aplicarlo se pide confirmación con el resumen, la simulación se consume y se recarga la lista compartida.</p>
+<<<
+CRITERIO: >>>
+<p>Dada la herramienta recién abierta, cuando se ve, entonces «Aplicar» está deshabilitado; después de simular, entonces se habilita y el informe dice «Simulación, nada ha cambiado»; después de aplicar, entonces «Aplicar» vuelve a quedar deshabilitado.</p>
+<<<
+AREA: Ajustes
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/settings.ts:23-30
+src/views/settings.ts:162-250
+src/views/settings.ts:493-567
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-122
+TITLE: Clave de la IA
+STATEMENT: >>>
+<p>Ajustes debe permitir guardar, reemplazar y borrar la clave de API de Z.ai. La clave nunca llega a la interfaz: esta solo sabe si hay clave guardada. Borrarla es una acción aparte; guardar con el campo vacío no hace nada.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una clave guardada, cuando se abre Ajustes, entonces el campo está vacío con la indicación «Clave guardada» y aparece el botón «Borrar clave»; dado el campo vacío, cuando se pulsa «Guardar», entonces no pasa nada.</p>
+<<<
+AREA: Ajustes
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/settings.ts:1028-1062
+src/views/settings.ts:1081-1096
+src-tauri/src/commands.rs:418-446
+src-tauri/src/commands.rs:779-786
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-123
+TITLE: Diagnóstico de rendimiento
+STATEMENT: >>>
+<p>Ajustes debe mostrar un apartado «Rendimiento» con el número de productos, el tamaño y la duración de la última carga de la lista de productos y la duración de la última recarga del catálogo, más la tabla de las operaciones de la sesión que tardaron 20 ms o más (hasta 30, de la aplicación y de la interfaz), con un botón para copiarla. Las mediciones viven en memoria y se reinician al cerrar la aplicación.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una sesión sin operaciones lentas, cuando se abre «Rendimiento», entonces se lee «Ninguna operación superó 20 ms en esta sesión.»; cuando se pulsa «Copiar», entonces el portapapeles recibe la tabla con su encabezado.</p>
+<<<
+AREA: Ajustes
+PRIORIDAD: Baja
+ESTADO: Implementado
+FUENTE: >>>
+src/views/settings.ts:1099-1202
+src-tauri/src/store.rs:172-306
+src-tauri/src/commands.rs:1450-1456
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-124
+TITLE: Valores de fábrica y persistencia de los ajustes de cotización
+STATEMENT: >>>
+<p>Los ajustes de cotización deben sobrevivir a cerrar y reabrir la aplicación y tener valores de fábrica cuando nunca se han capturado: comisión de 1 % mensual, plazos de 3 y 6 meses, trato de «tú», razón social y RFC de fábrica, sin quien atiende por defecto y redondeo apagado con alcance «ambos». Una lista de plazos guardada vacía significa meses apagados; una lista que no se puede leer cae en los valores de fábrica.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una base recién creada, cuando se leen los ajustes, entonces la comisión es 1 % y los plazos son 3 y 6; dado un texto sin números en la lista de plazos, cuando se carga, entonces los plazos son 3 y 6; dada una lista vacía guardada, cuando se carga, entonces no hay plazos activos.</p>
+<<<
+AREA: Ajustes
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/domain/quote.rs:92-105
+src-tauri/src/domain/quote.rs:133-144
+src-tauri/src/domain/quote.rs:146-228
+src-tauri/src/domain/quote.rs:924-948
+src-tauri/src/domain/quote.rs:972-1035
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-125
+TITLE: Quien atiende por defecto
+STATEMENT: >>>
+<p>Ajustes debe permitir capturar quien atiende por defecto. Ese valor se copia al crear cada cotización, de los dos flujos, y se puede cambiar en el alta o después en el paso Cotización.</p>
+<<<
+CRITERIO: >>>
+<p>Dado «  Ana Torres  » guardado en Ajustes, cuando se crea una cotización individual sin indicar quien atiende, entonces la cotización queda con «Ana Torres»; cuando se indica uno en el alta, entonces manda el del alta.</p>
+<<<
+AREA: Ajustes
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/settings.ts:691-697
+src/views/settings.ts:920-925
+src/views/direct_cart.ts:201-205
+src/views/assembly.ts:1233-1253
+src-tauri/src/store.rs:1385-1403
+src-tauri/src/store.rs:4430-4441
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-013
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 11. Requisitos del ciclo de vida de la cotización
+
+[[REQUISITO]]
+UID: RF-126
+TITLE: Estado y vencimiento calculados
+STATEMENT: >>>
+<p>El sistema debe calcular el estado de una cotización de ensamble cada vez que se pregunta, sin guardarlo: vigente, vencida o en fabricación; el archivado es una marca aparte. La fecha de vencimiento depende del tipo: un personalizado caduca a los 15 días naturales del alta y una plantilla el día 1 del mes siguiente (a los 15 días si se crea el último día del mes). Una cotización vence el día de su fecha de vencimiento; en fabricación no vence.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un personalizado creado el 1 de diciembre, cuando se pregunta su estado el 16 de diciembre, entonces es vencida; dada una plantilla creada el 15 de octubre de 2026, entonces su fecha de vencimiento es el 1 de noviembre de 2026; dada una cotización marcada en fabricación con la fecha pasada, entonces su estado es en fabricación.</p>
+<<<
+AREA: Ciclo_de_vida
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/domain/assembly.rs:158-188
+src-tauri/src/domain/assembly.rs:256-271
+src-tauri/src/domain/assembly.rs:1258-1319
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-001
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-002
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-003
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-127
+TITLE: Lista de cotizaciones de ensamble con pestañas
+STATEMENT: >>>
+<p>El sistema debe listar las cotizaciones de ensamble en tres pestañas con su conteo: «Vigentes», «Vencidas» y «Archivadas». Cada fila muestra el folio (o «—»), el tipo (plantilla o personalizado), el cliente o, si no tiene, la referencia, la referencia y quien atiende como subtítulo, y el detalle con el vencimiento; si está vencida, desde cuántos días; si está archivada, la fecha. La lista se recorre con el teclado: las flechas mueven la selección y Enter o espacio eligen. Las pestañas «Vencidas» y «Archivadas» llevan un aviso de qué se puede hacer con sus cotizaciones.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un personalizado vencido hace 3 días con cliente «María López» y referencia «Oficina», cuando se abre la pestaña «Vencidas», entonces la fila dice «personalizado», «María López», «Ref. «Oficina»» y «Vencida el» seguido de la fecha y «hace 3 días».</p>
+<<<
+AREA: Ciclo_de_vida
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:726-771
+src/views/assembly.ts:807-829
+src/views/quote_list.ts:32-43
+src/views/quote_list.ts:110-124
+src/views/quote_list.ts:126-217
+src/views/quote_list.ts:236-257
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-004
+  ROLE: obedece
+- TYPE: Parent
+  VALUE: RN-012
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-128
+TITLE: Buscar en la lista
+STATEMENT: >>>
+<p>La lista de cotizaciones debe poder buscarse por folio, cliente o referencia, sin distinguir mayúsculas ni acentos, dentro de la pestaña abierta. La búsqueda y la pestaña se conservan cuando la lista se repinta.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un cliente «José López», cuando se busca «jose», entonces aparece su cotización; cuando nada coincide, entonces se lee «Nada coincide con «…» en esta pestaña.» con el texto buscado.</p>
+<<<
+AREA: Ciclo_de_vida
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/quote_list.ts:45-48
+src/views/quote_list.ts:69-84
+src/views/quote_list.ts:132-151
+src/views/quote_list.ts:261-269
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-129
+TITLE: Archivar y restaurar una cotización de ensamble
+STATEMENT: >>>
+<p>El sistema debe permitir archivar una cotización de ensamble vencida desde su fila y restaurar una archivada. Archivar no borra nada ni toca la fecha de actualización. Una archivada aparece en su propia pestaña, sale del informe de piezas agotadas de los ensambles vigentes y no se puede confirmar, poner en fabricación, tomar folio ni vender; sí se puede exportar.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una vencida, cuando se pulsa «Archivar», entonces pasa a la pestaña «Archivadas» con la fecha de archivado; dada una archivada con una pieza agotada, cuando se importa una lista, entonces no aparece en el informe de piezas agotadas.</p>
+<<<
+AREA: Ciclo_de_vida
+PRIORIDAD: Media
+ESTADO: Implementado
+RATIONALE: <p>En la interfaz solo se archivan las vencidas, una por una o con «Archivar todas»; una vigente no tiene acción para archivarse, aunque el aviso de borrado lo sugiere. El servidor sí acepta archivar cualquiera.</p>
+FUENTE: >>>
+src/views/assembly.ts:775-805
+src-tauri/src/store.rs:1069-1080
+src-tauri/src/store.rs:4666-4703
+src-tauri/src/store.rs:4771-4809
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-004
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-130
+TITLE: «Archivar todas» las vencidas
+STATEMENT: >>>
+<p>El sistema debe ofrecer, con la pestaña «Vencidas» de los ensambles, el botón «Archivar todas (n)», con confirmación, que archiva de una sola vez todas las cotizaciones personalizadas vencidas que no están archivadas; las plantillas vencidas no se tocan. El botón se deshabilita cuando no hay ninguna.</p>
+<<<
+CRITERIO: >>>
+<p>Dadas dos personalizadas vencidas y una plantilla vencida, cuando se pulsa «Archivar todas (2)» y se confirma, entonces las dos quedan archivadas, la plantilla sigue en «Vencidas» y se lee «Archivadas 2 cotización(es) vencida(s).».</p>
+<<<
+AREA: Ciclo_de_vida
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/quote_list.ts:219-228
+src/views/assembly.ts:815-828
+src-tauri/src/store.rs:1082-1114
+src-tauri/src/store.rs:4705-4737
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-005
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-131
+TITLE: «Nueva desde aquí»
+STATEMENT: >>>
+<p>El sistema debe permitir crear una cotización nueva a partir de otra: copia las partidas con sus marcas de usado y nace personalizada, sin folio, sin confirmar, sin fabricación y sin archivar. Si el origen es un personalizado, hereda cliente y quien atiende y conserva la referencia; si es una plantilla, nace sin cliente y su referencia es el nombre de la plantilla seguido de « (personalizado)». La barra de la nueva dice de dónde viene.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una plantilla «Oficina Básica» con folio «151226-1», cuando se pulsa «Nueva desde aquí», entonces la nueva cotización es personalizada, sin folio y sin cliente, con referencia «Oficina Básica (personalizado)», y su barra dice «basada en: #151226-1 Oficina Básica»; dado un personalizado con cliente, entonces la copia conserva cliente y quien atiende.</p>
+<<<
+AREA: Ciclo_de_vida
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/store.rs:1009-1048
+src-tauri/src/store.rs:2529-2560
+src-tauri/src/store.rs:4044-4097
+src/views/assembly.ts:775-781
+src/views/assembly.ts:1124-1134
+src/views/assembly.ts:884-887
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-014
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-132
+TITLE: Marcar en fabricación
+STATEMENT: >>>
+<p>El sistema debe permitir marcar una cotización como «en fabricación» y quitarle la marca. En fabricación la cotización no vence y se puede vender aunque pase su fecha. Una archivada no se marca; una vencida sí, y con la marca deja de estar vencida.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una vencida, cuando se pulsa «En fabricación», entonces pasa a la pestaña «Vigentes» y su detalle empieza por «En fabricación»; dada una archivada, entonces el botón está deshabilitado y el servidor rechaza marcarla.</p>
+<<<
+AREA: Ciclo_de_vida
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:1136-1153
+src-tauri/src/store.rs:1050-1067
+src-tauri/src/store.rs:4814-4844
+src-tauri/src/domain/assembly.rs:262-271
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-007
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-133
+TITLE: Renovar una plantilla vencida
+STATEMENT: >>>
+<p>El sistema debe permitir renovar solo una plantilla vencida: la re-fecha como recién creada (su vigencia vuelve a contar), le quita la confirmación para volver a confirmarla con los precios nuevos y conserva folio y contenido. En la interfaz la renovación ocurre al empezar «Actualizar»: si al pulsar la plantilla sigue vencida, se renueva y después se actualizan sus precios. Una plantilla vigente o un personalizado no se renuevan; de un personalizado vencido solo se actualizan los precios y sigue sin poder venderse.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una plantilla vencida, cuando se pulsa «Actualizar ahora» en el asistente, entonces vuelve a estar vigente y queda sin confirmar; dada una plantilla vigente, cuando se intenta renovar, entonces se rechaza con «El preensamble sigue vigente: no hace falta renovarlo.»; dado un personalizado vencido, cuando se actualiza, entonces se avisa que no se puede vender y su vencimiento no cambia.</p>
+<<<
+AREA: Ciclo_de_vida
+PRIORIDAD: Alta
+ESTADO: Implementado
+FUENTE: >>>
+src-tauri/src/store.rs:1116-1138
+src-tauri/src/commands.rs:1209-1219
+src-tauri/src/store.rs:3798-3842
+src/views/assembly.ts:926-929
+src/views/assembly.ts:960-978
+src/views/assembly.ts:1066-1072
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-006
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-134
+TITLE: Eliminar una cotización de ensamble
+STATEMENT: >>>
+<p>El sistema debe permitir eliminar una cotización de ensamble con sus partidas después de una confirmación que muestra folio, título y fecha de alta y avisa que no se puede recuperar. Una cotización con nota de venta emitida no se puede eliminar.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una cotización sin nota, cuando se pulsa «Eliminar» y se confirma con «Eliminar cotización», entonces desaparece de la lista; dada una con nota emitida, cuando se confirma su eliminación, entonces el servidor rechaza con «Esta cotización ya tiene nota de venta emitida y no se puede borrar.».</p>
+<<<
+AREA: Ciclo_de_vida
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:785-796
+src/views/assembly.ts:1201-1218
+src-tauri/src/store.rs:1339-1354
+src-tauri/src/store.rs:4739-4766
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-015
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-135
+TITLE: Botones deshabilitados según el estado
+STATEMENT: >>>
+<p>Los botones de la barra de la cotización y de su hoja deben anticipar lo que el servidor rechaza: «Confirmar» se deshabilita en una vencida o archivada, «En fabricación» en una archivada y el botón del folio en una vencida o archivada, de los dos flujos. Cada botón explica el motivo.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una vencida, cuando se ve su barra, entonces «Confirmar» está deshabilitado con «Está vencida: genera una nueva desde aquí para venderla»; dada una archivada, entonces «Confirmar» y «En fabricación» están deshabilitados con «Está archivada: restáurala para usarla».</p>
+<<<
+AREA: Ciclo_de_vida
+PRIORIDAD: Media
+ESTADO: Implementado
+FUENTE: >>>
+src/views/assembly.ts:1100-1112
+src/views/assembly.ts:1136-1144
+src/views/quote.ts:265-274
+src/views/direct_quote_view.ts:150-157
+<<<
+
+[[/REQUISITO]]
+
+[[REQUISITO]]
+UID: RF-136
+TITLE: «Usarlo como cliente»
+STATEMENT: >>>
+<p>En la hoja de una cotización personalizada sin cliente que conserva su nombre anterior como referencia, el sistema debe ofrecer usar ese nombre como cliente; al aceptar, el nombre pasa a Cliente y la referencia queda vacía.</p>
+<<<
+CRITERIO: >>>
+<p>Dada una personalizada sin cliente y con referencia «María López», cuando se pulsa «Usarlo como cliente», entonces la hoja se vuelve a generar con «Para: María López» y la referencia queda vacía.</p>
+<<<
+AREA: Ciclo_de_vida
+PRIORIDAD: Baja
+ESTADO: Implementado
+FUENTE: >>>
+src/views/quote.ts:241-263
+src-tauri/src/store.rs:1292-1305
+src-tauri/src/store.rs:1323-1337
+<<<
+RELATIONS:
+- TYPE: Parent
+  VALUE: RN-013
+  ROLE: obedece
+
+[[/REQUISITO]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 12. Requisitos conocidos, no implementados o parciales
+
+[TEXT]
+STATEMENT: >>>
+<p>En esta sección vive el único requisito pedido que hoy no se puede ejercitar (RF-137). Los demás casos parciales o con diferencias conocidas están marcados en su propia sección con <code>ESTADO: Parcial</code> o con una nota en <code>RATIONALE</code>; la tabla 3 los reúne. Se documenta el código tal como está: ninguna de estas diferencias es una decisión nueva.</p>
+<table>
+<thead>
+<tr><th>Requisito</th><th>Qué se pidió</th><th>Qué hace hoy el código</th></tr>
+</thead>
+<tbody>
+<tr><td>[LINK: RF-137]</td><td>La hoja de una cotización de ensamble con solo periféricos.</td><td>El servidor resuelve esa variante, pero el ensamble no pasa la validación y no se puede confirmar.</td></tr>
+<tr><td>[LINK: RF-028]</td><td>Borrar un producto capturado a mano que no usan las cotizaciones.</td><td>El servidor lo hace y lo rechaza si alguna cotización lo usa; la interfaz no tiene botón.</td></tr>
+<tr><td>[LINK: RF-065]</td><td>Marcar o desmarcar a mano una partida del carrito como usada.</td><td>La marca automática para productos dados de alta como usados funciona; el comando de la marca a mano no tiene control en la vista.</td></tr>
+<tr><td>[LINK: RF-070]</td><td>Archivar una cotización individual.</td><td>El servidor archiva y restaura; la interfaz solo ofrece «Restaurar».</td></tr>
+<tr><td>[LINK: RF-108]</td><td>Consultar las notas de venta emitidas.</td><td>Se conservan y se recargan; no hay listado en la interfaz.</td></tr>
+<tr><td>[LINK: RF-129]</td><td>Archivar una cotización de ensamble.</td><td>Solo las vencidas tienen la acción; el aviso de borrado sugiere archivar también a las vigentes.</td></tr>
+<tr><td>[LINK: RF-076]</td><td>Que «Vence:» de la hoja coincida con la vigencia de la cotización.</td><td>Siempre imprime la emisión más 15 días.</td></tr>
+<tr><td>[LINK: RF-106]</td><td>Que la garantía de la nota de venta coincida con la de la hoja.</td><td>Las leyendas de la nota son fijas: un año. Diferencia declarada fuera de alcance por el usuario.</td></tr>
+<tr><td>[LINK: RF-074]</td><td>Que el servidor exija las condiciones de la hoja.</td><td>La confirmación, el cliente y el estado los revisa solo la vista.</td></tr>
+<tr><td>[LINK: RF-094]</td><td>Que el servidor impida exportar lo que la vista bloquea.</td><td>La restricción vive solo en la interfaz.</td></tr>
+<tr><td>[LINK: RF-102]</td><td>Que el número de nota de venta no se pierda.</td><td>Pedir otro número deja el anterior sin usar.</td></tr>
+<tr><td>[LINK: RF-114]</td><td>Que «Guardar» en Ajustes sea todo o nada.</td><td>Guarda los módulos primero; si los pagos fallan, los módulos quedan guardados.</td></tr>
+</tbody>
+</table>
+<p><em>Tabla 3. Requisitos parciales y diferencias conocidas.</em></p>
+<<<
+
+[[REQUISITO]]
+UID: RF-137
+TITLE: Hoja de una cotización de ensamble con solo periféricos
+STATEMENT: >>>
+<p>Se pidió que la hoja de cotización tuviera una variante para un equipo con solo periféricos (por ejemplo, un monitor): sin la fila del sistema operativo ni los bloques de equipo completo, en una página. El sistema debe poder generarla desde el flujo de cotización de ensamble.</p>
+<p>Hoy el servidor ya resuelve esa variante para un ensamble sin procesador y la vista omite la fila del sistema operativo, pero la validación exige procesador, tarjeta madre, RAM, almacenamiento y gabinete, y la hoja solo se genera para un ensamble confirmado: no hay manera de llegar a esa hoja por el flujo de ensamble.</p>
+<<<
+CRITERIO: >>>
+<p>Dado un ensamble con solo un monitor, cuando se intenta confirmar, entonces falla con «Falta el procesador.», «Falta la tarjeta madre.», «Falta la memoria RAM.», «Falta el dispositivo de almacenamiento (SSD o HDD).» y «Falta el gabinete.», y el paso Cotización no muestra hoja.</p>
+<<<
+AREA: Hoja_y_exportacion
+PRIORIDAD: Baja
+ESTADO: Parcial
+RATIONALE: <p>La venta de periféricos sin equipo se resuelve hoy por el flujo de venta individual, cuya hoja sí es de la variante de productos sueltos.</p>
+FUENTE: >>>
+docs/propuestas/cotizacion.html:204-209
+src-tauri/src/domain/assembly.rs:563-575
+src-tauri/src/commands.rs:1379-1390
+src/views/quote.ts:61-64
+src/views/quote.ts:117
+<<<
+
+[[/REQUISITO]]
+
+[[/SECTION]]
