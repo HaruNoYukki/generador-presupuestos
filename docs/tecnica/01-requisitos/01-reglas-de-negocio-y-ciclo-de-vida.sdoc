@@ -1,0 +1,1136 @@
+[DOCUMENT]
+MID: reglas
+TITLE: Reglas de negocio y ciclo de vida de la cotización
+UID: DOC-RN
+OPTIONS:
+  MARKUP: HTML
+
+[GRAMMAR]
+IMPORT_FROM_FILE: @g
+
+[[SECTION]]
+TITLE: 1. Qué contiene este documento
+
+[TEXT]
+STATEMENT: >>>
+<p>Aquí están, dichas una sola vez, las reglas que la aplicación cumple hoy. Cada una trae su referencia al código y, cuando existe, un ejemplo numérico copiado de una prueba del repositorio. Los demás documentos no las repiten: cada requisito solo dice a qué regla obedece.</p>
+<p>Todo se comprobó en el código de <code>db55f5c</code>. Cuando una regla depende de un ajuste, se dice cuál y cuál es su valor de fábrica. Los términos son los del [LINK: DOC-GLO]. Las dos figuras de este documento dibujan el ciclo de vida: la figura 1 el de la cotización de ensamble y la figura 2 el de la cotización individual.</p>
+<<<
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 2. Ciclo de vida de la cotización de ensamble
+
+[TEXT]
+STATEMENT: >>>
+<p>El código guarda tres datos que deciden el estado de una cotización de ensamble y ninguno se deriva de los otros: la <strong>fecha de alta</strong> (que fija la caducidad según el tipo), la marca <strong>en fabricación</strong> y la fecha de <strong>archivado</strong>. El estado (<code>QuoteStatus</code>) solo tiene tres valores —vigente, en fabricación y caducada— y se calcula cada vez que se pregunta: primero manda la marca de fabricación y después la fecha. Archivada no es un estado: es una marca aparte que convive con cualquiera de los tres.</p>
+<p>Tres marcas más no cambian el estado: el <strong>folio</strong> (<code>quote_number</code>), la <strong>confirmación</strong> (<code>confirmed_at</code>) y la <strong>nota de venta</strong> emitida. Se ven en el diagrama como transiciones que regresan al mismo estado.</p>
+<pre class="mermaid">
+stateDiagram-v2
+    state "Vigente" as V
+    state "En fabricación" as F
+    state "Caducada" as C
+    state "Archivada" as A
+    state "Con nota de venta" as N
+    state "Eliminada" as X
+    [*] --> V: alta de preensamble o personalizado
+    V --> V: asignar folio, confirmar o exportar
+    V --> F: marcar en fabricación
+    F --> V: quitar fabricación
+    V --> C: llega la fecha de caducidad
+    C --> F: marcar en fabricación
+    C --> V: renovar (solo preensamble)
+    V --> N: nota de venta
+    F --> N: nota de venta
+    N --> N: archivar o restaurar
+    V --> A: archivar
+    C --> A: archivar
+    F --> A: archivar
+    A --> V: restaurar
+    A --> C: restaurar
+    A --> F: restaurar
+    V --> X: eliminar
+    F --> X: eliminar
+    C --> X: eliminar
+    A --> X: eliminar
+</pre>
+<p><em>Figura 1. Estados de la cotización de ensamble. «Con nota de venta» y «Archivada» son marcas que no cambian el estado: al restaurar, la cotización vuelve al estado que le dan su fecha y su marca de fabricación.</em></p>
+<p>La tabla 1 dice qué permite cada acción en cada estado. «Sí» y «No» son lo que hace el código; cuando la interfaz es más estricta que el backend, se dice.</p>
+<table>
+<thead>
+<tr><th>Acción</th><th>Vigente</th><th>En fabricación</th><th>Caducada</th><th>Archivada</th></tr>
+</thead>
+<tbody>
+<tr><td>Confirmar</td><td>Sí, si la validación no tiene errores</td><td>Sí, igual</td><td>No</td><td>No</td></tr>
+<tr><td>Asignar folio</td><td>Sí</td><td>Sí</td><td>No</td><td>No</td></tr>
+<tr><td>Exportar la hoja</td><td>Sí, con cliente capturado</td><td>Sí, igual</td><td>No: solo lo impide la interfaz</td><td>Sí, con cliente capturado</td></tr>
+<tr><td>Editar partidas</td><td>Sí</td><td>Sí</td><td>Sí</td><td>Sí</td></tr>
+<tr><td>Marcar o quitar «En fabricación»</td><td>Sí</td><td>Sí</td><td>Sí: al marcarla deja de estar caducada</td><td>No</td></tr>
+<tr><td>Emitir nota de venta</td><td>Sí, sin piezas agotadas</td><td>Sí, sin piezas agotadas</td><td>No</td><td>No</td></tr>
+<tr><td>Archivar</td><td colspan="3">El backend lo acepta en cualquier estado; la interfaz solo lo ofrece para las caducadas</td><td>—</td></tr>
+<tr><td>Restaurar</td><td>—</td><td>—</td><td>—</td><td>Sí: vuelve al estado de sus fechas y su marca de fabricación</td></tr>
+<tr><td>Renovar</td><td>No: sigue vigente</td><td>No: no está caducada</td><td>Sí, solo preensamble</td><td>Sí en el backend: no revisa la marca</td></tr>
+<tr><td>Eliminar</td><td>Sí, si no tiene nota de venta</td><td>Sí, igual</td><td>Sí, igual</td><td>Sí, igual</td></tr>
+<tr><td>«Nueva desde aquí»</td><td>Sí</td><td>Sí</td><td>Sí</td><td>Sí</td></tr>
+</tbody>
+</table>
+<p><em>Tabla 1. Acción por estado en la cotización de ensamble.</em></p>
+<<<
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 3. Ciclo de vida de la cotización individual
+
+[TEXT]
+STATEMENT: >>>
+<p>La cotización individual es más simple: no caduca, no se confirma y no se marca en fabricación. Solo tiene dos marcas, el <strong>folio</strong> y la <strong>nota de venta</strong>, y una fecha de <strong>archivado</strong>. Nace vigente y así se queda hasta que se archiva o se borra.</p>
+<pre class="mermaid">
+stateDiagram-v2
+    state "Vigente" as V
+    state "Archivada" as A
+    state "Con nota de venta" as N
+    state "Eliminada" as X
+    [*] --> V: alta con carrito
+    V --> V: asignar folio o exportar
+    V --> N: nota de venta
+    V --> A: archivar
+    N --> A: archivar
+    A --> V: restaurar
+    A --> N: restaurar
+    V --> X: eliminar
+    A --> X: eliminar
+</pre>
+<p><em>Figura 2. Estados de la cotización individual. No caduca: la fecha de alta no interviene.</em></p>
+<table>
+<thead>
+<tr><th>Acción</th><th>Vigente</th><th>Archivada</th></tr>
+</thead>
+<tbody>
+<tr><td>Asignar folio</td><td>Sí</td><td>No</td></tr>
+<tr><td>Exportar la hoja</td><td>Sí, con cliente capturado</td><td>Sí, con cliente capturado</td></tr>
+<tr><td>Editar el carrito</td><td>Sí</td><td>Sí</td></tr>
+<tr><td>Emitir nota de venta</td><td>Sí</td><td>No</td></tr>
+<tr><td>Archivar</td><td>Sí en el backend; la interfaz no ofrece cómo</td><td>—</td></tr>
+<tr><td>Restaurar</td><td>—</td><td>Sí</td></tr>
+<tr><td>Eliminar</td><td>Sí, si no tiene nota de venta</td><td>Sí, si no tiene nota de venta</td></tr>
+</tbody>
+</table>
+<p><em>Tabla 2. Acción por estado en la cotización individual.</em></p>
+<p>Las referencias de las dos tablas están en las reglas de las secciones 4 a 7, cada una con la suya.</p>
+<<<
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 4. Vigencias
+
+[[REGLA]]
+UID: RN-001
+TITLE: El preensamble caduca el día 1 del mes siguiente
+STATEMENT: >>>
+<p>Un preensamble caduca el primer día del mes siguiente al de su alta. Si se crea el último día del mes, caduca a los 15 días naturales, para que no le quede menos de un día de vigencia. La fecha se calcula desde <code>created_at</code> cada vez que se pregunta; no se guarda.</p>
+<p><strong>Ejemplo (prueba):</strong> creada el 15 de octubre de 2026 caduca el 1 de noviembre de 2026; creada el 5 de diciembre caduca el 1 de enero de 2027; creada el 31 de octubre caduca el 15 de noviembre; creada el 28 de febrero de 2027 caduca el 15 de marzo.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/assembly.rs:169-188
+src-tauri/src/domain/assembly.rs:1258-1287
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-002
+TITLE: El personalizado caduca a los 15 días naturales del alta
+STATEMENT: >>>
+<p>Un personalizado caduca quince días naturales después de su alta (<code>VIGENCIA_DIAS</code>).</p>
+<p><strong>Ejemplo (prueba):</strong> creado el 15 de octubre de 2026 caduca el 30 de octubre de 2026.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/assembly.rs:164-171
+src-tauri/src/domain/assembly.rs:1290-1296
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-003
+TITLE: Caducada desde el día de la caducidad; en fabricación no caduca; las individuales no vencen
+STATEMENT: >>>
+<p>Una cotización de ensamble está <strong>caducada</strong> desde el día de su fecha de caducidad, inclusive. La marca <strong>en fabricación</strong> manda sobre la fecha: mientras esté puesta, el estado es «En fabricación» por muchos días que pasen. La cotización individual no tiene fecha de caducidad ni estado: no vence.</p>
+<p><strong>Ejemplo (prueba):</strong> un preensamble creado el 15 de octubre de 2026 está vigente el 31 de octubre y caducado el 1 de noviembre. El 2 de noviembre ya no puede vender; el 20 de octubre sí. Marcada en fabricación, el 31 de diciembre sigue «En fabricación» y el 1 de mayo de 2027 todavía puede vender.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/assembly.rs:262-276
+src-tauri/src/domain/assembly.rs:1299-1318
+src-tauri/src/domain/direct_quote.rs:25-48
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-004
+TITLE: Archivar es una marca aparte que no borra nada
+STATEMENT: >>>
+<p>Archivar solo pone la fecha <code>archived_at</code>. No toca <code>updated_at</code>, así que al restaurar la cotización no salta al inicio de la lista. Conserva su folio y su confirmación. Sale de la lista principal y de los avisos de piezas agotadas; si se pide la lista con archivadas, vuelve a aparecer.</p>
+<p><strong>Ejemplo (prueba):</strong> con folio y confirmación, una cotización archivada deja la lista principal en 0 renglones y la lista completa en 1; restaurada, la lista principal vuelve a 1 y la cotización conserva folio y confirmación.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:1069-1080
+src-tauri/src/store.rs:1521-1536
+src-tauri/src/store.rs:4666-4700
+src-tauri/src/commands.rs:466-479
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-005
+TITLE: «Archivar todas» solo toma personalizadas caducadas
+STATEMENT: >>>
+<p>«Archivar todas las vencidas» archiva únicamente las cotizaciones <strong>personalizadas</strong> que están caducadas y no archivadas. No toca plantillas caducadas (se renuevan con «Actualizar»), ni vigentes, ni las que están en fabricación aunque su fecha ya haya pasado. La interfaz pide confirmación y muestra cuántas archivará; el botón se deshabilita cuando no hay ninguna.</p>
+<p><strong>Ejemplo (prueba):</strong> con un personalizado caducado, una plantilla caducada, una cotización vigente y una en fabricación con 60 días de antigüedad, la primera corrida archiva 1 y la segunda 0.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:1082-1114
+src-tauri/src/store.rs:4702-4734
+src/views/quote_list.ts:219-228
+src/views/assembly.ts:815-828
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-006
+TITLE: Solo se renueva un preensamble caducado
+STATEMENT: >>>
+<p>Renovar («Actualizar» sobre una plantilla caducada) vuelve a poner <code>created_at</code> en hoy, de modo que la vigencia se recalcula, y limpia la confirmación porque los precios cambiaron y hay que confirmar de nuevo. Conserva el folio y las partidas. Un preensamble vigente se rechaza con «El preensamble sigue vigente: no hace falta renovarlo.» y un personalizado con «Solo los preensambles se renuevan; un personalizado caducado no se vende — genera uno nuevo.». El código no revisa la marca de archivado.</p>
+<p><strong>Ejemplo (prueba):</strong> una plantilla con 30 días de antigüedad y confirmada está caducada; renovada queda vigente, sin confirmación y con el mismo folio.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:1116-1138
+src-tauri/src/store.rs:3798-3842
+src/views/assembly.ts:965-977
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-007
+TITLE: Una archivada no se marca en fabricación; una caducada sí
+STATEMENT: >>>
+<p>Marcar o quitar «En fabricación» se rechaza si la cotización está archivada: «La cotización … está archivada: restáurala para usarla.». Una caducada sí se puede marcar, y con ello deja de estar caducada (obedece la regla RN-003). La interfaz deshabilita el botón solo en las archivadas.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:1050-1067
+src-tauri/src/store.rs:4811-4841
+src/views/assembly.ts:1136-1153
+<<<
+
+[[/REGLA]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 5. Folios y exportación
+
+[[REGLA]]
+UID: RN-008
+TITLE: El folio de cotización es DDMMAA-N y su contador lo comparten los dos flujos
+STATEMENT: >>>
+<p>El folio se arma con día, mes y año de dos cifras, un guion y un consecutivo que reinicia cada día. El contador es el mismo para la cotización de ensamble y la individual: un folio no se repite entre los dos flujos. El contador se guarda en la base al momento de sacarlo, así que sobrevive cerrar la aplicación.</p>
+<p><strong>Ejemplo (prueba):</strong> en un día sin folios, el primero termina en <code>-1</code> y el segundo en <code>-2</code>; tras recargar la base, el siguiente es <code>-3</code>. Un ensamble y una individual en ese orden toman <code>-1</code> y <code>-2</code>.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:1554-1562
+src-tauri/src/store.rs:1496-1519
+src-tauri/src/store.rs:2340-2358
+src-tauri/src/store.rs:4363-4369
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-009
+TITLE: El número de nota de venta es DDMMAAAA-N y lleva su propio contador
+STATEMENT: >>>
+<p>La nota de venta tiene número propio: día, mes y año de cuatro cifras, un guion y un consecutivo diario. Es independiente del contador de cotizaciones y también persiste.</p>
+<p><strong>Ejemplo (prueba):</strong> las dos primeras notas del día terminan en <code>-1</code> y <code>-2</code>; tras recargar la base, la siguiente es <code>-3</code>.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:1564-1572
+src-tauri/src/store.rs:2363-2393
+src-tauri/src/domain/sale.rs:1-2
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-010
+TITLE: El folio se pide a propósito y un rechazo no quema folios
+STATEMENT: >>>
+<p>Una cotización nace sin folio. El folio se asigna al pulsar «Asignar número de cotización»; el código revisa <strong>antes</strong> de sacar el número que la cotización se pueda vender (no archivada ni caducada), así que un rechazo no avanza el contador. Volver a pulsar («asignar otro») saca un folio nuevo y reemplaza el anterior. Sin folio, la hoja se exporta igual y el archivo se llama «Cotizacion-borrador».</p>
+<p><strong>Ejemplo (prueba):</strong> tras rechazar el folio de una archivada y de una caducada, la primera cotización vigente obtiene el que termina en <code>-1</code>.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:1253-1287
+src-tauri/src/store.rs:1498-1519
+src-tauri/src/store.rs:4768-4809
+src/views/quote.ts:265-287
+src/views/quote.ts:301-304
+src/views/direct_quote_view.ts:150-175
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-011
+TITLE: La hoja se exporta con cliente capturado; una caducada no se exporta y una archivada sí
+STATEMENT: >>>
+<p>Sin cliente no hay hoja que entregar: los botones de exportar se deshabilitan hasta capturarlo. Una cotización de ensamble caducada tampoco se exporta, porque imprimiría una vigencia fresca sobre precios que ya no se honran; las archivadas sí se exportan. Para la individual solo cuenta el cliente. Lo del caducado lo decide la interfaz: el comando que arma los datos de la hoja no revisa el estado.</p>
+<<<
+FUENTE: >>>
+src/views/quote.ts:68-73
+src/views/quote.ts:289-318
+src/views/direct_quote_view.ts:170-192
+src-tauri/src/commands.rs:1408-1416
+<<<
+
+[[/REGLA]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 6. Alta, copia y borrado
+
+[[REGLA]]
+UID: RN-012
+TITLE: La referencia es obligatoria solo en una plantilla
+STATEMENT: >>>
+<p>La referencia (<code>name</code>) es cómo encontrar la cotización en la lista; no se imprime. En una plantilla no puede quedar vacía, ni al crearla ni al renombrarla: «La plantilla necesita un nombre.». En un personalizado sí puede quedar vacía, y entonces la lista muestra el cliente como título. Los espacios sobrantes se recortan en ambos casos.</p>
+<p><strong>Ejemplo (prueba):</strong> <code>«  Para María  »</code> se guarda como <code>Para María</code>; <code>«  »</code> en un personalizado se guarda como cadena vacía, y en una plantilla se rechaza.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:990-1000
+src-tauri/src/store.rs:1292-1305
+src-tauri/src/store.rs:4011-4039
+src-tauri/src/store.rs:4099-4118
+src/views/assembly.ts:744
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-013
+TITLE: Cliente y atiende se recortan; vacío equivale a ninguno
+STATEMENT: >>>
+<p>El cliente (<code>client_name</code>) y quien atiende (<code>attended_by</code>) se guardan sin espacios sobrantes, y un texto vacío o de puro espacios equivale a «sin dato». Las plantillas nacen sin cliente. Al crear una cotización sin atender, se copia el «Atiende por defecto» de Ajustes; uno capturado a propósito manda sobre ese valor. En la venta individual lo hace el backend; en el ensamble, la interfaz, que rellena el campo del alta con ese valor.</p>
+<p><strong>Ejemplo (prueba):</strong> <code>«  María López »</code> queda <code>María López</code> y <code>«   »</code> queda sin cliente. En la venta individual, con «Ana Torres» en Ajustes, un alta sin atender guarda «Ana Torres» y otra con «Beto» guarda «Beto».</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/assembly.rs:346-361
+src-tauri/src/domain/direct_quote.rs:50-55
+src-tauri/src/store.rs:990-1007
+src-tauri/src/store.rs:4430-4441
+src/views/assembly.ts:1252
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-014
+TITLE: «Nueva desde aquí» copia las partidas y nace limpia
+STATEMENT: >>>
+<p>La copia hereda las partidas con sus marcas de usado y quien atiende, y nace como <strong>personalizado</strong> sin folio, sin confirmación, sin fabricación y sin archivar. Copiada desde una plantilla, nace sin cliente y su referencia es «{nombre} (personalizado)»; copiada de un personalizado, hereda el cliente y conserva la misma referencia. El sufijo no se apila al volver a copiar. Se puede copiar en cualquier estado, también desde la pestaña de vencidas.</p>
+<p><strong>Ejemplo (prueba):</strong> la plantilla «Gamer» produce «Gamer (personalizado)» sin cliente y con el mismo atiende; copiar la copia vuelve a dar «Gamer (personalizado)». El personalizado «PC diseño» para María produce una copia con el mismo nombre, el mismo cliente y el mismo atiende, sin folio ni confirmación.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:1009-1048
+src-tauri/src/store.rs:4041-4094
+src/views/assembly.ts:775-781
+src/views/assembly.ts:1124-1134
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-015
+TITLE: Borrar se confirma y se bloquea si hay nota de venta
+STATEMENT: >>>
+<p>Borrar quita la cotización con sus partidas o su carrito. La interfaz pide confirmación con el folio, el título o el cliente y la fecha de alta, y advierte que no se puede recuperar. Una cotización con nota de venta emitida no se borra: «Esta cotización ya tiene nota de venta emitida y no se puede borrar.». En el flujo individual el botón avisa desde antes que no se puede borrar.</p>
+<p><strong>Ejemplo (prueba):</strong> con nota emitida, borrar falla y la cotización sigue en la lista; sin nota, borrar devuelve <code>true</code> y la cotización ya no aparece.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:1339-1354
+src-tauri/src/store.rs:1538-1552
+src-tauri/src/store.rs:4736-4766
+src-tauri/src/store.rs:4406-4428
+src/views/assembly.ts:1201-1218
+src/views/direct_cart.ts:241-262
+<<<
+
+[[/REGLA]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 7. Ensamble: slots y mínimos
+
+[[REGLA]]
+UID: RN-016
+TITLE: Cada slot acepta solo ciertos tipos de componente
+STATEMENT: >>>
+<p>Un ensamble tiene catorce slots y cada uno acepta ciertos tipos de componente. Procesador, tarjeta madre, memoria RAM, almacenamiento, fuente de poder, gabinete, tarjeta de video, monitor y tarjeta de expansión aceptan su propio tipo; enfriamiento acepta enfriadores de aire o líquidos; software acepta software. Teclado y mouse aceptan el suyo o un <strong>kit teclado+mouse</strong>, que llena cualquiera de los dos. Extras acepta cualquier producto (regla RN-019).</p>
+<p>Un tipo que no corresponde se rechaza al capturar la partida, y si ya estaba guardado la validación lo marca con el error <code>wrong_kind</code>.</p>
+<p><strong>Ejemplo (prueba):</strong> poner una memoria en el slot de procesador falla; un kit teclado+mouse en el slot de teclado deja ese slot cubierto.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/assembly.rs:27-123
+src-tauri/src/domain/assembly.rs:281-296
+src-tauri/src/domain/assembly.rs:500-515
+src-tauri/src/domain/assembly.rs:1165-1170
+src-tauri/src/domain/assembly.rs:1233-1240
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-017
+TITLE: Un ensamble válido necesita cinco piezas
+STATEMENT: >>>
+<p>Para que un ensamble sea válido necesita cinco piezas, una por lo menos en cada uno de estos slots: procesador, tarjeta madre, memoria RAM, almacenamiento (SSD o HDD) y gabinete. Cada una que falta es un error: <code>missing_cpu</code>, <code>missing_motherboard</code>, <code>missing_ram</code>, <code>missing_storage</code> y <code>missing_case</code>. A eso se suman la fuente de poder (regla RN-024) y el enfriamiento (regla RN-025).</p>
+<p><strong>Ejemplo (prueba):</strong> un ensamble vacío reporta los siete errores: los cinco anteriores, <code>missing_psu</code> y <code>missing_cooling</code>.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/assembly.rs:563-575
+src-tauri/src/domain/assembly.rs:873-892
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-018
+TITLE: El resto es opcional; cuatro slots admiten una sola unidad
+STATEMENT: >>>
+<p>Tarjeta de video, monitor, teclado, mouse, tarjetas de expansión y software son opcionales: que falten no es un error. Procesador, tarjeta madre, fuente de poder y gabinete admiten una sola unidad; con más de una, la validación avisa con <code>multiple_single_slot</code>, pero el ensamble sigue siendo válido. Los otros ocho slots —memoria RAM, almacenamiento, enfriamiento, tarjeta de video, monitor, expansión, software y extras— admiten varias.</p>
+<p><strong>Ejemplo (prueba):</strong> un ensamble con las cinco piezas, fuente dedicada y procesador con disipador, sin tarjeta de video, monitor, teclado, mouse ni expansiones, es válido y no reporta ningún faltante.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/assembly.rs:64-77
+src-tauri/src/domain/assembly.rs:550-560
+src-tauri/src/domain/assembly.rs:1243-1255
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-019
+TITLE: Los extras no sustituyen las piezas ni disparan la compatibilidad
+STATEMENT: >>>
+<p>El slot de extras admite cualquier producto y varias partidas. No cuenta para los mínimos: un ensamble de solo extras sigue inválido con sus cinco faltantes. Tampoco entra en las reglas de compatibilidad: un segundo procesador con otro socket puesto como extra no es un error, porque no es pieza del equipo. Su existencia rige por la regla de la venta individual (regla RN-027).</p>
+<p><strong>Ejemplo (prueba):</strong> un accesorio con existencia de ensamble 0 y de venta 3 admite 3 unidades y el ensamble sigue válido; con 4 da el error <code>out_of_stock</code> con el texto «Sin existencia para venta».</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/assembly.rs:99-100
+src-tauri/src/domain/assembly.rs:913-1023
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-020
+TITLE: Cambiar la cantidad no mueve la partida; la marca de usado es de la partida
+STATEMENT: >>>
+<p>Cambiar la cantidad de una partida la actualiza en su lugar: no la recorre al final, así los extras salen en la hoja en su orden de alta. Cantidad cero la quita; volver a agregarla la pone al final. La marca de <strong>usado</strong> pertenece a la partida: sobrevive al cambio de cantidad y se pierde si se quita la partida y se vuelve a poner. Una partida nueva de un producto dado de alta como usado nace marcada, y la validación lo reporta como información (<code>used_component</code>), no como error. El carrito de la venta individual se comporta igual.</p>
+<p><strong>Ejemplo (prueba):</strong> con los extras A, B y C, subir A a 2 deja el orden A, B, C con 4 unidades en total; quitar B deja A, C; volver a agregar B deja A, C, B.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/assembly.rs:298-320
+src-tauri/src/domain/assembly.rs:523-528
+src-tauri/src/domain/assembly.rs:1028-1052
+src-tauri/src/domain/assembly.rs:1204-1220
+src-tauri/src/store.rs:1722-1726
+src-tauri/src/store.rs:1431-1439
+src-tauri/src/domain/direct_quote.rs:152-175
+<<<
+
+[[/REGLA]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 8. Compatibilidad
+
+[[REGLA]]
+UID: RN-021
+TITLE: Socket y DDR que no coinciden son errores
+STATEMENT: >>>
+<p>Si el procesador y la tarjeta madre declaran socket y no es el mismo, es el error <code>socket_mismatch</code>. Si la tarjeta madre declara un DDR y una memoria declara otro, es el error <code>ddr_mismatch</code>, uno por cada memoria. Cuando alguno de los dos no declara el dato no se compara. Solo se comparan el primer procesador y la primera tarjeta madre del ensamble.</p>
+<p><strong>Ejemplo (prueba):</strong> un procesador AM5 con una tarjeta madre AM4 da <code>socket_mismatch</code> de severidad error; una memoria DDR5 con una tarjeta madre DDR4 da <code>ddr_mismatch</code>, también error.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/assembly.rs:603-646
+src-tauri/src/domain/assembly.rs:1321-1354
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-022
+TITLE: Factor de forma: error con los dos datos, aviso si falta alguno
+STATEMENT: >>>
+<p>Con el factor de forma del gabinete y el de la tarjeta madre se puede decidir. Un gabinete ATX admite las tres placas; uno MICRO ATX no admite una placa ATX; uno MINI ITX solo admite MINI ITX; cualquier otro valor de gabinete se da por compatible. Si la placa no cabe es el error <code>form_factor_mismatch</code>. Si falta el dato de alguno no se puede afirmar nada: es el aviso <code>case_compatibility_unknown</code>, que pide revisar a mano, y el ensamble sigue siendo válido.</p>
+<p><strong>Ejemplo (prueba):</strong> un gabinete sin factor de forma declarado produce el aviso <code>case_compatibility_unknown</code> de severidad advertencia.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/assembly.rs:648-677
+src-tauri/src/domain/assembly.rs:1340-1353
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-023
+TITLE: La memoria SODIMM no entra en los slots de equipo
+STATEMENT: >>>
+<p>La memoria SODIMM es para laptop y queda fuera del ensamble de escritorio. Al capturar la partida se rechaza; si ya estaba guardada, la validación la marca con el error <code>sodimm_not_supported</code>. La regla es de los slots de equipo: como <strong>extra</strong> sí entra, porque se vende y no se arma. La memoria DIMM de escritorio se admite.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/assembly.rs:288-290
+src-tauri/src/domain/assembly.rs:397-400
+src-tauri/src/domain/assembly.rs:516-522
+src-tauri/src/domain/assembly.rs:945-961
+src-tauri/src/domain/assembly.rs:1173-1201
+<<<
+
+[[/REGLA]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 9. Fuente de poder y enfriamiento
+
+[[REGLA]]
+UID: RN-024
+TITLE: La fuente de poder es dedicada o la del gabinete
+STATEMENT: >>>
+<p>La fuente de poder queda cubierta de dos maneras: con una fuente dedicada en su slot, o con un gabinete que incluye fuente. Si están las dos, manda la dedicada y la incluida se descarta con el aviso informativo <code>psu_discarded</code>. Si solo está el gabinete con fuente, el informe lo registra como cubierta por el gabinete (<code>psu_from_case</code>). Si no hay ninguna, es el error <code>missing_psu</code>: «agrega una dedicada o elige un gabinete que la incluya».</p>
+<p><strong>Ejemplo (prueba):</strong> un gabinete que incluye una fuente de 600 W y ninguna fuente dedicada deja el ensamble válido, con la cobertura «incluida en el gabinete» y el detalle «600W».</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/assembly.rs:680-719
+src-tauri/src/domain/assembly.rs:1103-1130
+src-tauri/src/domain/component.rs:348-357
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-025
+TITLE: Hace falta enfriamiento si el procesador no trae disipador
+STATEMENT: >>>
+<p>Si todos los procesadores traen disipador, el enfriamiento adicional es opcional: con uno puesto, el informe lo señala con <code>cooling_optional</code>. Si alguno no lo trae, hace falta un enfriador de aire o líquido en su slot; sin él es el error <code>missing_cooling</code>. Un procesador cuyo dato de disipador se desconoce se trata como si no lo trajera, para no presupuestar un equipo sin enfriamiento.</p>
+<p><strong>Ejemplo (prueba):</strong> con un procesador sin disipador y fuente dedicada el ensamble no es válido por <code>missing_cooling</code>; agregando un enfriador líquido queda válido.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/assembly.rs:721-773
+src-tauri/src/domain/assembly.rs:1133-1162
+<<<
+
+[[/REGLA]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 10. Existencia
+
+[[REGLA]]
+UID: RN-026
+TITLE: Regla de ensamble: la oferta fijada en la partida o la suma de todas
+STATEMENT: >>>
+<p>La existencia que rige una partida del equipo es la que sirve para <strong>ensamblar</strong>. Si la partida fijó un proveedor, cuenta solo la oferta de ese proveedor, y cero si no la tiene. Si no fijó ninguno, cuenta la suma de todas sus ofertas. Pedir más de esa cantidad es el error <code>out_of_stock</code>.</p>
+<p><strong>Ejemplo (prueba):</strong> una fuente con existencia total 0 da <code>out_of_stock</code> con «disponible 0». Con total 3 y el renglón fijado a un proveedor que no la ofrece, sigue sin existencia; fijada al proveedor que sí la tiene, 2 unidades valen y 4 no.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/component.rs:326-338
+src-tauri/src/domain/assembly.rs:531-548
+src-tauri/src/domain/assembly.rs:1055-1100
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-027
+TITLE: Regla de venta: la suma de las ofertas, sin fijar proveedor
+STATEMENT: >>>
+<p>Para vender un producto suelto cuenta la existencia de <strong>venta individual</strong>: la suma de lo vendible de todas las ofertas del producto. La usan el carrito de la venta individual y los extras de un ensamble.</p>
+<p><strong>Ejemplo (prueba):</strong> con existencia vendible 5, pedir 6 falla con «disponible 5» y bajar a 1 se permite. Un artículo de CVA que solo tiene 7 unidades en Guadalajara queda con existencia de ensamble 0 y de venta 7: entra como extra (3 unidades); en un slot de equipo, como el de memoria RAM, se rechaza.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/assembly.rs:402-410
+src-tauri/src/store.rs:1409-1443
+src-tauri/src/store.rs:4351-4361
+src-tauri/src/store.rs:4579-4625
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-028
+TITLE: Qué existencia cuenta, según el proveedor
+STATEMENT: >>>
+<p><strong>Arroba:</strong> CEN, AVE-2 y CEDIS, tanto para ensamble como para venta; CMAL y GDL no cuentan como disponibles. <strong>CVA:</strong> para ensamble, disponible más Retail CDMX más Centro de Distribución México; para venta individual, todas las sucursales, incluido el CD. <strong>PCH y captura manual:</strong> la existencia capturada a mano, que el sistema no valida. <strong>Cualquier otro proveedor:</strong> cero. Una cantidad negativa cuenta como cero. Una oferta de CVA sin existencia para ensamble pero sí para venta queda marcada «solo CD»: sirve para vender suelto y como extra, no para armar.</p>
+<p><strong>Ejemplo (prueba):</strong> en el feed, un artículo con disponible 5, CD México 856, Retail CDMX 0, Disp CD 2 y Guadalajara 7 tiene 861 para ensamble y 870 para venta. En el Excel de CVA, un teclado queda con 15 y 18, y un enfriador que solo está en CD queda con 0 y 2, marcado «solo CD».</p>
+<<<
+FUENTE: >>>
+src-tauri/src/db.rs:1366-1400
+src-tauri/src/cva_feed.rs:116-134
+src-tauri/src/cva_feed.rs:1036-1059
+src-tauri/src/suppliers.rs:907-925
+src-tauri/src/suppliers.rs:1043-1052
+src-tauri/src/cva_feed.rs:1010-1023
+src-tauri/src/domain/component.rs:109-121
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-029
+TITLE: No se pide más de lo disponible y una partida agotada es un error
+STATEMENT: >>>
+<p>Al subir la cantidad de una partida no se puede pedir más de lo disponible; reducir la cantidad o quitar la partida siempre se permite, para poder corregir una partida que se agotó después de capturada. Una partida por encima de la existencia es el error <code>out_of_stock</code>: el ensamble deja de ser válido, no se confirma y no se vende. Después de importar una lista, la aplicación informa qué piezas de cotizaciones vivas quedaron sin existencia suficiente y cuáles se acaban de agotar.</p>
+<p><strong>Ejemplo (prueba):</strong> con 5 unidades, pedir 5 vale y 6 falla con «disponible 5». Tras importar una lista que deja el producto en 0, bajar a 2 vale, subir a 3 falla y quitarla vale. Tras esa importación, el informe trae el SKU con existencia 0, marcado como recién agotado, con las dos cotizaciones que lo usan.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:1694-1719
+src-tauri/src/store.rs:4265-4284
+src-tauri/src/domain/assembly.rs:531-548
+src-tauri/src/store.rs:1586-1601
+src-tauri/src/store.rs:1648-1660
+src-tauri/src/store.rs:3908-3934
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-030
+TITLE: El precio del producto es el de la mejor oferta, comparado en pesos
+STATEMENT: >>>
+<p>Cuando varios proveedores ofrecen el mismo SKU, el precio del producto es el de la <strong>mejor oferta</strong>: la más barata en pesos entre las que tienen existencia para vender. Si ninguna tiene, la más barata de todas. Un empate exacto lo rompe el proveedor, y arroba va antes que CVA. Las ofertas en dólares se comparan ya convertidas con el tipo de cambio efectivo.</p>
+<p><strong>Ejemplo (prueba):</strong> con una oferta de arroba a 150 USD y otra de CVA a 2400 MXP: con tipo de cambio 19 (2850 pesos) gana CVA; con 15 (2250 pesos) gana arroba; con 16 (2400 exactos) empatan y gana arroba.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/db.rs:1430-1458
+src-tauri/src/db.rs:3167-3199
+<<<
+
+[[/REGLA]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 11. Precios
+
+[[REGLA]]
+UID: RN-031
+TITLE: El costo se suma en pesos, con el tipo de cambio redondeado hacia arriba
+STATEMENT: >>>
+<p>El costo del ensamble suma los precios en pesos. Un precio en dólares se multiplica por el <strong>tipo de cambio efectivo</strong>: el de la lista redondeado hacia arriba al entero superior. Un precio en pesos no se toca. Cada partida aporta su precio unitario por su cantidad y los resultados se redondean a centavos, con la mitad hacia fuera de cero.</p>
+<p><strong>Ejemplo (prueba):</strong> 18.1, 18.6 y 18.52 dan un tipo efectivo de 19; 19.01 da 20 y 20.99 da 21. Con 19: 54 USD son 1026.00, 34.55 USD son 656.45 y 100 USD son 1900.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/money.rs:64-93
+src-tauri/src/domain/money.rs:102-133
+src-tauri/src/domain/cost.rs:29-55
+src-tauri/src/domain/assembly.rs:1368-1374
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-032
+TITLE: IVA del 16 % y desglose de un total con IVA
+STATEMENT: >>>
+<p>El IVA es el 16 % del subtotal, redondeado a centavos con la mitad hacia fuera de cero; el total es subtotal más IVA. Para un total que <strong>ya lleva IVA</strong> (el de la hoja, el de la nota), el desglose se calcula en el dominio: subtotal es el total entre 1.16 redondeado a centavos, e IVA es total menos subtotal. Así Subtotal + IVA = Total para cualquier cantidad de centavos; la interfaz solo muestra ese resultado.</p>
+<p><strong>Ejemplo (prueba):</strong> un costo de 41.60 da IVA 6.66 y total 48.26; uno de 6312.90 da IVA 1010.06 y total 7322.96. Un total de 1160.00 se desglosa en 1000.00 + 160.00 y uno de 2499.90 en 2155.09 + 344.81.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/cost.rs:16-33
+src-tauri/src/domain/cost.rs:140-176
+src-tauri/src/domain/profit.rs:23-46
+src-tauri/src/domain/profit.rs:435-458
+src-tauri/src/domain/quote.rs:109-111
+src-tauri/src/domain/quote.rs:645-650
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-033
+TITLE: Ganancia por porcentaje, renglón por renglón
+STATEMENT: >>>
+<p>En Ganancias, cada partida lleva su propia ganancia: el costo del renglón por el porcentaje (10, 20, 30 o el que se capture). El IVA se aplica <strong>una sola vez</strong>, sobre costo más ganancia, y se redondea por renglón. El precio del renglón es costo + ganancia + IVA, y los totales son la suma de cada columna. Una partida cuyo componente ya no existe en el catálogo no se cobra.</p>
+<p><strong>Ejemplo (prueba):</strong> al 10 %, una fuente de 1026.00 da ganancia 102.60, IVA 180.58 y precio 1309.18; una memoria ×2 de 1312.90 da 131.29 y 231.07. Totales: costo 2338.90, ganancia 233.89, IVA 411.65, precio 2984.44. Al 20 % la ganancia es 467.78 y al 30 % es 701.67.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/profit.rs:95-149
+src-tauri/src/domain/profit.rs:316-356
+src-tauri/src/domain/cost.rs:179-186
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-034
+TITLE: El precio objetivo ajusta la ganancia y cierra el total exacto
+STATEMENT: >>>
+<p>El <strong>precio objetivo</strong> es un total con IVA. La diferencia con el total actual se reparte en partes iguales entre los renglones ajustando la ganancia. El reparto es sin IVA: para mover el total en cierta cantidad, el subtotal se mueve en esa cantidad entre 1.16. El último renglón absorbe el residuo del reparto. El IVA de cada renglón se recalcula sobre su base nueva (costo + ganancia), y lo que el redondeo deje de más o de menos se ajusta en el IVA del último renglón. Así el total cierra exacto en el objetivo y Subtotal + IVA = Total. La ganancia puede quedar negativa.</p>
+<p><strong>Ejemplo (prueba):</strong> de 2984.44 a un objetivo de 4000.00: diferencia 1015.56, 437.74 por renglón, IVAs 301.11 y 250.62 (el último absorbe un centavo) y total 4000.00. Con un objetivo de 2000.00 la diferencia es −984.44, la ganancia queda negativa y el total es 2000.00. Un objetivo igual al total actual no cambia nada.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/profit.rs:178-231
+src-tauri/src/domain/profit.rs:359-423
+<<<
+
+[[/REGLA]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 12. Precio cargado y meses sin intereses
+
+[[REGLA]]
+UID: RN-035
+TITLE: La comisión es la tasa mensual por el plazo más largo activo
+STATEMENT: >>>
+<p>La comisión que se carga al precio es la tasa mensual de Ajustes por el <strong>plazo más largo</strong> que esté activo. Sin plazos activos no hay comisión (regla RN-038).</p>
+<p><strong>Ejemplo (prueba):</strong> con plazos 3 y 18 activos, la comisión es 18 %. Con los de fábrica, 1 % mensual y plazos 3 y 6, la comisión es 6 %.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/quote.rs:291-306
+src-tauri/src/domain/quote.rs:92-104
+src-tauri/src/domain/quote.rs:621-631
+src-tauri/src/domain/quote.rs:515-519
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-036
+TITLE: El precio se carga dividiendo y el descuento de contado regresa exacto
+STATEMENT: >>>
+<p>El precio de la hoja se carga <strong>dividiendo</strong>: cada renglón base entre (1 − comisión), redondeado a centavos por renglón. El descuento por pago de contado es el mismo porcentaje de comisión aplicado al total cargado, así el precio de contado regresa exacto al precio base de Ganancias. Sumar y restar el mismo porcentaje no da lo mismo. El recargo implícito sobre el precio base es comisión entre (1 − comisión).</p>
+<p><strong>Ejemplo (prueba):</strong> una base de 16472.10 al 6 % queda en 17523.51, con un descuento de 1051.41 que regresa a 16472.10. El camino equivocado, sumar 6 % y restar 6 %, deja 16412.80. El recargo es 3.09 % con 3 meses, 6.38 % con 6, 9.89 % con 9, 13.64 % con 12 y 21.95 % con 18.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/quote.rs:434-441
+src-tauri/src/domain/quote.rs:464-466
+src-tauri/src/domain/quote.rs:486-488
+src-tauri/src/domain/quote.rs:515-554
+src-tauri/src/domain/quote.rs:601-618
+src-tauri/src/domain/quote.rs:634-642
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-037
+TITLE: Un plan de pagos por plazo, con el último pago ajustado
+STATEMENT: >>>
+<p>Por cada plazo activo hay un plan de meses sin intereses. El pago mensual es el total de la hoja entre el plazo, redondeado a centavos; los primeros pagos son iguales y el <strong>último absorbe el residuo</strong>, así la suma de los pagos es siempre el total. Los planes salen de menor a mayor plazo, uno por plazo y sin repetir.</p>
+<p><strong>Ejemplo (prueba):</strong> con un total de 17523.51, a 3 meses son tres pagos de 5841.17; a 6 meses son cinco de 2920.59 y un último de 2920.56.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/quote.rs:469-481
+src-tauri/src/domain/quote.rs:524-533
+src-tauri/src/domain/quote.rs:557-598
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-038
+TITLE: Sin plazos activos la hoja va al precio base
+STATEMENT: >>>
+<p>Si no hay plazos activos, los meses sin intereses están apagados: la comisión es 0, la hoja va al precio base renglón por renglón, hay un solo pago y no hay descuento de contado.</p>
+<p><strong>Ejemplo (prueba):</strong> con una comisión mensual de 1.7 %, sin plazos y una base de 100.00 y 50.50: comisión 0, recargo 0, los tres totales en 150.50, descuento 0 y ningún plan de pagos.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/quote.rs:423-432
+src-tauri/src/domain/quote.rs:865-883
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-039
+TITLE: Los meses se apagan dejando la lista vacía; lo ilegible cae en el valor de fábrica
+STATEMENT: >>>
+<p>Los meses sin intereses se apagan dejando la lista de plazos vacía en Ajustes. El código distingue tres casos para los plazos: nunca guardados, que da los de fábrica (3 y 6); guardados vacíos, que son «apagados a propósito»; e ilegibles, que vuelven a los de fábrica. En los demás ajustes, una llave ausente o ilegible cae en el valor de fábrica de ese campo: comisión mensual de 1 %, trato de «tú» y los datos fiscales de la empresa que trae la aplicación. Los plazos repetidos o fuera de orden se ordenan al guardar.</p>
+<p><strong>Ejemplo (prueba):</strong> sin plazos se guarda una cadena vacía; la llave «abc» da 3 y 6. Plazos 18, 3 y 3 se guardan como «3,18» y se leen 3 y 18.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/quote.rs:54-56
+src-tauri/src/domain/quote.rs:92-104
+src-tauri/src/domain/quote.rs:149-198
+src-tauri/src/domain/quote.rs:926-948
+src-tauri/src/domain/quote.rs:973-1035
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-040
+TITLE: Lo que Ajustes rechaza
+STATEMENT: >>>
+<p>Ajustes rechaza una comisión mensual fuera de 0 a 20 % o con más de 2 decimales; un plazo fuera de 1 a 48 meses; una comisión cargada (mensual por el plazo más largo) de 100 % o más; una razón social vacía; y un RFC que no tenga 12 o 13 letras y números. Una comisión mensual de 0 % es un dato válido: se guarda, se lee y no hay recarga.</p>
+<p><strong>Ejemplo (prueba):</strong> 20.01 % y 1.005 % se rechazan, y también el RFC «DCF260». Con 20 % mensual a 18 meses el rechazo dice «La comisión cargada (mensual × plazo más largo) debe ser menor al 100%.»; 1.7 % a 6 meses es válido.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/quote.rs:256-288
+src-tauri/src/domain/quote.rs:833-860
+src-tauri/src/domain/quote.rs:903-921
+src-tauri/src/domain/quote.rs:953-970
+<<<
+
+[[/REGLA]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 13. Redondeo a la centena
+
+[[REGLA]]
+UID: RN-041
+TITLE: Con el redondeo encendido, el total cargado sube a la centena superior
+STATEMENT: >>>
+<p>El redondeo a la centena viene apagado de fábrica. Encendido, el total cargado sube al múltiplo de 100 siguiente; un múltiplo exacto no sube, y un monto de cero o menos da 0.00. La diferencia se reparte en proporción entre los renglones, de modo que la suma de los renglones cargados es el total redondeado; los renglones en 0.00 (piezas «Incluido») se quedan en 0.00. El descuento de contado conserva el porcentaje exacto de comisión sobre el total redondeado, así el precio de contado ya no regresa al precio base.</p>
+<p><strong>Ejemplo (prueba):</strong> una base de 8512.64 al 6 % se carga a 9056.00 y sube a 9100.00: ajuste 44.00, descuento 546.00 y contado 8554.00. Una base de 7529.40 se carga a 8010.00, sube a 8100.00, y queda con descuento 486.00 y contado 7614.00. Una base de 10000.00 se carga a 10638.30, sube a 10700.00, y queda con ajuste 61.70, descuento 642.00 y contado 10058.00.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/quote.rs:113-122
+src-tauri/src/domain/quote.rs:369-393
+src-tauri/src/domain/quote.rs:446-462
+src-tauri/src/domain/quote.rs:653-718
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-042
+TITLE: El alcance del redondeo se elige por tipo de cotización
+STATEMENT: >>>
+<p>El alcance dice a qué cotizaciones de ensamble les aplica el redondeo: solo a los preensambles, solo a los personalizados o a ambas (de fábrica). Con el interruptor apagado nunca se redondea, sea cual sea el alcance.</p>
+<p><strong>Ejemplo (prueba):</strong> con alcance «preensambles», un preensamble redondea y un personalizado no; con «personalizados», al revés; con «ambos», los dos. Apagado, ninguno de los dos redondea con ninguno de los tres alcances.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/quote.rs:36-46
+src-tauri/src/domain/quote.rs:229-242
+src-tauri/src/domain/quote.rs:774-813
+src-tauri/src/commands.rs:1363-1378
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-043
+TITLE: Las ventas individuales nunca se redondean; sin meses tampoco
+STATEMENT: >>>
+<p>La cotización individual nunca se redondea, aunque el ajuste esté encendido. Tampoco redondea una cotización de ensamble sin meses sin intereses, porque el redondeo es del precio final <strong>con</strong> meses. La decisión la toma quien arma los datos de la hoja, y esa decisión manda sobre el ajuste guardado.</p>
+<p><strong>Ejemplo (prueba):</strong> una base de 8512.64 con el ajuste encendido y la decisión en «no redondear» queda en el cargado exacto 9056.00, con ajuste 0.00 y contado 8512.64; con la decisión en «redondear» queda en 9100.00. Sin plazos activos, 9056.00 queda en 9056.00 con ajuste 0.00.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/commands.rs:1087-1109
+src-tauri/src/commands.rs:1363-1378
+src-tauri/src/domain/quote.rs:415-432
+src-tauri/src/domain/quote.rs:817-830
+src-tauri/src/domain/quote.rs:887-898
+<<<
+
+[[/REGLA]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 14. Hoja: módulos y garantías
+
+[[REGLA]]
+UID: RN-044
+TITLE: La hoja se compone de cinco módulos fijos y hasta diez propios
+STATEMENT: >>>
+<p>La hoja se compone de módulos de texto. Cinco son fijos y no se pueden quitar: «Qué incluye», «Cómo pagar», «Tiempo de entrega», «Vigencia» y «Garantía». Si falta alguno se restituye con sus textos de fábrica, y su alcance y su formato no se pueden cambiar. Se pueden agregar hasta diez módulos propios, que van al final. Un módulo apagado no se imprime. El alcance decide en qué hoja sale: solo en equipos armados, solo en productos sueltos o en ambas; de fábrica, «Qué incluye» y «Tiempo de entrega» salen solo en equipos armados.</p>
+<p><strong>Ejemplo (prueba):</strong> al apagar «Tiempo de entrega» deja de salir; en la hoja de productos sueltos no salen «Qué incluye» ni «Tiempo de entrega». Si se borra «Vigencia» y se cambia el alcance de «Garantía», al normalizar «Vigencia» vuelve con su texto y «Garantía» recupera el alcance de fábrica, y los módulos propios quedan al final.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/quote_modules.rs:16-19
+src-tauri/src/domain/quote_modules.rs:79-186
+src-tauri/src/domain/quote_modules.rs:258-291
+src-tauri/src/domain/quote_modules.rs:595-603
+src-tauri/src/domain/quote_modules.rs:690-717
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-045
+TITLE: Lo que Ajustes rechaza en un módulo
+STATEMENT: >>>
+<p>Ajustes rechaza un módulo sin título o con un título de más de 60 caracteres; un módulo propio sin texto; más de diez módulos propios; una marca de tabla de pagos (<code>{tabla}</code>) fuera de «Cómo pagar»; un texto de más de 2000 caracteres, de más de 30 líneas o con una línea de más de 400 caracteres; un identificador que no tenga de 1 a 40 minúsculas, números o guiones; y dos módulos con el mismo identificador. A los fijos sí se les puede quitar todo el texto: la hoja los imprime vacíos.</p>
+<p><strong>Ejemplo (prueba):</strong> un título en blanco da «Escribe el título del módulo.»; un módulo propio «Extras» sin texto da «El módulo «Extras» no tiene texto: escribe al menos uno o quítalo.»; una línea de 401 caracteres da «Un módulo admite hasta 30 líneas de 400 caracteres.».</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/quote_modules.rs:293-353
+src-tauri/src/domain/quote_modules.rs:634-685
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-046
+TITLE: La garantía impresa depende de la promoción de 2 años y de si hay piezas usadas
+STATEMENT: >>>
+<p>En equipos armados, la garantía de Nykniu es de 2 años (730 días naturales) con la promoción de 2 años encendida, que es como viene de fábrica, y de 1 año (365 días) apagada. Las piezas marcadas como usadas tienen 6 meses de garantía sobre esa pieza, y ese aviso solo se imprime cuando la cotización tiene piezas usadas. En productos sueltos la garantía es de 365 días y la promoción no la cambia. Las frases de meses sin intereses, como «A meses el total es el mismo», solo salen con meses activos.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/quote_modules.rs:53-61
+src-tauri/src/domain/quote_modules.rs:538-590
+src-tauri/src/domain/quote_modules.rs:622-630
+<<<
+
+[[/REGLA]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 15. Notas de venta
+
+[[REGLA]]
+UID: RN-047
+TITLE: Un ensamble se vende solo si está vendible y sin piezas agotadas
+STATEMENT: >>>
+<p>Un ensamble emite nota de venta solo si no está archivado ni caducado (en fabricación sí puede) y si ninguna de sus partidas está por encima de la existencia que le rige. Las dos condiciones las revisa el backend al registrar la nota. Archivada o caducada, el rechazo dice que se restaure o que se genere una nueva desde ahí para venderla. Con una pieza agotada, dice que tiene componentes sin existencia y no se puede vender. Un extra que baja de existencia bloquea la nota hasta reducirlo.</p>
+<p><strong>Ejemplo (prueba):</strong> una archivada y una caducada fallan al emitir su nota. Un extra pedido en 3 cuyo stock de venta baja a 2 hace fallar la nota con «sin existencia»; al bajar el extra a 2, la nota se emite.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:1253-1268
+src-tauri/src/store.rs:1574-1602
+src-tauri/src/store.rs:4639-4659
+src-tauri/src/store.rs:4768-4809
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-048
+TITLE: La nota de una cotización individual queda amarrada a ella en una sola transacción
+STATEMENT: >>>
+<p>La nota de una cotización individual se liga a ella: toma el folio de la cotización, la cotización recuerda el número de la nota y desde entonces no se puede borrar. La nota y ese vínculo se escriben en una sola transacción, así no puede quedar una nota sin cotización ni un vínculo roto. Una individual archivada no vende.</p>
+<p><strong>Ejemplo (prueba):</strong> tras emitir la nota «01122026-1», la nota queda ligada al folio de la cotización y esta recuerda «01122026-1»; borrarla falla con «nota de venta», mientras que otra sin nota sí se borra.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:1538-1552
+src-tauri/src/store.rs:1603-1635
+src-tauri/src/store.rs:2399-2441
+src-tauri/src/store.rs:4406-4428
+src-tauri/src/store.rs:4846-4879
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-049
+TITLE: La nota lleva un renglón por unidad y la última absorbe el residuo
+STATEMENT: >>>
+<p>La nota lleva <strong>un renglón por unidad</strong>. El precio unitario reparte el precio del renglón entre sus unidades, redondeado a centavos, y la última unidad absorbe el residuo: la suma de la nota es igual a la de la cotización. El precio del renglón es el de contado o el cargado a meses, según el importe elegido (regla RN-051). La regla la aplican los dos flujos.</p>
+<<<
+FUENTE: >>>
+src/views/sale.ts:79-114
+src/views/direct_note.ts:58-90
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-050
+TITLE: El número de serie es obligatorio en las piezas del equipo y opcional en los extras
+STATEMENT: >>>
+<p>Cada unidad de la nota lleva su número de serie. Es <strong>obligatorio</strong> en las piezas del equipo de un ensamble y <strong>opcional</strong> en los extras y en todos los productos de la venta individual. Emitir la nota de un ensamble con piezas del equipo sin número falla: «Faltan N números de serie por capturar». Los números ya capturados se conservan al cambiar el importe o al volver a pintar la vista.</p>
+<<<
+FUENTE: >>>
+src/views/sale.ts:116-126
+src/views/sale.ts:261-305
+src/views/sale.ts:403-419
+src/views/direct_note.ts:357-375
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-051
+TITLE: El importe de la nota es de contado o a meses, y hace falta el número antes de emitir
+STATEMENT: >>>
+<p>El importe de la nota se elige al emitirla: <strong>de contado</strong> (el precio de contado de la hoja) o <strong>a meses</strong> (el cargado en la hoja). Sin meses activos solo existe el de contado. Emitir exige haber asignado antes el número de la nota de venta.</p>
+<<<
+FUENTE: >>>
+src/views/sale.ts:64-65
+src/views/sale.ts:405-412
+src/views/sale.ts:482-507
+src/views/direct_note.ts:52-53
+src/views/direct_note.ts:123-124
+src/views/direct_note.ts:317-336
+<<<
+
+[[/REGLA]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 16. Catálogo: SKU y códigos repetidos
+
+[[REGLA]]
+UID: RN-052
+TITLE: El SKU es el código antes de la primera coma; un artículo sin código no entra
+STATEMENT: >>>
+<p>El SKU de un producto es su código de fabricante antes de la primera coma. Lo que sigue es el código de barras solo si es un trozo de 12 a 14 dígitos (el primero que cumpla); un trozo más corto forma parte del modelo y no es código de barras. Sin coma, el SKU es el código completo. La misma regla vale para el Excel de CVA y para su feed. Un artículo sin código utilizable —vacío, «N/A» o «NA»— no se importa.</p>
+<p><strong>Ejemplo (prueba):</strong> «CAB-FAB-1,7501234567890» deja el SKU «CAB-FAB-1» con código de barras «7501234567890»; un trozo de 8 dígitos no se toma como código de barras; « ,7501234567890» se queda sin SKU. «ABC-1», «N/A-1», «NA-2», «XNA», «0» y «-» sí son códigos utilizables.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/suppliers.rs:234-258
+src-tauri/src/suppliers.rs:1289-1294
+src-tauri/src/suppliers.rs:1301-1326
+src-tauri/src/cva_feed.rs:604-608
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-053
+TITLE: Código repetido con la misma descripción: queda la más barata que tenga existencia
+STATEMENT: >>>
+<p>En el feed de CVA un código de fabricante puede llegar repetido. Si todas las publicaciones tienen la misma descripción (sin contar mayúsculas, acentos ni espacios), queda una sola: la más barata entre las que tienen existencia para venta individual y, si ninguna tiene, la más barata de todas. Un empate de precio lo rompe la clave menor. Si se mezclan monedas, gana la publicada en pesos. El precio que se compara es el efectivo: una promoción con descuento válido manda.</p>
+<p><strong>Ejemplo (prueba):</strong> una publicación a 1000 sin existencia y otra a 1050 con 3: queda la de 1050. Sin ninguna con existencia, entre 1200, 950 y 1100 queda la de 950. Entre 1000 sin existencia, 1100 con 5 y 1050 con 2 queda la de 1050. Una promo que deja el precio en 900 gana a otra de 950, y 100 USD pierde contra 1800 MXP.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/cva_feed.rs:572-667
+src-tauri/src/cva_feed.rs:1223-1298
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-054
+TITLE: Código repetido con varias descripciones: un producto por descripción, con la clave en el SKU
+STATEMENT: >>>
+<p>Un código repetido con dos o más descripciones distintas es un producto por descripción, y cada uno lleva la clave de su publicación en el SKU, con el formato «COD [CLAVE]». Con una sola descripción el SKU no lleva clave, aunque haya varias publicaciones. La clave de la publicación queda guardada en la oferta.</p>
+<p><strong>Ejemplo (prueba):</strong> un código con «MEMORIA USB DE PRUEBA 64GB» y «MEMORIA USB DE PRUEBA 128GB» deja dos productos: «COD-2 [AC-3]» y «COD-2 [AC-2]».</p>
+<<<
+FUENTE: >>>
+src-tauri/src/cva_feed.rs:616-665
+src-tauri/src/cva_feed.rs:1303-1320
+<<<
+
+[[/REGLA]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 17. Catálogo: quién manda y qué no se pisa
+
+[[REGLA]]
+UID: RN-055
+TITLE: CVA manda en los datos del producto; arroba solo clasifica lo suyo
+STATEMENT: >>>
+<p>Un SKU que está en CVA y en arroba queda con los datos de CVA —tipo, subcategoría y departamento— aunque la lista de arroba se importe después: al importar arroba, un SKU solo se clasifica con arroba si no tiene oferta de CVA. Cada proveedor conserva su propia oferta, con su precio y su existencia. Un SKU que solo está en arroba se clasifica con arroba en cada importación, y eso corrige una clasificación vieja de la base.</p>
+<p><strong>Ejemplo (prueba):</strong> un SKU que arroba trae como procesador y CVA como enfriador de aire queda como enfriador de aire, departamento «VENTILADORES», con las dos ofertas; sigue igual tras reimportar arroba. Un gabinete marcado por error como tarjeta de video vuelve a ser gabinete, con fuente de 700 W.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:812-816
+src-tauri/src/store.rs:2750-2811
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-056
+TITLE: Las correcciones hechas a mano en un producto sobreviven a todas las importaciones
+STATEMENT: >>>
+<p>Las correcciones hechas a mano en un producto no las pisa ninguna importación: el tipo, la subcategoría y las especificaciones corregidas sobreviven a la de arroba y a la de CVA. Solo se protege lo que difiere de la lista. El valor que trajo la lista se conserva aparte, para que la interfaz pueda ofrecer volver a él.</p>
+<p><strong>Ejemplo (prueba):</strong> un gabinete corregido a «otro» y a «sin fuente incluida» sigue «otro» y sin fuente después de importar arroba y CVA, y conserva el tipo de la lista aparte.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/domain/component.rs:176-223
+src-tauri/src/db.rs:1460-1461
+src-tauri/src/store.rs:2813-2842
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-057
+TITLE: Un precio o una existencia corregidos a mano ganan al import y se revierten con «Usar lista»
+STATEMENT: >>>
+<p>También se puede corregir a mano el precio o la existencia de una oferta de lista. La corrección gana sobre lo importado, incluido el barrido que da por agotado lo que ya no viene, y se revierte con «Usar lista». Mientras está activa, la oferta conserva el precio y la existencia que trajo la lista. Una existencia corregida mayor que cero quita la marca «solo CD». Las ofertas de captura manual y de PCH no tienen valor de lista: no se pueden revertir.</p>
+<p><strong>Ejemplo (prueba):</strong> una fuente corregida a 99.00 con 42 unidades sigue en 99.00 y 42 tras reimportar una lista que la trae agotada, con la etiqueta «Editado a mano: 42»; otro SKU sin corrección sí quedó agotado. Al revertir vuelve a 45.00 y 0.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/db.rs:1401-1427
+src-tauri/src/store.rs:3571-3614
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-058
+TITLE: Sobre un SKU existente, la captura PCH actualiza solo su oferta
+STATEMENT: >>>
+<p>Sobre un SKU que ya existe, una captura manual genérica se rechaza con «El SKU … ya existe (proveedor …). Si quieres actualizarlo, edítalo desde el catálogo.». Una captura PCH sobre ese SKU actualiza únicamente su oferta PCH —precio y existencia— y deja intactos los datos del producto, como la descripción.</p>
+<p><strong>Ejemplo (prueba):</strong> con el SKU «DUP-1» dado de alta por PCH a 4200 con 2 unidades, otra captura genérica a 999 se rechaza, y una recaptura PCH a 3900 con 7 deja la oferta PCH en 3900 y 7 con la descripción original.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:1808-1812
+src-tauri/src/store.rs:3238-3308
+<<<
+
+[[/REGLA]]
+
+[[/SECTION]]
+
+[[SECTION]]
+TITLE: 18. Catálogo: importación
+
+[[REGLA]]
+UID: RN-059
+TITLE: Importar actualiza por SKU en una transacción y solo barre una lista completa
+STATEMENT: >>>
+<p>Importar una lista actualiza por SKU: un SKU que ya existe conserva su identificador y recibe los datos nuevos; uno que no existe se inserta. Todo va en una sola transacción, así que un archivo truncado no deja la base a medias. Solo las listas <strong>completas</strong> de arroba y de CVA autorizan a dar por agotado lo que ya no viene: borran la existencia de esos SKUs en ese proveedor y conservan la oferta con el último precio conocido. No tocan las ofertas de otros proveedores. Una lista genérica puede ser parcial, así que no barre.</p>
+<p><strong>Ejemplo (prueba):</strong> al importar la lista de arroba sobre la semilla, 3 productos se actualizan y 1 se inserta; los 8 que no vienen quedan agotados, y uno de ellos conserva su oferta a 45.00 con existencia 0. El gabinete actualizado conserva su identificador.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:786-877
+src-tauri/src/store.rs:571-587
+src-tauri/src/store.rs:2476-2525
+src-tauri/src/store.rs:2558-2592
+src-tauri/src/db.rs:2349-2382
+<<<
+
+[[/REGLA]]
+
+[[REGLA]]
+UID: RN-060
+TITLE: El tipo de cambio de la lista nunca baja y cada carga completa de arroba queda registrada
+STATEMENT: >>>
+<p>Cuando la lista trae tipo de cambio, la aplicación guarda el mayor entre el que ya tenía y el nuevo: el tipo de cambio de la lista no baja. Ese es el que usa el catálogo mientras el usuario no capture uno a mano. Cada importación completa de arroba queda registrada con el momento y la fecha propia de la lista: es lo que permite a «Actualizar» saber que la lista del día ya está cargada. La importación de CVA no lo registra ni lo borra, y una importación parcial tampoco.</p>
+<p><strong>Ejemplo (prueba):</strong> una lista con tipo de cambio 19.50 deja el efectivo en 20; una con 18.75 lo deja en 19. Tras importar CVA no hay registro de carga de arroba; tras importar la lista completa de arroba sí, y sigue ahí aunque después se importe CVA otra vez.</p>
+<<<
+FUENTE: >>>
+src-tauri/src/store.rs:841-865
+src-tauri/src/store.rs:2521-2523
+src-tauri/src/store.rs:2589-2590
+src-tauri/src/store.rs:2594-2642
+src-tauri/src/store.rs:480-487
+<<<
+
+[[/REGLA]]
+
+[[/SECTION]]
